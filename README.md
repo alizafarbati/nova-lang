@@ -455,7 +455,7 @@ nova-lang/
 ├── bench/            benchmark suites v3–v6 + recorded results
 ├── docs/             language docs, agent docs, graded LLM tasks
 ├── spec/             EBNF grammar
-├── assets/           logo artwork (logo.png), dark card, mark, favicon
+├── assets/           logo artwork (logo.png transparent, logo-black.png on black), mark, favicon
 ├── scripts/          benchmark harnesses (PowerShell)
 ├── editors/vscode/   VS Code extension (syntax, snippets, config)
 ├── tree-sitter-nova/ tree-sitter grammar + queries

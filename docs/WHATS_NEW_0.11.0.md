@@ -99,6 +99,8 @@ crates.io-ready project. No language syntax changed.
   (`assets/mark.png`), a multi-size `favicon.ico` (16/32/48/64/256) and the VS Code extension
   icon (`editors/vscode/icon.png`), all rendered from the same artwork.
 - The README header shows `assets/logo.png` as-is, with no background.
+- A solid-black variant is shipped as `assets/logo-black.png` (same artwork composited
+  over #000000) for social posts and dark surfaces.
 
 ## Still open
 
