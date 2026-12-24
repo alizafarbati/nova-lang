@@ -809,6 +809,9 @@ fn b_eprint(args: &[Value]) -> Result<Value, String> {
 
 fn b_env(args: &[Value]) -> Result<Value, String> {
     arity("env", args, 1)?;
+    if !crate::capabilities::fs_allowed() {
+        return Err("env: io: disabled by NOVA_SANDBOX".to_string());
+    }
     let name = need_str("env", &args[0])?;
     match std::env::var(name.as_str()) {
         Ok(value) => Ok(str_val(value)),

@@ -10,7 +10,7 @@ systems (`tests_nova` and examples/goldens).
 | Need | Why |
 |---|---|
 | Rust stable (edition 2021) | `Cargo.toml:4` |
-| The pinned toolchain `stable-x86_64-pc-windows-gnu` | `rust-toolchain.toml:1-2` pins it; on Windows the MSVC linker is broken on the reference machine (no Windows SDK `kernel32.lib`, and MSYS2's `link.exe` shadows the real one), so the GNU toolchain is required |
+| GNU toolchain on the reference Windows box only | On Windows the MSVC linker is broken on the reference machine (no Windows SDK `kernel32.lib`, and MSYS2's `link.exe` shadows the real one); that machine uses a local rustup override (`rustup override set stable-x86_64-pc-windows-gnu`). The repo itself ships no `rust-toolchain.toml`, so any stable toolchain builds it |
 | `gcc` on `PATH` | Only for `nova cc` (the C backend shells out to `gcc -O2 -std=c99 … -lm`, `src/main.rs:347-354`). Everything else works without it |
 | PowerShell 5.1 (Windows) | The helper scripts are PowerShell; see §8 for the quirks |
 

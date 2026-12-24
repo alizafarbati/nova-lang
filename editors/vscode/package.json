@@ -2,6 +2,7 @@
   "name": "nova-lang",
   "displayName": "Nova",
   "description": "Nova language support for VS Code: syntax highlighting, snippets and editor configuration.",
+  "icon": "icon.png",
   "version": "0.6.0",
   "publisher": "godsyndicate",
   "engines": {

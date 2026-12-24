@@ -6,7 +6,7 @@
 ## 1. Build, install, run
 
 ```powershell
-cargo build --release          # or build.bat (same thing); rust-toolchain.toml pins stable-x86_64-pc-windows-gnu
+cargo build --release          # or build.bat; the repo ships no rust-toolchain.toml (local Windows override: stable-x86_64-pc-windows-gnu)
 cargo test --release           # Rust unit + integration tests
 nova test tests_nova           # language test suite (plain .nova files full of asserts)
 ```

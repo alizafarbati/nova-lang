@@ -849,6 +849,9 @@ enum Conn {
     Plain(TcpStream),
     #[cfg(windows)]
     Tls(Box<tls::TlsStream>),
+    /// TLS via the system `openssl` CLI (non-Windows fallback, zero crates).
+    #[allow(dead_code)]
+    TlsCli(Box<tls_cli::TlsPipe>),
 }
 
 impl Read for Conn {
@@ -857,6 +860,7 @@ impl Read for Conn {
             Conn::Plain(s) => s.read(buf),
             #[cfg(windows)]
             Conn::Tls(t) => t.read(buf),
+            Conn::TlsCli(t) => t.read(buf),
         }
     }
 }
@@ -867,6 +871,7 @@ impl Write for Conn {
             Conn::Plain(s) => s.write(buf),
             #[cfg(windows)]
             Conn::Tls(t) => t.write(buf),
+            Conn::TlsCli(t) => t.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -874,12 +879,16 @@ impl Write for Conn {
             Conn::Plain(s) => s.flush(),
             #[cfg(windows)]
             Conn::Tls(t) => t.flush(),
+            Conn::TlsCli(t) => t.flush(),
         }
     }
 }
 
 /// Connect to `host:port`, wrapping the socket in TLS when asked.
 fn open_conn(name: &str, host: &str, port: u16, tls: bool) -> Result<Conn, String> {
+    if tls && !cfg!(windows) {
+        return tls_cli::connect(name, host, port).map(|p| Conn::TlsCli(Box::new(p)));
+    }
     let sock = connect_stream(name, host, port)?;
     if !tls {
         return Ok(Conn::Plain(sock));
@@ -895,6 +904,81 @@ fn open_conn(name: &str, host: &str, port: u16, tls: bool) -> Result<Conn, Strin
             "{}: https not supported (no TLS backend on this build)",
             name
         ))
+    }
+}
+
+/// TLS through the system `openssl` command-line client: the zero-crate
+/// fallback on platforms without SChannel (Linux, macOS). Needs an `openssl`
+/// binary on PATH; the certificate chain and hostname are verified.
+mod tls_cli {
+    use std::io::{self, Read, Write};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+    pub struct TlsPipe {
+        child: Child,
+        input: ChildStdin,
+        output: ChildStdout,
+    }
+
+    pub fn connect(name: &str, host: &str, port: u16) -> Result<TlsPipe, String> {
+        let target = format!("{}:{}", host, port);
+        let mut child = Command::new("openssl")
+            .args([
+                "s_client",
+                "-quiet",
+                "-verify_return_error",
+                "-verify_hostname",
+                host,
+                "-servername",
+                host,
+                "-connect",
+                &target,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                format!(
+                    "{}: https on this platform needs the 'openssl' command on PATH ({})",
+                    name, e
+                )
+            })?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("{}: cannot open openssl stdin", name))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("{}: cannot open openssl stdout", name))?;
+        Ok(TlsPipe {
+            child,
+            input,
+            output,
+        })
+    }
+
+    impl Read for TlsPipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.output.read(buf)
+        }
+    }
+
+    impl Write for TlsPipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.input.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.input.flush()
+        }
+    }
+
+    impl Drop for TlsPipe {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 

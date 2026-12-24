@@ -179,6 +179,9 @@ fn b_path_normalize(args: &[Value]) -> Result<Value, String> {
 
 fn b_path_absolute(args: &[Value]) -> Result<Value, String> {
     arity("path_absolute", args, 1)?;
+    if !crate::capabilities::fs_allowed() {
+        return Err("path_absolute: io: disabled by NOVA_SANDBOX".to_string());
+    }
     let p = need_str("path_absolute", &args[0])?;
     let cwd = std::env::current_dir()
         .map_err(|e| format!("path_absolute: cannot read current directory: {}", e))?;

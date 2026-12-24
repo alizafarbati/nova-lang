@@ -204,6 +204,8 @@ fn sandbox_blocks_imports_and_host_metadata() {
 
     for src in [
         "print(env_all());\n",
+        "print(env(\"PATH\"));\n",
+        "print(path_absolute(\".\"));\n",
         "print(file_exists(\"x\"));\n",
         "print(temp_dir());\n",
         "print(cwd());\n",
@@ -223,6 +225,22 @@ fn sandbox_blocks_imports_and_host_metadata() {
             stderr_of(&out)
         );
     }
+}
+
+#[test]
+fn check_with_sandbox_env_blocks_imports() {
+    let dir = tmpdir("check_sandbox");
+    write_script(&dir, "lib.nova", "let x = 1;\n");
+    let script = write_script(&dir, "imp.nova", "import \"lib.nova\";\nprint(1);\n");
+    let out = Command::new(nova_bin())
+        .arg("check")
+        .arg(&script)
+        .env("NOVA_SANDBOX", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr_of(&out);
+    assert!(err.contains("disabled by NOVA_SANDBOX"), "stderr: {}", err);
 }
 
 #[test]

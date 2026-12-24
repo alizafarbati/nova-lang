@@ -721,7 +721,9 @@ fn tools_list_result() -> Json {
                     "description",
                     jstr(
                         "Compile a .nova file without running it. Returns chunk/function/\
-                         instruction counts on success, or the compile error.",
+                         instruction counts on success, or the compile error. 'path' must be \
+                         inside the workspace root; the check runs sandboxed (imports cannot \
+                         be read) unless NOVA_MCP_UNSAFE=1.",
                     ),
                 ),
                 (
@@ -734,11 +736,11 @@ fn tools_list_result() -> Json {
                 (
                     "description",
                     jstr(
-                        "Run the Nova test runner and return its exit code. 'target' is a \
-                         directory or file (defaults to tests_nova when present, else the \
-                         working directory); extra testrunner flags may follow it. NOTE: the \
-                         test runner writes its detailed report to the server's stdout, so \
-                         only the exit code appears in this result.",
+                        "Run the Nova test runner and return its output and exit code. \
+                         'target' is a directory or file inside the workspace root (defaults \
+                         to tests_nova when present, else the working directory); extra \
+                         testrunner flags may follow it. Tests run sandboxed (NOVA_SANDBOX=1) \
+                         unless NOVA_MCP_UNSAFE=1.",
                     ),
                 ),
                 (
@@ -862,21 +864,26 @@ fn tool_nova_run(args: &Json) -> (String, bool) {
             Ok(tmp) => run_file_captured(&tmp.path),
             Err(e) => (e, true),
         },
-        (None, Some(p)) => match confine_to_workspace(p) {
+        (None, Some(p)) => match confine_to_workspace("nova_run", p) {
             Ok(path) => run_file_captured(&path),
             Err(e) => (e, true),
         },
     }
 }
 
-/// Resolve `nova_run`'s `path` argument, refusing anything outside the
-/// workspace root (the server's working directory, or `NOVA_MCP_ROOT`).
-fn confine_to_workspace(raw: &str) -> Result<PathBuf, String> {
+/// Workspace root for MCP path confinement: `NOVA_MCP_ROOT`, else the cwd.
+fn workspace_root() -> PathBuf {
     let root = match std::env::var_os("NOVA_MCP_ROOT") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
-    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    std::fs::canonicalize(&root).unwrap_or(root)
+}
+
+/// Resolve `raw` against the workspace root and refuse anything outside it.
+/// `tool` prefixes every error message.
+fn confine_to_workspace(tool: &str, raw: &str) -> Result<PathBuf, String> {
+    let root = workspace_root();
     let candidate = {
         let p = Path::new(raw);
         if p.is_absolute() {
@@ -886,15 +893,41 @@ fn confine_to_workspace(raw: &str) -> Result<PathBuf, String> {
         }
     };
     let canon = std::fs::canonicalize(&candidate)
-        .map_err(|e| format!("nova_run: cannot open '{}': {}", raw, e))?;
+        .map_err(|e| format!("{}: cannot open '{}': {}", tool, raw, e))?;
     if !canon.starts_with(&root) {
         return Err(format!(
-            "nova_run: '{}' is outside the workspace root ({})",
+            "{}: '{}' is outside the workspace root ({})",
+            tool,
             raw,
             root.display()
         ));
     }
     Ok(canon)
+}
+
+/// The Nova CLI executable, when this process is the shipped `nova` binary.
+fn cli_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if is_nova_cli(&exe) {
+        Some(exe)
+    } else {
+        None
+    }
+}
+
+/// Combine captured child stdout/stderr into one tool-result string.
+fn join_child_output(stdout: String, stderr: String) -> String {
+    let mut text = stdout;
+    if !stderr.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&stderr);
+    }
+    if text.is_empty() {
+        text.push_str("(no output)");
+    }
+    text
 }
 
 fn tool_nova_check(args: &Json) -> (String, bool) {
@@ -903,10 +936,41 @@ fn tool_nova_check(args: &Json) -> (String, bool) {
         Ok(None) => return ("nova_check: missing required 'path'".to_string(), true),
         Err(e) => return (e, true),
     };
-    match check_path(Path::new(path)) {
+    let confined = match confine_to_workspace("nova_check", path) {
+        Ok(p) => p,
+        Err(e) => return (format!("error: {}", e), true),
+    };
+    if let Some(exe) = cli_exe() {
+        return run_check_via_cli(&exe, &confined);
+    }
+    match check_path(&confined) {
         Ok(text) => (text, false),
         Err(e) => (format!("error: {}", e), true),
     }
+}
+
+/// `nova check` in a sandboxed child process (`NOVA_SANDBOX=1` so compile-time
+/// `import` reads stay gated), matching the CLI's output and exit status.
+fn run_check_via_cli(exe: &Path, path: &Path) -> (String, bool) {
+    let path_str = path.to_string_lossy().into_owned();
+    let args = ["check", path_str.as_str()];
+    let envs: Vec<(&str, &str)> = if unsafe_opt_out() {
+        Vec::new()
+    } else {
+        vec![("NOVA_SANDBOX", "1")]
+    };
+    let (stdout, stderr, code) =
+        match run_child_captured_env(exe, &args, RUN_TIMEOUT, &envs, None) {
+            Ok(v) => v,
+            Err(e) => return (format!("error: nova_check: {}", e), true),
+        };
+    let text = join_child_output(stdout, stderr).trim_end().to_string();
+    let text = if text.is_empty() {
+        "(no output)".to_string()
+    } else {
+        text
+    };
+    (text, code != Some(0))
 }
 
 fn check_path(path: &Path) -> Result<String, String> {
@@ -932,6 +996,10 @@ fn tool_nova_test(args: &Json) -> (String, bool) {
         Ok(v) => v,
         Err(e) => return (e, true),
     };
+    if let Some(exe) = cli_exe() {
+        return run_test_via_cli(&exe, target);
+    }
+    // Fallback for unit tests / embedders (not the shipped CLI): in-process.
     let code = std::panic::catch_unwind(|| crate::testrunner::run(target, false)).unwrap_or(-1);
     (
         format!(
@@ -940,6 +1008,55 @@ fn tool_nova_test(args: &Json) -> (String, bool) {
         ),
         code != 0,
     )
+}
+
+/// `nova test` in a sandboxed child process (`NOVA_SANDBOX=1`, RUN_TIMEOUT).
+/// The optional target's path token is confined to the workspace root;
+/// trailing testrunner flags after the path are preserved.
+fn run_test_via_cli(exe: &Path, target: Option<&str>) -> (String, bool) {
+    let root = workspace_root();
+    let mut arg: Option<String> = None;
+    if let Some(t) = target {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            let mut parts = trimmed.split_whitespace();
+            let first = parts.next().unwrap_or("");
+            let rest: Vec<&str> = parts.collect();
+            let confined = match confine_to_workspace("nova_test", first) {
+                Ok(p) => p,
+                Err(e) => return (e, true),
+            };
+            let mut joined = confined.to_string_lossy().into_owned();
+            for r in rest {
+                joined.push(' ');
+                joined.push_str(r);
+            }
+            arg = Some(joined);
+        }
+    }
+    let mut args: Vec<&str> = vec!["test"];
+    if let Some(a) = arg.as_deref() {
+        args.push(a);
+    }
+    let envs: Vec<(&str, &str)> = if unsafe_opt_out() {
+        Vec::new()
+    } else {
+        vec![("NOVA_SANDBOX", "1")]
+    };
+    let (stdout, stderr, code) =
+        match run_child_captured_env(exe, &args, RUN_TIMEOUT, &envs, Some(&root)) {
+            Ok(v) => v,
+            Err(e) => return (format!("nova_test: {}", e), true),
+        };
+    let mut text = join_child_output(stdout, stderr);
+    let ok = code == Some(0);
+    if !ok {
+        match code {
+            Some(c) => text.push_str(&format!("\n[exit code: {}]", c)),
+            None => text.push_str("\n[process did not exit normally]"),
+        }
+    }
+    (text, !ok)
 }
 
 // ---------------------------------------------------------------------------
@@ -1059,12 +1176,28 @@ fn run_child_captured(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(String, String, Option<i32>), String> {
+    run_child_captured_env(exe, args, timeout, &[], None)
+}
+
+/// Like [`run_child_captured`], with extra environment variables and an
+/// optional working directory for the child.
+fn run_child_captured_env(
+    exe: &Path,
+    args: &[&str],
+    timeout: Duration,
+    envs: &[(&str, &str)],
+    cwd: Option<&Path>,
+) -> Result<(String, String, Option<i32>), String> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot launch '{}': {}", exe.display(), e))?;
     let out_reader = child
@@ -1415,9 +1548,27 @@ mod tests {
         assert_eq!(required, vec![jstr("path")]);
     }
 
+    /// Workspace-local scratch dir (inside `target/`) so `nova_check`'s
+    /// confinement accepts the test files.
+    fn ws_tmp_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!(
+                "nova_mcp_ws_{}_{}_{}",
+                std::process::id(),
+                tag,
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn nova_check_reports_counts_and_errors() {
-        let dir = tmp_dir("check");
+        let dir = ws_tmp_dir("check");
         let file = dir.join("ok.nova");
         std::fs::write(&file, "fn add(a, b) { return a + b; }\nlet x = add(1, 2);\n").unwrap();
         let path = file.to_string_lossy().into_owned();
@@ -1448,7 +1599,7 @@ mod tests {
             jobj(vec![("path", jstr(&dir.join("missing.nova").to_string_lossy()))]),
         ));
         assert!(is_error(&r));
-        assert!(content_text(&r).contains("cannot read"));
+        assert!(content_text(&r).contains("cannot open"), "{}", content_text(&r));
 
         let r = resp(&tool_request(6, "nova_check", jobj(vec![])));
         assert!(is_error(&r));
@@ -1619,13 +1770,32 @@ mod tests {
     fn confine_to_workspace_blocks_paths_outside_the_root() {
         // cwd is the crate root under `cargo test`: an existing repo file is
         // inside the workspace, a file in the system temp dir is not.
-        let ok = confine_to_workspace("Cargo.toml").unwrap();
+        let ok = confine_to_workspace("nova_run", "Cargo.toml").unwrap();
         assert!(ok.ends_with("Cargo.toml"));
         let dir = tmp_dir("confine");
         let outside = dir.join("x.nova");
         std::fs::write(&outside, "print(1);\n").unwrap();
-        let err = confine_to_workspace(&outside.to_string_lossy()).unwrap_err();
+        let err = confine_to_workspace("nova_run", &outside.to_string_lossy()).unwrap_err();
         assert!(err.contains("outside the workspace root"), "{}", err);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nova_check_confines_paths_to_the_workspace() {
+        let dir = tmp_dir("checkout");
+        let outside = dir.join("x.nova");
+        std::fs::write(&outside, "print(1);\n").unwrap();
+        let r = resp(&tool_request(
+            61,
+            "nova_check",
+            jobj(vec![("path", jstr(&outside.to_string_lossy()))]),
+        ));
+        assert!(is_error(&r));
+        assert!(
+            content_text(&r).contains("outside the workspace root"),
+            "{}",
+            content_text(&r)
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

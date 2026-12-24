@@ -454,6 +454,9 @@ fn resolve_spec(p: &Pkg, spec: &str) -> Result<(String, String, PathBuf), String
             .and_then(|n| n.to_str())
             .map(str::to_string)
             .ok_or_else(|| format!("cannot derive a package name from '{}'", spec))?;
+        if !valid_name(&name) {
+            return Err(format!("invalid package name '{}'", name));
+        }
         return Ok((name, DEFAULT_VERSION.to_string(), local));
     }
     if local.exists() {
@@ -467,8 +470,13 @@ fn resolve_spec(p: &Pkg, spec: &str) -> Result<(String, String, PathBuf), String
     if !valid_name(name) {
         return Err(format!("invalid package name '{}'", name));
     }
-    if want == Some("") {
-        return Err(format!("empty version in '{}'", spec));
+    if let Some(v) = want {
+        if v.is_empty() {
+            return Err(format!("empty version in '{}'", spec));
+        }
+        if !valid_name(v) {
+            return Err(format!("invalid package version '{}'", v));
+        }
     }
     let name_dir = p.registry.join(name);
     if !name_dir.is_dir() {
@@ -502,7 +510,9 @@ fn version_dirs(dir: &Path) -> Result<Vec<String>, String> {
     for entry in rd.flatten() {
         if entry.path().is_dir() {
             if let Some(name) = entry.file_name().to_str() {
-                out.push(name.to_string());
+                if valid_name(name) {
+                    out.push(name.to_string());
+                }
             }
         }
     }
@@ -1551,6 +1561,40 @@ mod tests {
         assert!(err.contains("invalid package name"), "{}", err);
         let err = cmd_add(&p, src.to_str().unwrap()).unwrap_err();
         assert!(err.contains("invalid package name"), "{}", err);
+    }
+
+    #[test]
+    fn add_rejects_traversal_versions_from_the_registry() {
+        let root = tmp_dir("verval");
+        let project = root.join("app");
+        let registry = root.join("registry");
+        fs::create_dir_all(&project).unwrap();
+        let p = pkg(&project, &registry);
+        cmd_init(&p).unwrap();
+        let src = root.join("pkg");
+        write(
+            &src.join("nova.toml"),
+            "[package]\nname = \"okpkg\"\nversion = \"1.0.0\"\n",
+        );
+        write(&src.join("okpkg.nova"), "fn f() { return 1; }\n");
+        cmd_publish(&p, src.to_str().unwrap()).unwrap();
+        for bad in ["..", "../x", "1.0.0/../..", "1.0.0\\..", ""] {
+            let spec = format!("okpkg@{}", bad);
+            let err = cmd_add(&p, &spec).unwrap_err();
+            assert!(
+                err.contains("invalid package version")
+                    || err.contains("empty version")
+                    || err.contains("cannot derive a package name"),
+                "spec {:?}: {}",
+                spec,
+                err
+            );
+            assert!(
+                !project.join("nova_modules").join("okpkg").exists(),
+                "copied for {:?}",
+                bad
+            );
+        }
     }
 
     #[test]

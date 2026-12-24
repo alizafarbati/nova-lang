@@ -1141,8 +1141,21 @@ impl fmt::Debug for Value {
 // `Value` is `!Send`/`!Sync`, so the graph never crosses a thread and the
 // registry is thread-local: no locking, no global state.
 
-/// Base allocation count that triggers an automatic sweep.
+/// Default base allocation count that triggers an automatic sweep.
 const GC_THRESHOLD: usize = 10_000;
+
+/// Effective base allocation count: `NOVA_GC_THRESHOLD` when set to a valid
+/// integer (clamped to >= 100), else [`GC_THRESHOLD`].
+fn gc_threshold() -> usize {
+    static OVERRIDE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        std::env::var("NOVA_GC_THRESHOLD")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.max(100))
+            .unwrap_or(GC_THRESHOLD)
+    })
+}
 
 /// Kind of tracked heap container. Only arrays and maps hold `Value`s, so
 /// only they can form cycles; strings and ranges are leaves.
@@ -1193,8 +1206,8 @@ thread_local! {
     static GC: RefCell<GcState> = RefCell::new(GcState {
         live: HashMap::default(),
         collected: 0,
-        threshold: GC_THRESHOLD,
-        base: GC_THRESHOLD,
+        threshold: gc_threshold(),
+        base: gc_threshold(),
         in_gc: false,
     });
 }

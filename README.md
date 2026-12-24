@@ -1,8 +1,13 @@
-﻿# Nova
+﻿<p align="center">
+  <img src="assets/logo-badge.svg" width="280" alt="Nova logo">
+</p>
 
-[![version](https://img.shields.io/badge/nova-0.10.1-blue)](https://github.com/alizafarbati/nova-lang)
+# Nova
+
+[![version](https://img.shields.io/badge/nova-0.11.0-blue)](https://github.com/alizafarbati/nova-lang)
 [![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
-[![tests](https://img.shields.io/badge/cargo%20tests-1%2C377%20passing-brightgreen)](CONTRIBUTING.md)
+[![tests](https://img.shields.io/badge/cargo%20tests-1%2C380%20passing-brightgreen)](CONTRIBUTING.md)
+[![CI](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml)
 
 **A complete scripting language, compiler and toolchain in one zero-dependency Rust binary.**
 
@@ -51,16 +56,17 @@ cargo build --release
 #   target\release\libnova.rlib    (library crate for embedding)
 ```
 
-> **Toolchain note.** `rust-toolchain.toml` pins `stable-x86_64-pc-windows-gnu` because this
-> project was developed on a Windows box whose MSVC linker lacks the Windows SDK. On Linux/macOS
-> delete `rust-toolchain.toml` (or point it at your host toolchain) and `cargo build --release`
-> works as usual.
+> **Toolchain note.** The repository ships no `rust-toolchain.toml`, so `cargo build --release`
+> works with whatever stable toolchain you have on Linux, macOS or Windows. On the reference
+> Windows machine the MSVC linker has no Windows SDK, so builds there use the GNU toolchain via a
+> local rustup override (`rustup override set stable-x86_64-pc-windows-gnu`, stored in
+> `~/.rustup/settings.toml`, outside the repo).
 
 Verify the install:
 
 ```powershell
-.\target\release\nova.exe version     # nova 0.10.1
-cargo test --release                  # 1,377 passed, 0 failed, 5 ignored
+.\target\release\nova.exe version     # nova 0.11.0
+cargo test --release                  # 1,380 passed, 0 failed, 5 ignored
 ```
 
 ---
@@ -384,8 +390,10 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
   iteration and a few builtins). Arrays, maps, closures and try/catch are rejected at compile
   time with `wasm: <feature> is not supported by the WASM backend yet`. You need a WASI runtime
   (for example Node's `node:wasi`) to execute it.
-- **HTTPS** uses Windows SChannel in the VM (TLS 1.2/1.3, system trust store). On non-Windows
-  builds `https://` URLs fail with `http_request: https not supported (no TLS backend on this build)`.
+- **HTTPS** uses Windows SChannel in the VM on Windows (TLS 1.2/1.3, system trust store). On
+  Linux/macOS it falls back to the system `openssl` CLI (`s_client` with chain + hostname
+  verification); if `openssl` is missing the error says so. The C backend's `http_request` is
+  plaintext HTTP only.
 - **Regex** is a compact hand-rolled engine: literals, classes, anchors, groups, alternation,
   quantifiers (greedy and lazy), `\d \w \s` and friends. No `\b`, inline flags, or backreferences.
 - **Package manager (`nova pkg`)** works with local paths and a local registry directory
@@ -420,7 +428,9 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 | [`docs/LLM_TASKS.md`](docs/LLM_TASKS.md) + [`docs/llm_tasks/`](docs/llm_tasks) | 60 graded tasks with solutions and goldens |
 | [`docs/EMBEDDING.md`](docs/EMBEDDING.md) | Using Nova as a Rust library |
 | [`docs/COMPILER_INTERNALS.md`](docs/COMPILER_INTERNALS.md) | Bytecode, disassembly walkthroughs, optimizer, extension guide |
-| [`docs/WHATS_NEW_0.10.1.md`](docs/WHATS_NEW_0.10.1.md) | Security hardening release notes (current) |
+| [`docs/WHATS_NEW_0.11.0.md`](docs/WHATS_NEW_0.11.0.md) | v0.11.0 release notes: cross-platform CI/releases, openssl TLS fallback, crates.io-ready package, sandbox/MCP deep-test fixes, `NOVA_GC_THRESHOLD` (current) |
+| [`docs/WHATS_NEW_0.10.1.md`](docs/WHATS_NEW_0.10.1.md) | Security hardening release notes |
+| [`docs/WHATS_NEW_0.11.0.md`](docs/WHATS_NEW_0.11.0.md) | v0.11.0: cross-platform CI/releases, openssl TLS fallback, crates.io-ready package, deep-test fixes, `NOVA_GC_THRESHOLD` (current) |
 | [`docs/WHATS_NEW_0.10.md`](docs/WHATS_NEW_0.10.md) | 0.10 feature release notes (plus `0.2`–`0.9` history alongside it) |
 | [`spec/nova.ebnf`](spec/nova.ebnf) | Grammar (EBNF + lexical rules) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build, test, style and PR checklist |
@@ -439,11 +449,12 @@ nova-lang/
 ├── bench/            benchmark suites v3–v6 + recorded results
 ├── docs/             language docs, agent docs, graded LLM tasks
 ├── spec/             EBNF grammar
+├── assets/           logo SVGs, raster PNGs, favicon
 ├── scripts/          benchmark harnesses (PowerShell)
 ├── editors/vscode/   VS Code extension (syntax, snippets, config)
 ├── tree-sitter-nova/ tree-sitter grammar + queries
 ├── ARCHITECTURE.md · CONTRIBUTING.md · README.md
-└── Cargo.toml · Cargo.lock · rust-toolchain.toml · build.bat
+└── Cargo.toml · Cargo.lock · build.bat · .github/workflows/ (ci.yml, release.yml)
 ```
 
 ## Contributing

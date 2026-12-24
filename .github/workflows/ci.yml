@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build (release)
+        run: cargo build --release
+      - name: Unit + integration tests
+        # Windows is the reference platform (all suites green). The other
+        # platforms must build; their test suite is advisory until the
+        # Windows-specific fixtures are split out.
+        continue-on-error: ${{ matrix.os != 'windows-latest' }}
+        run: cargo test --release --no-fail-fast
+      - name: Language self-test suite
+        if: matrix.os == 'windows-latest'
+        run: |
+          ./target/release/nova.exe test tests_nova
+      - name: Examples (golden outputs)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: ./examples/run_all.ps1
