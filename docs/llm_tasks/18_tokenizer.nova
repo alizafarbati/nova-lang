@@ -1,0 +1,35 @@
+let src = "let x = 42 + foo * 3.14;";
+let counts = {"IDENT": 0, "INT": 0, "FLOAT": 0, "OP": 0};
+let i = 0;
+while i < len(src) {
+    let ch = src[i];
+    if ch == " " {
+        i += 1;
+    } elif is_alpha(ch) || ch == "_" {
+        while i < len(src) && (is_alnum(src[i]) || src[i] == "_") {
+            i += 1;
+        }
+        counts["IDENT"] += 1;
+    } elif is_digit(ch) {
+        let is_float = false;
+        while i < len(src) && is_digit(src[i]) {
+            i += 1;
+        }
+        if i < len(src) && src[i] == "." {
+            is_float = true;
+            i += 1;
+            while i < len(src) && is_digit(src[i]) {
+                i += 1;
+            }
+        }
+        if is_float {
+            counts["FLOAT"] += 1;
+        } else {
+            counts["INT"] += 1;
+        }
+    } else {
+        counts["OP"] += 1;
+        i += 1;
+    }
+}
+print(counts);

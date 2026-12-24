@@ -1,0 +1,8 @@
+a+1  = 1
+a+2  = 3
+b+10 = 110
+a+10 = 13
+b-5  = 105
+c+1  = 1
+long = [bytecode, rust, fast]
+log  = [1, 2, 3]

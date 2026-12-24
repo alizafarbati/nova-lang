@@ -1,0 +1,38 @@
+// b_match.nova - match dispatch in a hot loop (v0.5 feature).
+// Deterministic integer workload: or-patterns, guards and a nested match.
+// Prints one checksum line.
+
+fn classify(n) {
+    return match n % 10 {
+        0 => 1,
+        1 | 2 | 3 => 2,
+        4 | 5 => 3,
+        6 => 4,
+        _ if n % 2 == 0 => 5,
+        _ => 6
+    };
+}
+
+fn tag_of(n) {
+    return match n % 4 {
+        0 => "zero",
+        1 => "one",
+        2 => "two",
+        _ => "three"
+    };
+}
+
+let acc = 0;
+let n = 1000000;
+for i in 0..n {
+    acc += classify(i) * (i % 5 + 1);
+    if i % 4 == 0 {
+        let t = tag_of(i);
+        acc += match t {
+            "zero" | "two" => len(t),
+            _ => 1
+        };
+    }
+    acc = acc % 1000000007;
+}
+print(f"match n={n} checksum={acc}");

@@ -1,0 +1,33 @@
+// ASCII Mandelbrot set — 40 rows x 70 columns, deterministic float math.
+
+let palette = " .:-=+*#%@";
+let rows = 40;
+let cols = 70;
+let max_iter = 50;
+
+for py in 0..rows {
+    let y0 = float(py) / float(rows) * 2.4 - 1.2;
+    let line = "";
+    for px in 0..cols {
+        let x0 = float(px) / float(cols) * 3.5 - 2.5;
+        let x = 0.0;
+        let y = 0.0;
+        let iter = 0;
+        while iter < max_iter {
+            let x2 = x * x;
+            let y2 = y * y;
+            if x2 + y2 > 4.0 {
+                break;
+            }
+            y = 2.0 * x * y + y0;
+            x = x2 - y2 + x0;
+            iter += 1;
+        }
+        let idx = iter * 9 / max_iter;
+        if idx > 9 {
+            idx = 9;
+        }
+        line = line + palette[idx];
+    }
+    print(line);
+}

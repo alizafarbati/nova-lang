@@ -1,0 +1,18 @@
+// path_ops.nova - 100k path_normalize/basename rounds (v0.7 feature set).
+// Normalizes a generated path with . and .. components, then takes basename;
+// every third round also pays for dirname.
+// Prints one deterministic checksum line.
+
+let acc = 0;
+let n = 100000;
+for i in 0..n {
+    let p = "root/./a" + str(i % 97) + "/b/../c" + str(i % 13) + ".txt";
+    let norm = path_normalize(p);
+    acc += len(basename(norm));
+    if i % 3 == 0 {
+        acc += len(dirname(norm));
+    }
+}
+acc = acc % 1000000007;
+
+print(f"path_ops n={n} checksum={acc}");

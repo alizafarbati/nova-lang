@@ -1,0 +1,5 @@
+first wall = [0, 1]
+clean rows = [4]
+walls      = 16
+walk end   = [2, 2] after 5 steps
+longest dot run = 7 (row 4)

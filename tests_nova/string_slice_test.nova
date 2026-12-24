@@ -1,0 +1,22 @@
+// String builtins: substr, slice.
+assert(substr("hello", 1, 3) == "ell");
+assert(substr("hello", 0, 1) == "h");
+assert(substr("hello", 2) == "llo", "len defaults to the end of s");
+assert(substr("hello", -2) == "lo", "negative start counts from the end");
+assert(substr("hello", 0, 100) == "hello", "len is clamped");
+assert(substr("hello", 2, 0) == "");
+assert(substr("banana", 2, 3) == "nan");
+assert(substr("héllo", 1, 2) == "él", "char-based indices");
+assert(substr("hello", 5) == "");
+assert(substr("abc", -3) == "abc");
+
+assert(slice("hello", 1, 3) == "el", "end is exclusive");
+assert(slice("hello", -2) == "lo");
+assert(slice("hello", 1, -1) == "ell");
+assert(slice("hello", 0, 5) == "hello");
+assert(slice("hello", 2) == "llo", "end defaults to the end");
+assert(slice("hello", 3, 3) == "");
+assert(slice("héllo", 1, 3) == "él");
+assert(slice("hello", -4, -1) == "ell");
+assert(type(slice("abc", 0, 1)) == "string");
+assert(slice("abc", 0, 1) != "bc");

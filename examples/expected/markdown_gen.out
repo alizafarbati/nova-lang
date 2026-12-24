@@ -1,0 +1,33 @@
+# Generated Notes
+
+## Overview
+
+  Nova 0.6 adds records, twelve formatting builtins and a
+  smarter optimizer. This document is generated from plain
+  data: maps in, markdown out, no template engine.
+
+### Api Changes
+
+  Map builtins now round-trip through JSON without losing
+  key order.
+
+_3 items_
+
+- format() gained brace escaping
+
+- wrap() collapses whitespace runs
+
+- indent() leaves empty lines alone
+
+### Fixes
+
+  Assorted repairs found while running the example suite.
+
+_2 items_
+
+- parser recovery on stray braces
+
+- LSP hover for user functions
+
+---
+3 sections with 43 words total.

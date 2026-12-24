@@ -1,0 +1,43 @@
+nodes (11) = [app, auth, cli, crypto, db, libhttp, queue, toolchain, web, web2, worker]
+== indegree ==
+  app       3
+  auth      2
+  cli       3
+  crypto    0
+  db        0
+  libhttp   1
+  queue     1
+  toolchain 0
+  web       2
+  web2      1
+  worker    2
+== reachable from app ==
+[auth, crypto, db, libhttp, queue, web, worker]
+== build order ==
+   1. crypto    0 deps
+   2. db        0 deps
+   3. toolchain 0 deps
+   4. libhttp   1 deps
+   5. auth      2 deps
+   6. queue     1 deps
+   7. web       2 deps
+   8. worker    2 deps
+   9. web2      1 deps
+  10. app       3 deps
+  11. cli       3 deps
+blocked = []
+== paths ==
+shortest app -> crypto = [app, web, libhttp, crypto]
+shortest cli -> db     = [cli, app, db]
+shortest app -> nope   = nil
+cli -> db paths (max 6) = 4
+  cli > web2 > web > auth > db
+  cli > app > web > auth > db
+  cli > app > worker > queue > db
+  cli > app > db
+== depth ==
+longest chain = 4 from cli
+== cycles ==
+graph  cycle = nil
+cyclic cycle = [a, b, c, a]
+cyclic order = [e], blocked = [a, b, c, d]

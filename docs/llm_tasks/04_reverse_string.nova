@@ -1,0 +1,6 @@
+let s = "hello, nova";
+let out = "";
+for i, ch in s {
+    out = ch + out;
+}
+print(out);

@@ -1,0 +1,10 @@
+42                                     => 42
+(+ 1 2)                                => 3
+(* (+ 2 3) 4)                          => 20
+(let x 5 (+ x (* x 2)))                => 15
+(if 0 111 222)                         => 222
+(if 7 111 222)                         => 111
+(+ 1)                                  !! operator '+' expects 2 operands
+(foo 1 2)                              !! unknown operator 'foo'
+(+ 1 x)                                !! unbound symbol 'x'
+(+ 1 2                                 !! unbalanced '('

@@ -1,0 +1,110 @@
+// match expression: literal arms (int/float/string/bool/nil), or-patterns,
+// wildcard, guards, nesting, and match as a value.
+//
+// NOTE on the no-match case: a match with no matching arm and no wildcard
+// aborts at runtime (tests cannot catch errors, so it is documented, not run):
+//   error: runtime error in <main> at line N: assertion failed: no matching arm in match
+// (the nova process exits with code 1).
+
+// literal int arms + first-match-wins ordering
+assert(match 1 { 1 => "one", 2 => "two", _ => "other" } == "one");
+assert(match 7 { 1 => "one", _ => "other" } == "other");
+assert(match 3 { 1 => "first", 3 => "second", 3 => "third", _ => "other" } == "second",
+    "the first matching arm wins");
+
+// literal float arms
+assert(match 2.5 { 2.5 => "two and a half", _ => "other" } == "two and a half");
+assert(match 1.5 { 2.5 => "nope", _ => "fallback" } == "fallback");
+
+// literal string arms
+assert(match "hi" { "hi" => "greeting", "bye" => "farewell", _ => "?" } == "greeting");
+assert(match "bye" { "hi" => "greeting", "bye" => "farewell", _ => "?" } == "farewell");
+
+// literal bool arms (no wildcard needed when all cases are covered)
+assert(match true { true => "yes", false => "no" } == "yes");
+assert(match false { true => "yes", false => "no" } == "no");
+
+// literal nil arm
+assert(match nil { nil => "nothing", _ => "something" } == "nothing");
+assert(match 0 { nil => "nothing", _ => "something" } == "something");
+
+// or-patterns: `2 | 3`
+fn two_or_three(n) {
+    return match n { 2 | 3 => "two-three", _ => "other" };
+}
+assert(two_or_three(2) == "two-three");
+assert(two_or_three(3) == "two-three");
+assert(two_or_three(4) == "other");
+assert(match "b" { "a" | "b" => "letter", _ => "other" } == "letter",
+    "or-patterns work for strings too");
+
+// wildcard catches every value, including composites
+assert(match [1, 2] { _ => "array" } == "array");
+assert(match {"k": 1} { _ => "map" } == "map");
+let f = fn(a) { return a; };
+assert(match f { _ => "function" } == "function");
+
+// guard arm: `_ if cond` (guards cannot bind pattern names in Nova, so the
+// guard reads an outer variable)
+let x = 150;
+assert(match x { _ if x > 100 => "big", _ => "small" } == "big");
+let y = 50;
+assert(match y { _ if y > 100 => "big", _ => "small" } == "small");
+assert(match 5 { _ if 5 > 3 => "guard true", _ => "guard false" } == "guard true");
+// several guards in a row: the first arm whose guard is true wins
+let q = 5;
+assert(match q { _ if q > 100 => "huge", _ if q > 3 => "mid", _ => "small" } == "mid");
+
+// patterns are expressions: a bare identifier is looked up, not bound
+let two = 2;
+assert(match 2 { two => "matched the value of two", _ => "other" } == "matched the value of two");
+
+// match as an expression value
+let v = match 2 { 1 => 10, 2 => 20, _ => 0 };
+assert(v == 20);
+let w = 10 + match 1 { 1 => 5, _ => 0 };
+assert(w == 15, "match binds tighter than + on its right");
+
+// nested match
+let nested = match 1 {
+    1 => match 10 { 10 => "one-ten", _ => "one-other" },
+    _ => "other",
+};
+assert(nested == "one-ten");
+assert(match 2 {
+    1 => "one",
+    2 => match "a" { "a" => "two-a", _ => "two-other" },
+    _ => "other",
+} == "two-a");
+
+// match inside a function with return
+fn size(n) {
+    return match n {
+        0 => "zero",
+        1 | 2 => "small",
+        _ => "many",
+    };
+}
+assert(size(0) == "zero");
+assert(size(2) == "small");
+assert(size(99) == "many");
+
+fn describe(score) {
+    let label = match score { 100 => "perfect", _ => "partial" };
+    return label;
+}
+assert(describe(100) == "perfect");
+assert(describe(60) == "partial");
+
+// match in statement position (result discarded, arm side effects kept)
+let log = [];
+match 2 { 1 => push(log, "one"), 2 => push(log, "two"), _ => push(log, "other") };
+assert(log == ["two"]);
+
+// match result used in an f-string (direct interpolation and via a variable)
+let m = 3;
+assert(f"{match m { 1 => "one", 3 => "three", _ => "many" }}" == "three");
+let label = match m { 3 => "tri", _ => "?" };
+assert(f"label={label}" == "label=tri");
+
+print("match ok");

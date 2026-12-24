@@ -1,0 +1,154 @@
+// Labeled loops (v0.7): 'name: while/for/loop with break 'name / continue 'name.
+//
+// Compile-error cases (documented, not assertable at runtime):
+//   'a: let x = 1;                 -> error: a label must be followed by 'loop', 'while' or 'for'
+//   'x: for i in 0..2 { break 'y; } -> error: no enclosing loop labeled 'y' for 'break'
+//   break 'outer from a function with no such enclosing loop -> compile error
+
+// --- while
+let w = 0;
+'w: while w < 10 {
+    w += 1;
+    if w % 2 == 0 { continue 'w; }
+    if w > 7 { break 'w; }
+}
+assert(w == 9, "first odd > 7");
+
+// --- loop
+let c = 0;
+'l: loop {
+    c += 1;
+    if c >= 3 { break 'l; }
+}
+assert(c == 3);
+
+// --- for: break 'outer from a nested loop (docs example)
+let found = -1;
+'outer: for i in 0..5 {
+    for j in 0..5 {
+        if i * j == 6 { found = i * 10 + j; break 'outer; }
+    }
+}
+assert(found == 23);
+
+// --- continue 'outer skips the rest of BOTH loops
+let trace = [];
+'outer: for i in 0..3 {
+    for j in 0..3 {
+        if i == 1 && j == 1 { continue 'outer; }
+        if i == 2 && j == 0 { break 'outer; }
+        push(trace, str(i) + str(j));
+    }
+}
+assert(join(trace, ",") == "00,01,02,10", join(trace, ","));
+
+// --- three nested labels, each targeted
+let path = [];
+'A: for i in 0..2 {
+    'B: for j in 0..2 {
+        'C: for k in 0..2 {
+            if k == 1 { continue 'B; }
+            if i == 1 && j == 1 { break 'A; }
+            push(path, str(i) + str(j) + str(k));
+        }
+    }
+}
+assert(join(path, ",") == "000,010,100", join(path, ","));
+
+// --- same label name nested: the nearest enclosing loop wins
+let hits = 0;
+'x: for i in 0..3 {
+    'x: for j in 0..3 {
+        if j == 1 { break 'x; }
+        hits += 1;
+    }
+    hits += 10;
+}
+assert(hits == 33);
+let cs = 0;
+'y: for i in 0..2 {
+    'y: for j in 0..3 {
+        if j == 1 { continue 'y; }
+        cs += 1;
+    }
+    cs += 10;
+}
+assert(cs == 24);
+
+// --- inclusive range with a label
+let r = 0;
+'inc: for i in 0..=3 {
+    if i == 2 { continue 'inc; }
+    r += i;
+}
+assert(r == 4);
+
+// --- labels with destructuring inside the loop body
+// (`for [a, b] in ...` itself is a parse error: for binds plain identifiers)
+let pairs = [[1, 2], [3, 4], [5, 6]];
+let sum = 0;
+'p: for pair in pairs {
+    let [a, b] = pair;
+    if a == 3 { continue 'p; }
+    sum += a + b;
+}
+assert(sum == 14);
+let rows = [{"k": "a", "v": 1}, {"k": "b", "v": 2}];
+let acc = "";
+'r: for row in rows {
+    let {k, v} = row;
+    if v == 2 { break 'r; }
+    acc += k;
+}
+assert(acc == "a");
+let left = [{"n": 1}, {"n": 2}, {"n": 3}];
+let total = 0;
+'w2: while true {
+    if len(left) == 0 { break 'w2; }
+    let {n} = pop(left);
+    if n == 2 { continue 'w2; }
+    total += n;
+}
+assert(total == 4);
+let x1 = 10;
+'l2: loop {
+    if x1 > 0 { x1 -= 10; continue 'l2; }
+    break 'l2;
+}
+assert(x1 == 0);
+
+// --- labeled map-key iteration and indexed for
+let keys_seen = [];
+'m: for k in {"a": 1, "b": 2, "c": 3} {
+    if k == "b" { continue 'm; }
+    push(keys_seen, k);
+}
+assert(join(keys_seen, ",") == "a,c", join(keys_seen, ","));
+let idx_seen = [];
+'i: for idx, v in ["x", "y", "z"] {
+    if idx == 1 { continue 'i; }
+    push(idx_seen, v);
+}
+assert(join(idx_seen, ",") == "x,z");
+
+// --- break out of a try block inside a labeled loop
+let tb = 0;
+'q: for i in 0..3 {
+    try {
+        if i == 1 { break 'q; }
+        tb += 1;
+    } catch e {
+        tb += 100;
+    }
+}
+assert(tb == 1);
+
+// --- labeled loop inside a function
+fn first_factor(n) {
+    'f: for d in 2..n {
+        if n % d == 0 { return d; }
+    }
+    return n;
+}
+assert(first_factor(49) == 7);
+assert(first_factor(13) == 13);

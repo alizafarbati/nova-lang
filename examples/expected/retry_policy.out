@@ -1,0 +1,14 @@
+== succeeds on the third attempt ==
+  attempt 1 failed: transient error (call 1) (sleep 1 ms)
+  attempt 2 failed: transient error (call 2) (sleep 2 ms)
+flaky/2: ok=true attempts=3 next-backoff=4 ms result=payload
+== succeeds immediately ==
+flaky/0: ok=true attempts=1 next-backoff=1 ms result=payload
+== gives up after the budget ==
+  attempt 1 failed: hard failure (sleep 1 ms)
+  attempt 2 failed: hard failure (sleep 2 ms)
+  attempt 3 failed: hard failure (sleep 4 ms)
+doomed: ok=false attempts=3 next-backoff=8 ms result=nil
+== retry around a parser ==
+  attempt 1 failed: json_parse: expected string key in object at byte 1 (sleep 1 ms)
+parser: ok=true attempts=2 next-backoff=2 ms result={"n": 1}

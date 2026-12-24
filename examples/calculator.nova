@@ -1,0 +1,97 @@
+// calculator.nova — recursive-descent arithmetic evaluator over a string.
+// Grammar:
+//   expr   := term (('+' | '-') term)*
+//   term   := power (('*' | '/' | '%') power)*
+//   power  := factor ('**' power)?
+//   factor := '(' expr ')' | '-' factor | number
+
+let src = "2 + 3 * (10 - 4) / 2 ** 2 + 7 % 4";
+let pos = 0;
+
+fn peek() {
+    while pos < len(src) and src[pos] == " " {
+        pos += 1;
+    }
+    return pos < len(src) ? src[pos] : "";
+}
+
+fn is_num(c) {
+    if c == "" {
+        return false;
+    }
+    let o = ord(c);
+    return o >= 48 and o <= 57;
+}
+
+fn parse_factor() {
+    let c = peek();
+    if c == "(" {
+        pos += 1;
+        let v = parse_expr();
+        if peek() != ")" {
+            assert(false, "expected ')'");
+        }
+        pos += 1;
+        return v;
+    }
+    if c == "-" {
+        pos += 1;
+        return -parse_factor();
+    }
+    let start = pos;
+    while is_num(peek()) or peek() == "." {
+        pos += 1;
+    }
+    return float(substr(src, start, pos - start));
+}
+
+fn parse_power() {
+    let base = parse_factor();
+    if peek() == "*" and pos + 1 < len(src) and src[pos + 1] == "*" {
+        pos += 2;
+        return base ** parse_power();
+    }
+    return base;
+}
+
+fn parse_term() {
+    let v = parse_power();
+    loop {
+        let c = peek();
+        if c == "*" and not (pos + 1 < len(src) and src[pos + 1] == "*") {
+            pos += 1;
+            v = v * parse_power();
+        } elif c == "/" {
+            pos += 1;
+            v = v / parse_power();
+        } elif c == "%" {
+            pos += 1;
+            let rhs = parse_power();
+            v = v - floor(v / rhs) * rhs;
+        } else {
+            break;
+        }
+    }
+    return v;
+}
+
+fn parse_expr() {
+    let v = parse_term();
+    loop {
+        let c = peek();
+        if c == "+" {
+            pos += 1;
+            v = v + parse_term();
+        } elif c == "-" {
+            pos += 1;
+            v = v - parse_term();
+        } else {
+            break;
+        }
+    }
+    return v;
+}
+
+let result = parse_expr();
+print(f"{src} = {result}");
+print(f"remaining input: '{trim(substr(src, pos))}'");

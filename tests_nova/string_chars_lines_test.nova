@@ -1,0 +1,29 @@
+// String builtins: chars, lines.
+assert(chars("abc") == ["a", "b", "c"]);
+assert(chars("") == []);
+assert(len(chars("abc")) == 3);
+assert(len(chars("héllo")) == 5);
+assert(chars("hé") == ["h", "é"]);
+assert(chars("a") == ["a"]);
+assert(join(chars("abc"), "-") == "a-b-c");
+assert(join(reverse(chars("abc")), "") == "cba", "reverse via chars");
+assert(type(chars("x")) == "array");
+fn is_digit_str(c) {
+    return c == "0" || c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9";
+}
+let digits = 0;
+for c in chars("a1b2c3") {
+    if is_digit_str(c) { digits += 1; }
+}
+assert(digits == 3);
+
+assert(lines("a\nb\n") == ["a", "b"], "trailing newline dropped");
+assert(lines("a\nb") == ["a", "b"]);
+assert(lines("a\r\nb") == ["a", "b"], "trailing carriage returns stripped");
+assert(lines("") == []);
+assert(lines("a") == ["a"]);
+assert(lines("a\nb\n\nc") == ["a", "b", "", "c"]);
+assert(lines("\n") == [""]);
+assert(len(lines("x\ny\nz")) == 3);
+assert(join(lines("p\nq\nr"), ",") == "p,q,r");
+assert(type(lines("a")) == "array");

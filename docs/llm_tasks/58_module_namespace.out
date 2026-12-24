@@ -1,0 +1,21 @@
+stats 1.0 / format 1.0 / mystats 0.1
++----------------------------------------------+
+                 latency n=7
+  mean=16.57  median=15  spread=22  mode=9
+  mean float=16.57 int=16
+  counts=9x2 12x1 15x1 18x1 22x1 31x1 sorted=[9, 9, 12, 15, 18, 22, 31]
+                 payload n=9
+  mean=4  median=4  spread=8  mode=1
+  mean float=4 int=4
+  counts=1x2 2x1 3x1 4x1 5x2 6x1 9x1 sorted=[1, 1, 2, 3, 4, 5, 5, 6, 9]
+                  errors n=7
+  mean=2  median=2  spread=7  mode=2
+  mean float=2 int=2
+  counts=0x2 1x1 2x3 7x1 sorted=[0, 0, 1, 2, 2, 2, 7]
++----------------------------------------------+
+stats namespace exposes: counts, mean, median, mode, sorted, spread, total, version
+extended range = 36
+  namespaces are maps: the
+  import inlines names and the
+  map gives them a home
+caught: unknown stat 'variance'

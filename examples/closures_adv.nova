@@ -1,0 +1,72 @@
+// Advanced closures (v0.4): factories, composition, use in map/filter,
+// and snapshot capture semantics.
+
+// A closure factory: every call to make_adder captures its own `n`.
+fn make_adder(n) {
+    return fn(x) { x + n; };
+}
+let add5 = make_adder(5);
+let add10 = make_adder(10);
+print("add5(1)  = " + str(add5(1)));
+print("add10(1) = " + str(add10(1)));
+
+// Compose two closures into a new closure.
+fn compose(f, g) {
+    return fn(x) { return f(g(x)); };
+}
+let inc = fn(x) { x + 1; };
+let dbl = fn(x) { x * 2; };
+let inc_then_dbl = compose(dbl, inc);
+let dbl_then_inc = compose(inc, dbl);
+print("inc_then_dbl(5) = " + str(inc_then_dbl(5)));
+print("dbl_then_inc(5) = " + str(dbl_then_inc(5)));
+
+// Closures as callbacks in map/filter, capturing a local threshold.
+let nums = [1, 2, 3, 4, 5, 6];
+let threshold = 3;
+let doubled = map(nums, fn(x) { x * 2; });
+let big = filter(nums, fn(x) { x > threshold; });
+print("doubled = " + str(doubled));
+print("big     = " + str(big));
+
+// Captured snapshot semantics: int captures are frozen at creation time...
+fn snapshot_demo() {
+    let n = 10;
+    let snap = fn() { return n; };
+    n = 99;
+    return [snap(), n];
+}
+print("snapshot [snap(), n] = " + str(snapshot_demo()));
+
+// ...while captured references (arrays/maps) still share their contents.
+fn make_log() {
+    let entries = [];
+    return fn(msg) {
+        push(entries, msg);
+        return len(entries);
+    };
+}
+let log = make_log();
+print("log counts = " + str([log("start"), log("mid"), log("end")]));
+
+// Each make_counter() call gets an independent snapshot.
+fn make_counter() {
+    let c = 0;
+    return fn() { c += 1; return c; };
+}
+let c1 = make_counter();
+let c2 = make_counter();
+c1();
+c1();
+c2();
+print("c1() = " + str(c1()) + ", c2() = " + str(c2()));
+
+// Closures nest: the inner lambda captures the outer capture.
+fn make_grid(w) {
+    return fn(h) {
+        return fn(ch) {
+            return repeat(ch, w * h);
+        };
+    };
+}
+print("grid = " + make_grid(3)(2)("#"));

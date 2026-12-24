@@ -1,0 +1,22 @@
+idle       --coin  --> paid
+paid       --coin  --> (ignored)
+paid       --select--> dispensing
+dispensing --push  --> idle
+idle       --push  --> (ignored)
+idle       --coin  --> paid
+paid       --reset --> idle
+idle       --select--> (ignored)
+idle       --coin  --> paid
+paid       --select--> dispensing
+dispensing --push  --> idle
+final = idle
+coins = 4
+t0: red     for 3 -> green (elapsed 3)
+t1: green   for 2 -> yellow (elapsed 5)
+t2: yellow  for 1 -> red (elapsed 6)
+t3: red     for 3 -> green (elapsed 9)
+t4: green   for 2 -> yellow (elapsed 11)
+t5: yellow  for 1 -> red (elapsed 12)
+t6: red     for 3 -> green (elapsed 15)
+t7: green   for 2 -> yellow (elapsed 17)
+t8: yellow  for 1 -> red (elapsed 18)

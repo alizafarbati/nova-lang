@@ -1,0 +1,81 @@
+// Regex builtins: re_match, re_find, re_find_all, re_replace, re_split, re_groups.
+// Supported syntax observed: literals, '.', classes, \d \w \s (and negations),
+// anchors ^ $, alternation |, groups (...) and (?:...), quantifiers * + ? {n,m}
+// with lazy variants. Inline flags like (?i) and \b are NOT supported by this
+// engine, so they are not exercised here.
+
+// re_match: search anywhere, anchors, classes, escapes, alternation
+assert(re_match("abc", "xxabcxx"), "matches anywhere in the text");
+assert(!re_match("abc", "ab"));
+assert(re_match("^abc$", "abc"));
+assert(!re_match("^abc$", "xabc"));
+assert(!re_match("^abc$", "abcx"));
+assert(re_match("c$", "abc"));
+assert(!re_match("b$", "abc"));
+assert(re_match("^b$", "b"));
+assert(!re_match("^b$", "a\nb"), "anchors do not go multiline by default");
+assert(re_match("[a-z]+", "abc"));
+assert(!re_match("[a-z]+", "ABC"));
+assert(re_match("[^a]", "b"));
+assert(!re_match("[^a]", "a"));
+assert(re_match("[0-9]+", "42"));
+assert(re_match("\\d", "5"));
+assert(!re_match("\\d", "x"));
+assert(re_match("\\w+", "a_1"));
+assert(!re_match("\\w", "!"));
+assert(re_match("\\s", " "));
+assert(!re_match("\\s", "x"));
+assert(re_match("\\D", "a"));
+assert(re_match("\\W", "!"));
+assert(re_match("\\S", "a"));
+assert(re_match("cat|dog", "hotdog"));
+assert(!re_match("cat|dog", "bird"));
+assert(re_match("", "abc"), "empty pattern matches");
+
+// re_find
+assert(re_find("\\d+", "abc123def") == "123");
+assert(re_find("z+", "abc") == nil, "nil when nothing matches");
+assert(re_find("colou?r", "color") == "color");
+assert(re_find("colou?r", "colour") == "colour");
+assert(re_find("a{2,3}", "aaaa") == "aaa");
+assert(re_find("\\d+", "42") == "42");
+assert(re_find("(\\d+)", "abc 42") == "42", "re_find returns the whole match");
+
+// greedy vs lazy quantifiers
+assert(re_find("<.+>", "<a><b>") == "<a><b>", "greedy takes the longest match");
+assert(re_find("<.+?>", "<a><b>") == "<a>", "lazy takes the shortest match");
+assert(re_find("a.*?b", "axxbxxb") == "axxb", "lazy star stops at the first b");
+assert(re_find("a.*b", "a1b2b") == "a1b2b");
+
+// re_find_all: non-overlapping matches
+assert(re_find_all("\\d+", "a1b22c333") == ["1", "22", "333"]);
+assert(re_find_all("z", "abc") == []);
+assert(re_find_all("aa", "aaaa") == ["aa", "aa"], "matches do not overlap");
+assert(re_find_all("a*", "baa") == ["", "aa", ""], "empty matches are reported too");
+assert(len(re_find_all("a", "aaa")) == 3);
+
+// re_replace: $0-$9 groups, $$ literal, every match
+assert(re_replace("(\\w+)@(\\w+)", "a@b c@d", "$2:$1") == "b:a d:c");
+assert(re_replace("x", "axb", "$$") == "a$b", "$$ is a literal dollar");
+assert(re_replace("(a)(b)", "ab", "$0-$2$1") == "ab-ba", "$0 is the whole match");
+assert(re_replace("(a)", "a", "$1x") == "ax", "group ref followed by literal text");
+assert(re_replace("b", "abc", "B") == "aBc");
+assert(re_replace("a", "banana", "o") == "bonono", "all occurrences are replaced");
+assert(re_replace("(b)", "abc", "[$1]") == "a[b]c");
+assert(re_replace("z", "abc", "!") == "abc", "no match leaves the text unchanged");
+
+// re_split
+assert(re_split("[,;]\\s*", "a, b;c") == ["a", "b", "c"]);
+assert(re_split("x", "abc") == ["abc"], "no match returns the whole text");
+assert(re_split(",", ",a,,") == ["", "a", "", ""], "empty fields are kept");
+assert(re_split("\\s+", "a  b\tc") == ["a", "b", "c"]);
+
+// re_groups: [match, group1, ...] with nil for unmatched groups
+assert(re_groups("(\\d+)-(\\d+)", "v 12-34") == ["12-34", "12", "34"]);
+assert(re_groups("(a)(z)?", "a") == ["a", "a", nil], "unmatched groups are nil");
+assert(re_groups("z", "abc") == nil, "nil when nothing matches");
+assert(re_groups("(a)(b)?(c)", "ac") == ["ac", "a", nil, "c"]);
+assert(re_groups("x(\\d+)y", "xx12yy") == ["x12y", "12"]);
+assert(re_groups("(?:ab)(c)", "abc") == ["abc", "c"], "non-capturing groups are skipped");
+assert(re_groups("(\\d)(\\d)(\\d)", "123") == ["123", "1", "2", "3"]);
+assert(re_groups("(\\w+)@(\\w+)", "a@b c@d") == ["a@b", "a", "b"], "only the first match is used");

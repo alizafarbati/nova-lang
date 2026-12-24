@@ -1,0 +1,69 @@
+// tool_router.nova (v0.8) - dispatch "tool calls" through a map of closures.
+// Each tool is a closure that takes a parsed args map; dispatch() parses the
+// JSON-like args, looks the tool up and lets failures (unknown tool, bad
+// args, tool errors) propagate to a try/catch at the call site so one bad
+// call never kills the batch.
+// Exercises: maps holding closures, json_parse, has/get, throw + try/catch.
+
+// Fetch a required argument or fail with a readable message.
+fn need(args, key) {
+    if !has(args, key) {
+        throw f"missing arg '{key}'";
+    }
+    return args[key];
+}
+
+// Tool table: name -> closure(args map) -> result.
+let tools = {
+    "add": fn(a) { need(a, "x") + need(a, "y"); },
+    "concat": fn(a) { str(need(a, "x")) + str(need(a, "y")); },
+    "upper": fn(a) { upper(need(a, "text")); },
+    "repeat": fn(a) { repeat(need(a, "text"), get(a, "n", 2)); },
+    "div": fn(a) {
+        let y = need(a, "y");
+        if y == 0 { throw "division by zero"; }
+        return need(a, "x") / y;
+    }
+};
+
+// One call: [tool name, raw JSON args].
+fn dispatch(name, raw) {
+    if !has(tools, name) {
+        throw f"unknown tool '{name}'";
+    }
+    let args = json_parse(raw);
+    if type(args) != "map" {
+        throw f"args must be an object, got {type(args)}";
+    }
+    let tool = tools[name];
+    return tool(args);
+}
+
+let calls = [
+    ["add", "{\"x\": 2, \"y\": 3}"],
+    ["add", "{\"x\": 2}"],
+    ["concat", "{\"x\": \"no\", \"y\": \"va\"}"],
+    ["upper", "{\"text\": \"nova\"}"],
+    ["repeat", "{\"text\": \"ab\"}"],
+    ["repeat", "{\"text\": \"ab\", \"n\": 4}"],
+    ["div", "{\"x\": 10, \"y\": 2}"],
+    ["div", "{\"x\": 1, \"y\": 0}"],
+    ["lower", "{\"text\": \"SHOUT\"}"],
+    ["add", "[1, 2]"],
+    ["add", "not json"]
+];
+
+let ok = 0;
+let bad = 0;
+for c in calls {
+    let label = pad_right(c[0], 7, " ");
+    try {
+        let out = dispatch(c[0], c[1]);
+        ok += 1;
+        print(label + " ok   " + str(out));
+    } catch e {
+        bad += 1;
+        print(label + " err  " + e);
+    }
+}
+print(f"dispatched {len(calls)} calls: {ok} ok, {bad} errors");

@@ -1,0 +1,100 @@
+// Scoping: locals, globals, blocks inside functions, redeclaration, params.
+let g = 10;
+fn read_global() {
+    return g;
+}
+assert(read_global() == 10);
+g = 20;
+assert(read_global() == 20, "functions see live globals");
+
+fn shadow() {
+    let g = 99;
+    return g;
+}
+assert(shadow() == 99, "local shadows global");
+assert(g == 20, "global unchanged after local let");
+
+fn set_global() {
+    g = 30;
+}
+set_global();
+assert(g == 30, "assignment to a global without local let updates the global");
+
+fn creates_global() {
+    fresh_global = 77;
+}
+creates_global();
+assert(fresh_global == 77, "assigning a new name inside fn creates a global");
+
+// blocks inside functions create lexical scope
+fn block_scope() {
+    let x = 1;
+    {
+        let x = 2;
+        x = 3;
+    }
+    return x;
+}
+assert(block_scope() == 1);
+
+fn block_no_leak() {
+    let a = 5;
+    let b = 0;
+    if true {
+        let a = 100;
+        b = a;
+    }
+    return a + b;
+}
+assert(block_no_leak() == 105, "inner block let is separate, outer a untouched");
+
+// same scope may be redeclared inside a function
+fn redecl() {
+    let y = 1;
+    let y = 2;
+    let y = y + 3;
+    return y;
+}
+assert(redecl() == 5);
+
+// top-level let always writes a global, even inside blocks
+if true { let top_z = 4; }
+assert(top_z == 4);
+for i in 0..1 { let loop_let = 8; }
+assert(loop_let == 8);
+
+// reading a name before its local let resolves to the global
+let q = 5;
+fn read_before_local() {
+    let r = q;
+    let q = 7;
+    return r;
+}
+assert(read_before_local() == 5);
+assert(q == 5);
+
+// params shadow globals
+fn param_shadow(g) {
+    return g + 1;
+}
+assert(param_shadow(100) == 101);
+assert(g == 30);
+
+// arrays passed by reference, scalars by value
+fn mutate_arr(a) {
+    push(a, 9);
+    a[0] = 100;
+}
+let arr = [1, 2];
+mutate_arr(arr);
+assert(arr == [100, 2, 9], "array parameters alias the caller array");
+fn mutate_scalar(n) {
+    n = 99;
+}
+let sn = 5;
+mutate_scalar(sn);
+assert(sn == 5, "int parameters are copies");
+let s = "hi";
+fn mutate_str(t) { t = "bye"; }
+mutate_str(s);
+assert(s == "hi", "string parameters are copies");

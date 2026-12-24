@@ -1,0 +1,44 @@
+// path_tool.nova (v0.7) - the path builtins on a list of sample paths.
+// path functions use the platform separator ('\' on Windows, '/' elsewhere);
+// exercises basename, dirname, extension, path_join and path_normalize.
+
+let samples = [
+    "C:/projects/app/src/main.nova",
+    "docs\\guide.md",
+    "archive.tar.gz",
+    "noext",
+    "a//b/./c/../d/e.txt",
+    "/var/log/syslog",
+];
+
+// one report per sample path
+for p in samples {
+    let base = basename(p);
+    let dir = dirname(p);
+    let ext = extension(p);             // nil when there is no extension
+    print("path :", p);
+    print("  base:", base);
+    print("  dir :", dir);
+    print("  ext :", ext);
+    print("  join:", path_join(dir, base));
+    print("  norm:", path_normalize(p));
+}
+
+// identities: normalize(p) is the joined, cleaned form of the parts
+print("join(base) == normalize:");
+for p in samples {
+    let rebuilt = path_join(dirname(p), basename(p));
+    print(" ", pad_right(p, 34), rebuilt == path_normalize(p));
+}
+
+// normalize collapses ".", "..", and duplicate separators
+print("normalize cases:");
+for raw in ["./a/./b/", "x//y/../z", "../up/./file.txt"] {
+    print(" ", pad_right(raw, 20), "->", path_normalize(raw));
+}
+
+// join exactly two components at a time
+let root = "D:/arsenal";
+let target = "nova-lang";
+let file = "nova.exe";
+print("build  :", path_join(path_join(root, target), file));

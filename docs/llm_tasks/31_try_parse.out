@@ -1,0 +1,8 @@
+'42' -> 42
+'abc' -> 0
+'7' -> 7
+'' -> 0
+'  -12 ' -> -12
+'3.5' -> 0
+strict '10' = 10
+caught: not an int: 'oops' (cannot convert 'oops' to int)

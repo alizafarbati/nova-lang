@@ -1,0 +1,88 @@
+// Higher-order builtins: map / filter / reduce / for_each with named fns,
+// lambdas, closures, builtin callbacks, 2- and 3-arg reduce, and non-array
+// iterables (strings, ranges, map keys), plus filter chaining.
+
+fn double(x) { return x * 2; }
+fn is_even(x) { return x % 2 == 0; }
+fn sum(a, b) { return a + b; }
+fn cat(a, b) { return a + b; }
+
+// named functions as callbacks
+assert(map([1, 2, 3], double) == [2, 4, 6], "map with named fn");
+assert(filter([1, 2, 3, 4], is_even) == [2, 4], "filter with named fn");
+assert(reduce([1, 2, 3, 4], sum) == 10, "reduce with named fn");
+assert(reduce([1, 2, 3, 4], 100, sum) == 110, "reduce with init and named fn");
+
+// lambdas
+assert(map([1, 2, 3], fn(x) { x * x; }) == [1, 4, 9], "map with lambda");
+assert(filter([1, 2, 3, 4], fn(x) { x > 2; }) == [3, 4], "filter with lambda");
+assert(reduce([1, 2, 3], fn(a, b) { a * b; }) == 6, "reduce with lambda");
+assert(reduce([1, 2, 3], 10, fn(a, b) { a - b; }) == 4,
+    "3-arg reduce folds left: ((10 - 1) - 2) - 3");
+
+// reduce argument order and edge cases
+assert(reduce([1, 2, 3], 0, fn(acc, x) { acc * 10 + x; }) == 123, "callback gets (acc, elem)");
+assert(reduce([], 42, sum) == 42, "empty reduce returns the init");
+assert(reduce([], sum) == nil, "2-arg reduce of an empty iterable is nil");
+assert(reduce([7], sum) == 7, "single element with no init is that element");
+
+// for_each
+let total = 0;
+for_each([1, 2, 3], fn(x) { total += x; });
+assert(total == 6, "for_each accumulates into a shared global");
+let acc = [];
+fn collect_ten(x) { push(acc, x * 10); }
+for_each([1, 2], collect_ten);
+assert(acc == [10, 20], "for_each with a named fn");
+assert(for_each([1], fn(x) { x; }) == nil, "for_each returns nil");
+
+// closures capturing at creation time
+fn make_scaler(k) { return fn(x) { x * k; }; }
+let triple = make_scaler(3);
+assert(map([1, 2, 3], triple) == [3, 6, 9], "closure captures k");
+let base = 100;
+let add_base = fn(x) { x + base; };
+assert(map([1, 2], add_base) == [101, 102], "closure captures a global-ish local");
+fn counter() {
+    let n = 0;
+    let step = fn() { n += 1; return n; };
+    return [step(), step(), step()];
+}
+assert(counter() == [1, 1, 1], "closures capture by value (snapshot), so no shared counter");
+
+// builtin functions as callbacks
+assert(map(["1", "2", "3"], int) == [1, 2, 3], "int as callback parses strings");
+assert(map([1.9, -2.9], int) == [1, -2], "int truncates toward zero");
+assert(map(["a", "b"], upper) == ["A", "B"], "upper as callback");
+assert(filter(["", "x", "yy"], len) == ["x", "yy"], "len as predicate (non-zero is truthy)");
+assert(map([1, 2], str) == ["1", "2"], "str as callback");
+
+// map over a string yields characters
+assert(map("abc", upper) == ["A", "B", "C"], "map over a string");
+assert(map("abc", fn(c) { c + "!"; }) == ["a!", "b!", "c!"]);
+
+// map over a range
+assert(map(0..3, double) == [0, 2, 4], "map over an exclusive range");
+assert(map(1..=3, fn(x) { x * 10; }) == [10, 20, 30], "map over an inclusive range");
+
+// map over a map yields its keys in insertion order
+let m = {"a": 1, "b": 2};
+assert(map(m, upper) == ["A", "B"], "map over map keys");
+assert(map(m, fn(k) { k + "!"; }) == ["a!", "b!"]);
+
+// filter chaining
+assert(map(filter(0..10, is_even), double) == [0, 4, 8, 12, 16], "map of filtered range");
+assert(reduce(filter([1, 2, 3, 4, 5, 6], is_even), sum) == 12, "reduce of filtered array");
+assert(filter(map(["1", "2", "3", "4"], int), fn(x) { x > 2; }) == [3, 4], "filter of mapped array");
+assert(map(filter(map([1, 2, 3, 4], double), fn(x) { x > 4; }), fn(x) { x + 1; }) == [7, 9],
+    "three-stage chain");
+
+// reduce over a string
+assert(reduce("abc", cat) == "abc", "2-arg reduce over a string");
+assert(reduce("abc", "", cat) == "abc", "3-arg reduce over a string");
+
+// empty iterables
+assert(map([], double) == [], "map of empty is empty");
+assert(filter([], is_even) == [], "filter of empty is empty");
+
+print("hof ok");

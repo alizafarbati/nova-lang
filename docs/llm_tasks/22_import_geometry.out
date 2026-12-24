@@ -1,0 +1,10 @@
+geom 1.0
+PI = 3.14159
+unit circle = 3.14159
+rect 3x4: area=12 perimeter=14
+rect 5x12: area=60 perimeter=34
+rect 8x15: area=120 perimeter=46
+tri 3,3,3: equilateral right=false
+tri 3,3,5: isosceles right=false
+tri 3,4,5: scalene right=true
+tri 1,2,9: invalid right=false

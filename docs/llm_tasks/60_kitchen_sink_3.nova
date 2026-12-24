@@ -1,0 +1,142 @@
+// Task 60 -- release audit: structs, closures, match, try/catch, destructuring, labeled loops,
+// bit flags, bits builtins, path and time builtins over a build manifest.
+import "modules/format.nova";
+
+const R = 1 << 2;              // read bit
+const W = 1 << 1;              // write bit
+const X = 1 << 0;              // exec bit
+const SIZE_LIMIT = 8 << 20;    // 8 MiB
+const EXT_KINDS = {"exe": "binary", "rlib": "library", "so": "library", "md": "doc", "json": "data", "bin": "blob"};
+
+struct Artifact { name, path, size, mtime, flags };
+struct Verdict { name, kind, perms, size, class, date };
+
+fn size_class(n) {
+    return match true {
+        _ if n == 0 => "empty",
+        _ if n < 4096 => "tiny",
+        _ if n < 1 << 20 => "small",
+        _ if n < SIZE_LIMIT => "large",
+        _ => "huge"
+    };
+}
+
+fn kind_of(path) {
+    let e = extension(path);
+    return e == nil ? "plain" : (has(EXT_KINDS, e) ? EXT_KINDS[e] : "other");
+}
+
+fn perm_string(flags) {
+    let s = "";
+    s += bit_get(flags, 2) ? "r" : "-";
+    s += bit_get(flags, 1) ? "w" : "-";
+    s += bit_get(flags, 0) ? "x" : "-";
+    return s;
+}
+
+fn make_auditor(limit) {
+    let state = {"ok": 0, "bad": 0, "bytes": 0, "kinds": {}, "errors": []};
+
+    let audit = fn(a) {
+        if a.size < 0 {
+            throw "negative size for '" + a.name + "'";
+        }
+        if a.mtime <= 0 {
+            throw "bad timestamp for '" + a.name + "'";
+        }
+        let p = path_normalize(a.path);
+        let kind = kind_of(p);
+        if kind == "binary" && !bit_get(a.flags, 0) {
+            throw "'" + a.name + "' is a binary without the x bit";
+        }
+        if a.size > limit {
+            throw "'" + a.name + "' exceeds the size limit (" + str(a.size) + " B)";
+        }
+        let {year, month, day} = date_parts(a.mtime);
+        let date = str(year) + "-" + pad_left(str(month), 2, "0") + "-" + pad_left(str(day), 2, "0");
+        let cls = size_class(a.size);
+        state["ok"] += 1;
+        state["bytes"] += a.size;
+        let km = state["kinds"];
+        km[kind] = has(km, kind) ? km[kind] + 1 : 1;
+        return Verdict(a.name, kind, perm_string(a.flags), a.size, cls, date);
+    };
+
+    let note = fn(a, msg) {
+        state["bad"] += 1;
+        push(state["errors"], a.name + ": " + msg);
+    };
+
+    let report = fn() {
+        return state;
+    };
+
+    return {"audit": audit, "note": note, "report": report};
+}
+
+let manifest = [
+    Artifact("core", "build/nova.exe", 1048576, 1706745600, X | R),
+    Artifact("lib", "build/libnova.rlib", 524288, 1706745600, R),
+    Artifact("docs", "docs/../build/README.md", 4096, 1706832000, R | W),
+    Artifact("bad", "build/broken.bin", -5, 1706832000, R),
+    Artifact("ghost", "build/../build/ghost.so", 0, 1706918400, X),
+    Artifact("data", "assets/data.json", 20480, 1735689599, R | W | X),
+    Artifact("noext", "scripts/tool", 512, 1707004800, R),
+    Artifact("huge", "build/blob.bin", 7340032, 1707091200, X | W),
+    Artifact("over", "build/over.exe", 9437184, 1707177600, X),
+    Artifact("nox", "build/nox.exe", 1024, 1707177600, R)
+];
+
+let auditor = make_auditor(SIZE_LIMIT);
+let verdicts = [];
+print(pad_right("name", 7) + pad_right("kind", 8) + pad_right("perm", 6) + pad_left("bytes", 8) + "  date        class");
+for a in manifest {
+    try {
+        let v = auditor["audit"](a);
+        push(verdicts, v);
+        print(pad_right(v.name, 7) + pad_right(v.kind, 8) + pad_right(v.perms, 6) + pad_left(str(v.size), 8) + "  " + v.date + "  " + v.class);
+    } catch e {
+        auditor["note"](a, e);
+        print(pad_right(a.name, 7) + "ERROR  " + e);
+    }
+}
+
+let rep = auditor["report"]();
+print("");
+print(rule(46));
+print("| " + pad_right("ok = " + str(rep["ok"]) + "  bad = " + str(rep["bad"]) + "  bytes = " + str(rep["bytes"]), 44) + " |");
+print(rule(46));
+
+let kinds = keys(rep["kinds"]);
+sort(kinds);
+for k in kinds {
+    print("  " + pad_right(k, 8) + str(rep["kinds"][k]));
+}
+for e in rep["errors"] {
+    print("  ! " + e);
+}
+
+let first_exec = nil;
+'find: for v in verdicts {
+    if contains(v.perms, "x") {
+        first_exec = v;
+        break 'find;
+    }
+}
+print("first exec = " + (first_exec == nil ? "(none)" : first_exec.name + " on " + first_exec.date));
+
+let mask = 0;
+for a in manifest {
+    mask = mask | a.flags;
+}
+print("mask = " + str(mask) + " (" + perm_string(mask) + ", " + str(popcount(mask)) + " bits, top = " + str(63 - clz(mask)) + ")");
+
+let {year, month, day, doy} = date_parts(1735689599);
+print("last stamp = " + year + "-" + pad_left(str(month), 2, "0") + "-" + pad_left(str(day), 2, "0") + " doy=" + str(doy) + " leap=" + str(is_leap(year)));
+
+let sample = "build/../src/./main.nova";
+let norm = path_normalize(sample);
+print("path = " + norm + "  file = " + basename(norm) + "  dir = " + dirname(norm) + "  ext = " + str(extension(norm)));
+
+let summary = {"ok": rep["ok"], "bad": rep["bad"], "bytes": rep["bytes"], "kinds": rep["kinds"], "errors": rep["errors"]};
+print(json_stringify(summary));

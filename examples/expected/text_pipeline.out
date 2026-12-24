@@ -1,0 +1,8 @@
+lines = [nova is fast, the vm is small, rust powers it, bytecode everywhere]
+keep    = [nova, fast, the, small, rust, powers, bytecode, everywhere]
+dropped = [is, vm, is, it]
+upper   = [NOVA, FAST, THE, SMALL, RUST, POWERS, BYTECODE, EVERYWHERE]
+joined  = NOVA-FAST-THE-SMALL-RUST-POWERS-BYTECODE-EVERYWHERE
+squash  = a_b_c
+re_split= [a, b, c]
+summary = {"lines":4,"words":12,"kept":8,"dropped":4,"unique":8}

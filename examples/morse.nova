@@ -1,0 +1,63 @@
+// morse.nova (v0.6) - map-based morse codec with a roundtrip check.
+//   table : char -> code (letters, digits, a little punctuation)
+//   rev   : code -> char, built by walking sorted keys (deterministic)
+//   encode/decode: words separated by " / ", letters by single spaces
+//   spaces in the message become word breaks and survive the roundtrip
+
+let table = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....",
+    "I": "..", "J": ".---", "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---", "P": ".--.",
+    "Q": "--.-", "R": ".-.", "S": "...", "T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-",
+    "Y": "-.--", "Z": "--..", "0": "-----", "1": ".----", "2": "..---", "3": "...--", "4": "....-",
+    "5": ".....", "6": "-....", "7": "--...", "8": "---..", "9": "----.",
+    ".": ".-.-.-", ",": "--..--", "?": "..--..", "!": "-.-.--"
+};
+
+let rev = {};
+for ch in sort(keys(table)) { rev[table[ch]] = ch; }
+
+fn encode(msg) {
+    let words = [];
+    for word in split_whitespace(upper(msg)) {
+        let codes = [];
+        for ch in chars(word) {
+            if has(table, ch) { push(codes, table[ch]); }   // unknown chars are dropped
+        }
+        push(words, join(codes, " "));
+    }
+    return join(words, " / ");
+}
+
+fn decode(code) {
+    let words = [];
+    for part in split(trim(code), " / ") {
+        let letters = [];
+        for token in split_whitespace(part) {
+            push(letters, has(rev, token) ? rev[token] : "?");
+        }
+        push(words, join(letters, ""));
+    }
+    return join(words, " ");
+}
+
+// First line starts with `label`; wrapped continuation lines align under it.
+fn labeled(label, text) {
+    let lines = split(wrap(label + text, 72), "\n");
+    return join(lines, "\n" + repeat(" ", len(label)));
+}
+
+print(format("table: {} symbols, {} unique codes", len(keys(table)), len(keys(rev))));
+
+let messages = ["SOS", "HELLO WORLD", "NOVA 0.6!", "WHAT HATH GOD WROUGHT"];
+for msg in messages {
+    let coded = encode(msg);
+    let back = decode(coded);
+    print("");
+    print("msg   : " + msg);
+    print(labeled("morse : ", coded));
+    print("back  : " + back);
+    print("match : " + str(back == msg));
+}
+
+print("");
+print("decode \"... --- ...\" : " + decode("... --- ..."));

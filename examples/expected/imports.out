@@ -1,0 +1,9 @@
+stats 1.0
+data:     [2, 4, 4, 4, 5, 5, 7, 9]
+mean:     5
+variance: 4
+stdev:    2
+dist:     5
+midpoint: [1.5, 2]
+centroid: [5, 1]
+bbox:     [0, 0, 10, 3]

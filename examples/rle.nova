@@ -1,0 +1,47 @@
+// rle.nova — run-length encoding: "aaabbc" <-> "a3b2c1".
+fn rle_encode(s) {
+    if len(s) == 0 {
+        return "";
+    }
+    let out = "";
+    let cur = s[0];
+    let n = 1;
+    let i = 1;
+    while i < len(s) {
+        if s[i] == cur {
+            n += 1;
+        } else {
+            out += cur + str(n);
+            cur = s[i];
+            n = 1;
+        }
+        i += 1;
+    }
+    out += cur + str(n);
+    return out;
+}
+
+fn rle_decode(s) {
+    let out = "";
+    let i = 0;
+    while i < len(s) {
+        let ch = s[i];
+        i += 1;
+        let n = 0;
+        while i < len(s) and ord(s[i]) >= 48 and ord(s[i]) <= 57 {
+            n = n * 10 + (ord(s[i]) - 48);
+            i += 1;
+        }
+        out += repeat(ch, n);
+    }
+    return out;
+}
+
+let samples = ["aaabbc", "wwwwwwwwwwwwbbb", "abc", "zzzzzzzzzzzzzzzzzzzzzzzzz"];
+for s in samples {
+    let e = rle_encode(s);
+    let d = rle_decode(e);
+    print(f"{s} -> {e} -> {d}");
+    assert(d == s, "rle roundtrip");
+}
+print("rle ok");

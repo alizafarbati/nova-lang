@@ -1,0 +1,75 @@
+// Task 44 -- filter and summarize a JSON API response.
+let payload = "[{\"service\": \"api\", \"region\": \"eu\", \"status\": \"ok\", \"latency\": 42, \"tags\": [\"http\", \"edge\"]}, {\"service\": \"db\", \"region\": \"us\", \"status\": \"degraded\", \"latency\": 180, \"tags\": [\"sql\"]}, {\"service\": \"cache\", \"region\": \"eu\", \"status\": \"ok\", \"latency\": 5, \"tags\": [\"redis\"]}, {\"service\": \"api\", \"region\": \"us\", \"status\": \"down\", \"latency\": 900, \"tags\": [\"http\"]}, {\"service\": \"worker\", \"region\": \"us\", \"status\": \"ok\", \"latency\": 75, \"tags\": [\"queue\", \"batch\"]}, {\"service\": \"db\", \"region\": \"eu\", \"status\": \"ok\", \"latency\": 30, \"tags\": [\"sql\", \"replica\"]}]";
+
+fn parse_or(text, fallback) {
+    if json_valid(text) {
+        return json_parse(text);
+    }
+    return fallback;
+}
+
+fn names(records) {
+    return map(records, fn(r) { r["service"] });
+}
+
+fn group_count(records, field) {
+    let counts = {};
+    for r in records {
+        let k = r[field];
+        counts[k] = has(counts, k) ? counts[k] + 1 : 1;
+    }
+    return counts;
+}
+
+let records = parse_or(payload, []);
+print("records = " + str(len(records)));
+
+let ok = filter(records, fn(r) { r["status"] == "ok" });
+let slow = filter(records, fn(r) { r["latency"] >= 50 });
+let eu = filter(records, fn(r) { r["region"] == "eu" });
+print("ok    = " + str(names(ok)));
+print("slow  = " + str(names(slow)));
+print("eu    = " + str(names(eu)));
+
+let total = reduce(ok, 0, fn(acc, r) { acc + r["latency"] });
+print("avg ok latency = " + str(round(total * 100.0 / len(ok)) / 100));
+
+print("by region = " + str(group_count(records, "region")));
+print("by status = " + str(group_count(records, "status")));
+
+// invert tags -> the services that carry them
+let tag_index = {};
+for r in records {
+    for tag in r["tags"] {
+        if !has(tag_index, tag) {
+            tag_index[tag] = [];
+        }
+        push(tag_index[tag], r["service"]);
+    }
+}
+let tag_names = keys(tag_index);
+sort(tag_names);
+for t in tag_names {
+    print("  " + pad_right(t, 8) + str(tag_index[t]));
+}
+
+// worst offender, by hand (no max() on maps)
+let worst = records[0];
+for r in records {
+    if r["latency"] > worst["latency"] {
+        worst = r;
+    }
+}
+
+let summary = {
+    "total": len(records),
+    "ok": len(ok),
+    "slow": names(slow),
+    "by_region": group_count(records, "region"),
+    "worst": worst["service"]
+};
+print("compact = " + json_stringify(summary));
+print(json_pretty(summary));
+
+let bad = parse_or("{\"broken\": }", ["fallback"]);
+print("bad payload -> " + str(bad) + " (valid? " + str(json_valid("{\"broken\": }")) + ")");

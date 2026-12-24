@@ -1,0 +1,8 @@
+let doc = json_parse("{\"name\": \"nova\", \"version\": \"0.3\", \"fast\": true}");
+let ks = keys(doc);
+print(join(ks, ","));
+let row = [];
+for k in ks {
+    push(row, str(doc[k]));
+}
+print(join(row, ","));

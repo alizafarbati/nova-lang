@@ -1,0 +1,22 @@
+granted   : 5 read|exec
+has write : false
+has read  : true
+after set : 7 read|write|exec
+after xor : 5 read|exec
+after clr : 1 read
+bit_set   : 13 read|exec|admin
+bit_get   : true false
+bit_clear : 5 read|exec
+popcount  : 3
+bit_length: 4
+clz / ctz : 60 0
+ctz(1<<5) : 5
+rotl(1,4) : 16 true
+rotr  undo : true
+rev   undo : true
+rev keeps  : true
+0                         0
+1  read                   1
+3  read|write             2
+9  read|admin             2
+15 read|write|exec|admin  4

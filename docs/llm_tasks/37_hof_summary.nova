@@ -1,0 +1,47 @@
+// Task 37 -- summarize sales records with map, filter, reduce and for_each.
+let sales = [
+    {"region": "north", "qty": 3, "price": 10},
+    {"region": "south", "qty": 5, "price": 4},
+    {"region": "north", "qty": 2, "price": 15},
+    {"region": "east", "qty": 1, "price": 40},
+    {"region": "south", "qty": 8, "price": 5},
+    {"region": "west", "qty": 0, "price": 99}
+];
+
+let totals = map(sales, fn(s) { s["qty"] * s["price"]; });
+print("totals  = " + str(totals));
+
+let big = filter(sales, fn(s) { s["qty"] * s["price"] >= 30; });
+print("big     = " + str(map(big, fn(s) { s["region"]; })));
+
+let grand = reduce(totals, 0, fn(a, b) { a + b; });
+print("grand   = " + str(grand));
+
+let by_region = {};
+for_each(sales, fn(s) {
+    let r = s["region"];
+    let t = s["qty"] * s["price"];
+    if has(by_region, r) {
+        by_region[r] += t;
+    } else {
+        by_region[r] = t;
+    }
+});
+let regions = keys(by_region);
+sort(regions);
+for r in regions {
+    print(pad_right(r, 6) + " = " + str(by_region[r]));
+}
+
+let best = reduce(sales, sales[0], fn(a, b) {
+    b["qty"] * b["price"] > a["qty"] * a["price"] ? b : a;
+});
+print("best    = " + best["region"] + " (" + str(best["qty"] * best["price"]) + ")");
+
+let labels = map(sales, fn(s) {
+    s["region"] + ":" + str(s["qty"]) + "x" + str(s["price"]);
+});
+print("labels  = " + join(labels, ", "));
+
+let nonempty = filter(totals, fn(t) { t > 0; });
+print("avg     = " + str(reduce(nonempty, 0, fn(a, b) { a + b; }) / len(nonempty)));

@@ -1,0 +1,206 @@
+// The 12 formatting builtins (v0.6 builtins_fmtx): format, pad_center,
+// commafy, bytes, plural, title_case, snake_case, camel_case, kebab_case,
+// wrap, indent, center_block. Happy paths plus edge cases (empty strings,
+// unicode, widths at the boundary) and every error path.
+// Every assert encodes behaviour observed from target\release\nova.exe.
+
+// runs f and returns the error message it raised ("" when it did not raise)
+fn err_of(f) {
+    try {
+        f();
+        return "";
+    } catch e {
+        return e;
+    }
+}
+
+// --- format ------------------------------------------------------------
+assert(format("hello") == "hello");
+assert(format("") == "");
+assert(format("{}", 42) == "42");
+assert(format("{} + {} = {}", 1, 2, 3) == "1 + 2 = 3");
+assert(format("{{}}") == "{}", "doubled braces are literal");
+assert(format("{{") == "{");
+assert(format("}}") == "}");
+assert(format("{{{}}}", 7) == "{7}", "literal brace around a placeholder");
+assert(format("a{{b}}c") == "a{b}c");
+assert(format("{}", true) == "true");
+assert(format("{}", nil) == "nil");
+assert(format("{}", 1.5) == "1.5");
+assert(format("{}", 1.0) == "1", "values use display(), so 1.0 prints 1");
+assert(format("{}", "str") == "str");
+assert(format("{}", [1, [2]]) == "[1, [2]]");
+assert(format("{}", {"a": 1}) == "{\"a\": 1}");
+assert(format("héllo {}", "wörld") == "héllo wörld", "unicode template and value");
+assert(format("{}{{}}", 1) == "1{}");
+assert(err_of(fn() { format("{} {}"); }) == "format: 2 placeholder(s) but 0 value(s)");
+assert(err_of(fn() { format("{}", 1, 2); }) == "format: 1 placeholder(s) but 2 value(s)");
+assert(err_of(fn() { format("no placeholders", 1); }) == "format: 0 placeholder(s) but 1 value(s)");
+assert(err_of(fn() { format("{"); }) == "format: unterminated placeholder at end of template");
+assert(err_of(fn() { format("{x}"); }) == "format: invalid placeholder at char 0 (use {} or {{ }})");
+assert(err_of(fn() { format("ab{0}"); }) == "format: invalid placeholder at char 2 (use {} or {{ }})");
+assert(err_of(fn() { format("a}b"); }) == "format: unmatched '}' at char 1 (use }} for a literal brace)");
+assert(err_of(fn() { format(1); }) == "format expects a string, got int");
+assert(err_of(fn() { format(nil); }) == "format expects a string, got nil");
+assert(f"{format("{}", 5)}" == "5", "format nests inside an f-string");
+
+// --- pad_center --------------------------------------------------------
+assert(pad_center("hi", 6, "-") == "--hi--");
+assert(pad_center("hi", 7, "-") == "--hi---", "odd padding puts the extra char on the right");
+assert(pad_center("x", 4, "-") == "-x--");
+assert(pad_center("hi", 2, "-") == "hi", "already wide enough is unchanged");
+assert(pad_center("hi", 1, "-") == "hi");
+assert(pad_center("hello", 3, "-") == "hello");
+assert(pad_center("", 4, "-") == "----");
+assert(pad_center("x", 0, "-") == "x");
+assert(pad_center("hi", 6, "ab") == "abhiab");
+assert(pad_center("hi", 7, "ab") == "abhiaba", "fill repeats cyclically");
+assert(pad_center("é", 3, "-") == "-é-", "width counts chars, not bytes");
+assert(pad_center("日本", 4, ".") == ".日本.");
+assert(err_of(fn() { pad_center("x", -1, "-"); }) == "pad_center: width must be >= 0");
+assert(err_of(fn() { pad_center("x", 3, ""); }) == "pad_center: fill must be a non-empty string");
+assert(err_of(fn() { pad_center(1, 3, "-"); }) == "pad_center expects a string, got int");
+assert(err_of(fn() { pad_center("x", 3, 1); }) == "pad_center expects a string, got int");
+assert(err_of(fn() { pad_center("x", 1.5, "-"); }) == "pad_center expects an int, got float");
+
+// --- commafy -----------------------------------------------------------
+assert(commafy(0) == "0");
+assert(commafy(12) == "12");
+assert(commafy(999) == "999");
+assert(commafy(1000) == "1,000");
+assert(commafy(1234567) == "1,234,567");
+assert(commafy(-1234567) == "-1,234,567");
+assert(commafy(100) == "100");
+assert(commafy(-100) == "-100");
+assert(commafy(9223372036854775807) == "9,223,372,036,854,775,807");
+assert(commafy(1234.5) == "1,234.5", "a float keeps its fraction");
+assert(commafy(1234567.0) == "1,234,567", "integral float prints without fraction");
+assert(commafy(1000.0) == "1,000");
+assert(commafy(-0.5) == "-0.5");
+assert(commafy(-1234.5) == "-1,234.5");
+assert(err_of(fn() { commafy("x"); }) == "commafy expects a number, got string");
+assert(err_of(fn() { commafy([1]); }) == "commafy expects a number, got array");
+
+// --- bytes -------------------------------------------------------------
+assert(bytes(0) == "0 B");
+assert(bytes(1) == "1 B");
+assert(bytes(512) == "512 B");
+assert(bytes(1023) == "1023 B");
+assert(bytes(1024) == "1.0 KB");
+assert(bytes(1536) == "1.5 KB");
+assert(bytes(2048) == "2.0 KB");
+assert(bytes(1048576) == "1.0 MB");
+assert(bytes(1572864) == "1.5 MB");
+assert(bytes(1073741824) == "1.0 GB");
+assert(bytes(1048575) == "1.0 MB", "values rounding to 1024.0 promote a unit");
+assert(bytes(9223372036854775807) == "8.0 EB");
+assert(bytes(1536.0) == "1.5 KB");
+assert(bytes(512.5) == "512.5 B", "below 1 KB the raw display is used");
+assert(bytes(1023.96) == "1.0 KB");
+assert(err_of(fn() { bytes(-1); }) == "bytes: expects a non-negative number");
+assert(err_of(fn() { bytes(0.0 / 0.0); }) == "bytes: expects a finite number");
+assert(err_of(fn() { bytes(1.0 / 0.0); }) == "bytes: expects a finite number");
+assert(err_of(fn() { bytes("x"); }) == "bytes expects a number, got string");
+
+// --- plural ------------------------------------------------------------
+assert(plural(1, "item") == "1 item");
+assert(plural(2, "item") == "2 items");
+assert(plural(0, "item") == "0 items");
+assert(plural(-1, "item") == "-1 item", "exactly -1 is singular");
+assert(plural(-2, "item") == "-2 items");
+assert(plural(3, "box") == "3 boxes");
+assert(plural(2, "class") == "2 classes");
+assert(plural(2, "buzz") == "2 buzzes");
+assert(plural(2, "brush") == "2 brushes");
+assert(plural(2, "bench") == "2 benches");
+assert(plural(2, "city") == "2 cities", "consonant + y -> ies");
+assert(plural(2, "day") == "2 days", "vowel + y -> ys");
+assert(plural(2, "City") == "2 Cities");
+assert(plural(2, "DAY") == "2 DAYs");
+assert(plural(2, "Box") == "2 Boxes");
+assert(plural(-2, "city") == "-2 cities");
+assert(err_of(fn() { plural(1.5, "item"); }) == "plural expects an int, got float");
+assert(err_of(fn() { plural(1, ""); }) == "plural: word must be a non-empty string");
+assert(err_of(fn() { plural(1, 5); }) == "plural expects a string, got int");
+
+// --- title_case --------------------------------------------------------
+assert(title_case("hello world") == "Hello World");
+assert(title_case("hELLo wORLD") == "Hello World");
+assert(title_case("") == "");
+assert(title_case("don't stop") == "Don't Stop", "punctuation does not end a word");
+assert(title_case("hello   world") == "Hello   World", "whitespace runs are preserved");
+assert(title_case("3rd place") == "3rd Place");
+assert(title_case("-foo") == "-Foo");
+assert(title_case("foo-bar") == "Foo-bar", "only the first char after whitespace uppercases");
+assert(title_case("éCLAIR café") == "Éclair Café", "unicode-aware casing");
+assert(title_case("a  b") == "A  B");
+assert(err_of(fn() { title_case(nil); }) == "title_case expects a string, got nil");
+
+// --- snake_case / camel_case / kebab_case ------------------------------
+assert(snake_case("Hello World") == "hello_world");
+assert(snake_case("helloWorld") == "hello_world", "camel boundaries split");
+assert(snake_case("HTTPServer") == "http_server", "acronym boundary splits");
+assert(snake_case("foo-bar baz") == "foo_bar_baz");
+assert(snake_case("  Foo   Bar  ") == "foo_bar");
+assert(snake_case("already_snake") == "already_snake");
+assert(snake_case("ABC") == "abc");
+assert(snake_case("Foo2Bar") == "foo2_bar");
+assert(snake_case("café au lait") == "café_au_lait");
+assert(snake_case("") == "");
+assert(snake_case("---") == "", "separators only -> no words");
+assert(camel_case("hello world") == "helloWorld");
+assert(camel_case("Hello World") == "helloWorld", "first word lowercases");
+assert(camel_case("HTTPServer") == "httpServer");
+assert(camel_case("foo_bar") == "fooBar");
+assert(camel_case("one") == "one");
+assert(camel_case("foo 2 bar") == "foo2Bar");
+assert(camel_case("") == "");
+assert(kebab_case("Hello World") == "hello-world");
+assert(kebab_case("helloWorld") == "hello-world");
+assert(kebab_case("HTTPServer") == "http-server");
+assert(kebab_case("  Foo   Bar  ") == "foo-bar");
+assert(kebab_case("") == "");
+assert(err_of(fn() { snake_case(nil); }) == "snake_case expects a string, got nil");
+assert(err_of(fn() { camel_case(1); }) == "camel_case expects a string, got int");
+assert(err_of(fn() { kebab_case(1.0); }) == "kebab_case expects a string, got float");
+
+// --- wrap --------------------------------------------------------------
+assert(wrap("the quick brown fox", 10) == "the quick\nbrown fox");
+assert(wrap("the quick brown fox", 100) == "the quick brown fox");
+assert(wrap("one two three", 1) == "one\ntwo\nthree");
+assert(wrap("abcdefgh", 3) == "abcdefgh", "words longer than width are never broken");
+assert(wrap("the quick brown fox", 4) == "the\nquick\nbrown\nfox");
+assert(wrap("a\nb", 5) == "a\nb", "existing newlines are kept");
+assert(wrap("a\n\nb", 5) == "a\n\nb");
+assert(wrap("  lots   of\tspace ", 20) == "lots of space", "whitespace runs collapse");
+assert(wrap("", 5) == "");
+assert(wrap("   ", 3) == "");
+assert(wrap("éé éé", 2) == "éé\néé", "width counts chars");
+assert(err_of(fn() { wrap("x", 0); }) == "wrap: width must be >= 1");
+assert(err_of(fn() { wrap("x", -3); }) == "wrap: width must be >= 1");
+assert(err_of(fn() { wrap(1, 5); }) == "wrap expects a string, got int");
+assert(err_of(fn() { wrap("x", 2.0); }) == "wrap expects an int, got float");
+
+// --- indent ------------------------------------------------------------
+assert(indent("a\nb", 2) == "  a\n  b");
+assert(indent("a\n\nb", 2) == "  a\n\n  b", "empty lines stay empty");
+assert(indent("a", 0) == "a");
+assert(indent("", 2) == "");
+assert(indent("a\n", 2) == "  a\n", "a trailing empty line is not padded");
+assert(indent("a\r\nb", 1) == " a\r\n b");
+assert(indent("x", 4) == "    x");
+assert(err_of(fn() { indent("x", -1); }) == "indent: count must be >= 0");
+assert(err_of(fn() { indent("x", "2"); }) == "indent expects an int, got string");
+
+// --- center_block ------------------------------------------------------
+assert(center_block("a\nbb\nccc", 6) == "  a\n  bb\n ccc", "each line centers independently");
+assert(center_block("a\n\nb", 5) == "  a\n\n  b", "empty lines are untouched");
+assert(center_block("hello", 3) == "hello", "longer lines are unchanged");
+assert(center_block("", 4) == "");
+assert(center_block("x", 4) == " x", "odd padding goes to the right");
+assert(center_block("é", 4) == " é", "width counts chars");
+assert(center_block("x", 0) == "x");
+assert(err_of(fn() { center_block("x", -1); }) == "center_block: width must be >= 0");
+assert(err_of(fn() { center_block(1, 3); }) == "center_block expects a string, got int");
+
+print("fmtx ok");

@@ -1,0 +1,48 @@
+path : C:/projects/app/src/main.nova
+  base: main.nova
+  dir : C:\projects\app\src
+  ext : nova
+  join: C:\projects\app\src\main.nova
+  norm: C:\projects\app\src\main.nova
+path : docs\guide.md
+  base: guide.md
+  dir : docs
+  ext : md
+  join: docs\guide.md
+  norm: docs\guide.md
+path : archive.tar.gz
+  base: archive.tar.gz
+  dir : .
+  ext : gz
+  join: .\archive.tar.gz
+  norm: archive.tar.gz
+path : noext
+  base: noext
+  dir : .
+  ext : nil
+  join: .\noext
+  norm: noext
+path : a//b/./c/../d/e.txt
+  base: e.txt
+  dir : a\\b\.\c\..\d
+  ext : txt
+  join: a\\b\.\c\..\d\e.txt
+  norm: a\b\d\e.txt
+path : /var/log/syslog
+  base: syslog
+  dir : \var\log
+  ext : nil
+  join: \var\log\syslog
+  norm: \var\log\syslog
+join(base) == normalize:
+  C:/projects/app/src/main.nova      true
+  docs\guide.md                      true
+  archive.tar.gz                     false
+  noext                              false
+  a//b/./c/../d/e.txt                false
+  /var/log/syslog                    true
+normalize cases:
+  ./a/./b/             -> a\b
+  x//y/../z            -> x\z
+  ../up/./file.txt     -> ..\up\file.txt
+build  : D:\arsenal\nova-lang\nova.exe

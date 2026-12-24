@@ -1,0 +1,26 @@
+// Pascal's triangle — 10 rows built iteratively from the previous row.
+
+let rows = 10;
+let prev = [];
+
+for n in 0..rows {
+    let row = [];
+    for k in 0..n + 1 {
+        if k == 0 || k == n {
+            push(row, 1);
+        } else {
+            push(row, prev[k - 1] + prev[k]);
+        }
+    }
+    print(row);
+    prev = row;
+}
+
+assert(len(prev) == 10, "row length");
+assert(prev == [1, 9, 36, 84, 126, 126, 84, 36, 9, 1], "row 9 values");
+let total = 0;
+for x in prev {
+    total += x;
+}
+assert(total == 512, "2^9 row sum");
+print("row 9 sum:", total);

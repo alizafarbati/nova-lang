@@ -1,0 +1,268 @@
+// Task 49 -- dependency graphs: reachability, build order, paths, depth and cycles.
+let graph = {
+    "app": ["web", "worker", "db"],
+    "web": ["libhttp", "auth"],
+    "worker": ["libhttp", "queue"],
+    "auth": ["crypto", "db"],
+    "queue": ["db"],
+    "libhttp": ["crypto"],
+    "crypto": [],
+    "db": [],
+    "web2": ["web"],
+    "cli": ["web2", "app", "toolchain"]
+};
+let cyclic = {"a": ["b"], "b": ["c"], "c": ["a"], "d": ["a"], "e": []};
+
+fn all_nodes(g) {
+    let seen = {};
+    for n in g {
+        seen[n] = true;
+        for d in g[n] {
+            seen[d] = true;
+        }
+    }
+    let out = keys(seen);
+    sort(out);
+    return out;
+}
+
+fn indegree_map(g) {
+    let indeg = {};
+    for n in all_nodes(g) {
+        indeg[n] = 0;
+    }
+    for n in g {
+        for d in g[n] {
+            indeg[n] += 1;
+        }
+    }
+    return indeg;
+}
+
+fn dependents_map(g) {
+    let deps = {};
+    for n in all_nodes(g) {
+        deps[n] = [];
+    }
+    for n in g {
+        for d in g[n] {
+            push(deps[d], n);
+        }
+    }
+    for n in deps {
+        sort(deps[n]);
+    }
+    return deps;
+}
+
+fn build_order(g) {
+    let indeg = indegree_map(g);
+    let deps = dependents_map(g);
+    let ready = [];
+    for n in indeg {
+        if indeg[n] == 0 {
+            push(ready, n);
+        }
+    }
+    sort(ready);
+    let order = [];
+    let i = 0;
+    while i < len(ready) {
+        let n = ready[i];
+        i += 1;
+        push(order, n);
+        for m in deps[n] {
+            indeg[m] -= 1;
+            if indeg[m] == 0 {
+                push(ready, m);
+            }
+        }
+    }
+    let blocked = [];
+    for n in indeg {
+        if indeg[n] > 0 {
+            push(blocked, n);
+        }
+    }
+    sort(blocked);
+    return {"order": order, "blocked": blocked};
+}
+
+fn reachable(g, start) {
+    let seen = {};
+    let stack = [];
+    for d in get(g, start, []) {
+        push(stack, d);
+    }
+    while len(stack) > 0 {
+        let n = pop(stack);
+        if has(seen, n) {
+            continue;
+        }
+        seen[n] = true;
+        for d in get(g, n, []) {
+            if !has(seen, d) {
+                push(stack, d);
+            }
+        }
+    }
+    let out = keys(seen);
+    sort(out);
+    return out;
+}
+
+fn shortest_path(g, a, b) {
+    if a == b {
+        return [a];
+    }
+    let prev = {};
+    prev[a] = nil;
+    let queue = [a];
+    let head = 0;
+    while head < len(queue) {
+        let n = queue[head];
+        head += 1;
+        for d in get(g, n, []) {
+            if has(prev, d) {
+                continue;
+            }
+            prev[d] = n;
+            if d == b {
+                let path = [d];
+                let cur = n;
+                while cur != a {
+                    push(path, cur);
+                    cur = prev[cur];
+                }
+                push(path, a);
+                return reverse(path);
+            }
+            push(queue, d);
+        }
+    }
+    return nil;
+}
+
+fn all_paths(g, a, b, limit) {
+    let paths = [];
+    let stack = [[a]];
+    while len(stack) > 0 && len(paths) < limit {
+        let path = pop(stack);
+        let n = path[-1];
+        if n == b {
+            push(paths, path);
+        } else {
+            let deps = get(g, n, []);
+            let i = len(deps) - 1;
+            while i >= 0 {
+                let d = deps[i];
+                if !contains(path, d) {
+                    let next = slice(path, 0, len(path));
+                    push(next, d);
+                    push(stack, next);
+                }
+                i -= 1;
+            }
+        }
+    }
+    return paths;
+}
+
+fn depth_of(g, node, memo) {
+    if has(memo, node) {
+        return memo[node];
+    }
+    let best = 0;
+    for d in get(g, node, []) {
+        let cand = depth_of(g, d, memo) + 1;
+        if cand > best {
+            best = cand;
+        }
+    }
+    memo[node] = best;
+    return best;
+}
+
+fn dfs_cycle(n, g, state, stack) {
+    state[n] = 1;
+    push(stack, n);
+    for d in get(g, n, []) {
+        let st = get(state, d, 0);
+        if st == 1 {
+            let cyc = slice(stack, index_of(stack, d));
+            push(cyc, d);
+            return cyc;
+        }
+        if st == 0 {
+            let res = dfs_cycle(d, g, state, stack);
+            if res != nil {
+                return res;
+            }
+        }
+    }
+    pop(stack);
+    state[n] = 2;
+    return nil;
+}
+
+fn find_cycle(g) {
+    let state = {};
+    let stack = [];
+    for n in all_nodes(g) {
+        if get(state, n, 0) == 0 {
+            let c = dfs_cycle(n, g, state, stack);
+            if c != nil {
+                return c;
+            }
+        }
+    }
+    return nil;
+}
+
+let nodes = all_nodes(graph);
+print("nodes (" + str(len(nodes)) + ") = " + str(nodes));
+
+print("== indegree ==");
+let indeg = indegree_map(graph);
+for n in nodes {
+    print("  " + pad_right(n, 10) + str(indeg[n]));
+}
+
+print("== reachable from app ==");
+print(str(reachable(graph, "app")));
+
+print("== build order ==");
+let plan = build_order(graph);
+for i, n in plan["order"] {
+    print("  " + pad_left(str(i + 1), 2) + ". " + pad_right(n, 10) + str(len(get(graph, n, []))) + " deps");
+}
+print("blocked = " + str(plan["blocked"]));
+
+print("== paths ==");
+print("shortest app -> crypto = " + str(shortest_path(graph, "app", "crypto")));
+print("shortest cli -> db     = " + str(shortest_path(graph, "cli", "db")));
+print("shortest app -> nope   = " + str(shortest_path(graph, "app", "nope")));
+let paths = all_paths(graph, "cli", "db", 6);
+print("cli -> db paths (max 6) = " + str(len(paths)));
+for p in paths {
+    print("  " + join(p, " > "));
+}
+
+print("== depth ==");
+let memo = {};
+let deepest = 0;
+let deepest_name = "";
+for n in nodes {
+    let d = depth_of(graph, n, memo);
+    if d > deepest {
+        deepest = d;
+        deepest_name = n;
+    }
+}
+print("longest chain = " + str(deepest) + " from " + deepest_name);
+
+print("== cycles ==");
+print("graph  cycle = " + str(find_cycle(graph)));
+print("cyclic cycle = " + str(find_cycle(cyclic)));
+let cyc_plan = build_order(cyclic);
+print("cyclic order = " + str(cyc_plan["order"]) + ", blocked = " + str(cyc_plan["blocked"]));

@@ -1,0 +1,26 @@
+// collatz_big.nova — total stopping-time sweep of the Collatz map for 1..LIMIT.
+// Tracks longest chain, its start, and the total step count. Deterministic.
+let limit = 40000;
+let best_n = 0;
+let best_len = 0;
+let total_steps = 0;
+let n = 1;
+while n < limit {
+    let x = n;
+    let steps = 0;
+    while x != 1 {
+        if x % 2 == 0 {
+            x = x / 2;
+        } else {
+            x = x * 3 + 1;
+        }
+        steps += 1;
+    }
+    total_steps += steps;
+    if steps > best_len {
+        best_len = steps;
+        best_n = n;
+    }
+    n += 1;
+}
+print(f"collatz limit={limit} best_n={best_n} best_len={best_len} total_steps={total_steps}");

@@ -1,0 +1,12 @@
+A (8): [brown, dog, fox, jumps, lazy, over, quick, the]
+B (7): [dog, fox, lazy, naps, runs, the, while]
+union        [brown, dog, fox, jumps, lazy, naps, over, quick, runs, the, while]
+intersection [dog, fox, lazy, the]
+difference   [brown, jumps, over, quick]
+B - A        [naps, runs, while]
+A == B         : false
+A == A         : true
+{fox} in A     : true
+{cat} in A     : false
+vowels in hello: [e, o]
+consonants     : [h, l]

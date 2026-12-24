@@ -1,0 +1,45 @@
+// sysinfo.nova (v0.7) - deterministic system and time info.
+// All time functions are UTC and take an explicit timestamp, so the
+// output is fixed. Machine facts are printed only as booleans, so the
+// golden stays identical on any supported host.
+// Exercises date_parts, time_format, days_in_month, is_leap and the
+// platform / arch / cpu_count / env_all system builtins.
+
+let stamps = [0, 1234567890, 1700000000, 951782400];
+print("timestamp -> calendar:");
+for t in stamps {
+    let p = date_parts(t);
+    print(" ", pad_left(str(t), 10), "->", time_format(t, "%Y-%m-%d %H:%M:%S"),
+          "doy", p.doy, "weekday", p.weekday);
+}
+
+// the map shape returned by date_parts, and its fields
+let parts = date_parts(1700000000);
+print("parts :", parts);
+print("fields:", parts.year, parts.month, parts.day, parts.hour, parts.min, parts.sec);
+
+// time_format directives on one fixed stamp
+let t = 1700000000;
+print("iso   :", time_format(t, "%Y-%m-%dT%H:%M:%S"));
+print("clock :", time_format(t, "%H:%M:%S"));
+print("doy/w :", time_format(t, "%j %w"));      // day of year, day of week
+print("pct   :", time_format(t, "100%%"));
+
+// month lengths: leap years decide February
+print("months of 2024:");
+let lengths = [];
+for m in 1..=12 {
+    push(lengths, days_in_month(2024, m));
+}
+print(" ", lengths);
+for y in [1900, 2000, 2023, 2024] {
+    print(" ", y, "leap:", is_leap(y), "feb:", days_in_month(y, 2));
+}
+
+// machine facts as booleans only: identical output on every host
+let os = platform();
+print("platform known :", os == "windows" || os == "linux" || os == "macos");
+print("arch non-empty :", len(arch()) > 0);
+print("cpus >= 1      :", cpu_count() >= 1);
+print("env non-empty  :", len(env_all()) > 0);
+print("env is map     :", type(env_all()) == "map");

@@ -1,0 +1,30 @@
+// Task 25 -- one word list through a chain of higher-order functions.
+let words = ["rust", "vm", "bytecode", "nova", "is", "fast", "concise"];
+
+let lengths = map(words, len);
+print("lengths = " + str(lengths));
+
+let long = filter(lengths, fn(n) { n >= 4; });
+print("long    = " + str(long));
+
+let total = reduce(long, fn(a, b) { a + b; });
+print("total   = " + str(total));
+
+let shouted = map(filter(words, fn(w) { len(w) >= 4; }), upper);
+print("shouted = " + str(shouted));
+
+let joined = reduce(words, "", fn(acc, w) { acc == "" ? w : acc + "|" + w; });
+print("joined  = " + joined);
+
+let squares = map(0..6, fn(x) { x * x; });
+print("squares = " + str(squares));
+
+// for_each + a captured counter for numbered output
+let i = [0];
+for_each(words, fn(w) {
+    i[0] += 1;
+    print(f"{i[0]}. {w}");
+});
+
+print("ints    = " + str(map(["1", "2", "3"], int)));
+print("seeded  = " + str(reduce([1, 2, 3], 100, fn(a, b) { a * b; })));

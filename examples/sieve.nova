@@ -1,0 +1,39 @@
+// Sieve of Eratosthenes up to 1000 using a 0/1 flag array.
+
+let limit = 1000;
+let is_prime = [];
+for i in 0..limit + 1 {
+    push(is_prime, 1);
+}
+is_prime[0] = 0;
+is_prime[1] = 0;
+
+for i in 2..limit + 1 {
+    if is_prime[i] == 1 {
+        if i * i <= limit {
+            let j = i * i;
+            while j <= limit {
+                is_prime[j] = 0;
+                j += i;
+            }
+        }
+    }
+}
+
+let primes = [];
+for i in 2..limit + 1 {
+    if is_prime[i] == 1 {
+        push(primes, i);
+    }
+}
+
+print("primes up to " + str(limit) + ": " + str(len(primes)));
+let tail = [];
+for i in len(primes) - 5..len(primes) {
+    push(tail, primes[i]);
+}
+print("last 5 primes:", tail);
+
+assert(len(primes) == 168, "pi(1000) == 168");
+assert(primes[0] == 2 && primes[-1] == 997, "first and last prime");
+assert(tail == [971, 977, 983, 991, 997], "last five primes");

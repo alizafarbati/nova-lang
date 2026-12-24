@@ -1,0 +1,14 @@
+== config pipeline ==
+config: {"port":9090,"retries":3}
+errors: 3
+  ! line 3: parse_port(65536): port out of range: 65536
+  ! line 4: parse_port(not-a-number): cannot convert 'not-a-number' to int
+  ! line 7: missing '='
+== retry loop ==
+  attempt 1 failed: timeout (attempt 1)
+  attempt 2 failed: timeout (attempt 2)
+fetched: payload after 3 attempts
+== retry budget exhausted ==
+  attempt 1 failed: timeout (attempt 1)
+  attempt 2 failed: timeout (attempt 2)
+fatal: giving up after 2 attempts

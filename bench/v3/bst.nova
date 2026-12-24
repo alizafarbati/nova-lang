@@ -1,0 +1,68 @@
+// bst.nova — binary search tree via parallel arrays: recursive insert + iterative find.
+// Inserts LCG keys, replays them as hits, then probes out-of-range keys as misses.
+// Prints one deterministic summary line.
+let vals = [];
+let lefts = [];
+let rights = [];
+
+fn new_node(v) {
+    push(vals, v);
+    push(lefts, -1);
+    push(rights, -1);
+    return len(vals) - 1;
+}
+
+fn insert(node, v) {
+    if node == -1 {
+        return new_node(v);
+    }
+    if v < vals[node] {
+        lefts[node] = insert(lefts[node], v);
+    } else if v > vals[node] {
+        rights[node] = insert(rights[node], v);
+    }
+    return node;
+}
+
+fn find(node, v) {
+    while node != -1 {
+        if v == vals[node] {
+            return node;
+        }
+        if v < vals[node] {
+            node = lefts[node];
+        } else {
+            node = rights[node];
+        }
+    }
+    return -1;
+}
+
+let n = 12000;
+let seed = 424242;
+let root = -1;
+for i in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    root = insert(root, seed % 100000);
+}
+let hits = 0;
+seed = 424242;
+for i in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    if find(root, seed % 100000) != -1 {
+        hits += 1;
+    }
+}
+let misses = 0;
+let m = 0;
+while m < 20000 {
+    if find(root, 100000 + m) == -1 {
+        misses += 1;
+    }
+    m += 1;
+}
+let ksum = 0;
+for v in vals {
+    ksum += v;
+}
+print(f"bst n={n} nodes={len(vals)} hits={hits} misses={misses} keysum={ksum}");

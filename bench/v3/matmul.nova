@@ -1,0 +1,44 @@
+// matmul.nova — float matrix multiply (n x n, row-major nested arrays).
+// i-k-j loop order with hoisted row references; float arithmetic. Deterministic.
+let n = 55;
+let a = [];
+let b = [];
+for i in 0..n {
+    let ra = [];
+    let rb = [];
+    for j in 0..n {
+        push(ra, ((i * 31 + j * 17) % 100) * 0.01 - 0.5);
+        push(rb, ((i * 13 + j * 29) % 100) * 0.01 - 0.5);
+    }
+    push(a, ra);
+    push(b, rb);
+}
+let c = [];
+for i in 0..n {
+    let row = [];
+    for j in 0..n {
+        push(row, 0.0);
+    }
+    push(c, row);
+}
+for i in 0..n {
+    for k in 0..n {
+        let aik = a[i][k];
+        let bk = b[k];
+        let ci = c[i];
+        for j in 0..n {
+            ci[j] = ci[j] + aik * bk[j];
+        }
+    }
+}
+let tr = 0.0;
+let total = 0.0;
+for i in 0..n {
+    tr += c[i][i];
+    for v in c[i] {
+        total += v;
+    }
+}
+let rtr = round(tr * 1000000.0) / 1000000.0;
+let rtot = round(total * 1000000.0) / 1000000.0;
+print(f"matmul n={n} trace={rtr} sum={rtot}");

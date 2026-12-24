@@ -1,0 +1,54 @@
+// Task 29 -- two state machines driven by match.
+fn step_machine(state, event) {
+    return match state {
+        "idle" => match event {
+            "coin" => "paid",
+            _ => "idle",
+        },
+        "paid" => match event {
+            "select" => "dispensing",
+            "coin" => "paid",
+            "reset" => "idle",
+            _ => "paid",
+        },
+        "dispensing" => match event {
+            "push" => "idle",
+            _ => "dispensing",
+        },
+        _ => "blocked",
+    };
+}
+
+let events = ["coin", "coin", "select", "push", "push", "coin", "reset", "select", "coin", "select", "push"];
+let state = "idle";
+let coins = [0];
+for e in events {
+    let next = step_machine(state, e);
+    if next == state {
+        print(f"{pad_right(state, 10)} --{pad_right(e, 6)}--> (ignored)");
+    } else {
+        print(f"{pad_right(state, 10)} --{pad_right(e, 6)}--> {next}");
+    }
+    if e == "coin" && next == "paid" {
+        coins[0] += 1;
+    }
+    state = next;
+}
+print("final = " + state);
+print("coins = " + str(coins[0]));
+
+// traffic light: a match that returns [next_state, duration]
+let config = {"red": 3, "green": 2, "yellow": 1};
+let light = "red";
+let elapsed = 0;
+for t in 0..9 {
+    let plan = match light {
+        "red" => ["green", config["red"]],
+        "green" => ["yellow", config["green"]],
+        "yellow" => ["red", config["yellow"]],
+        _ => ["off", 0],
+    };
+    elapsed += plan[1];
+    print(f"t{t}: {pad_right(light, 7)} for {plan[1]} -> {plan[0]} (elapsed {elapsed})");
+    light = plan[0];
+}

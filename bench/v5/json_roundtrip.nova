@@ -1,0 +1,28 @@
+// json_roundtrip.nova - json_parse + json_stringify roundtrip (v0.6 feature set).
+// Serializes a mixed nested document once, then parses and re-serializes it 2000 times,
+// mutating one field per round so the input is never trivially cached.
+// Prints one deterministic checksum line.
+
+let items = [];
+for i in 0..12 {
+    push(items, {"id": i, "name": f"item-{i}", "tags": ["a", "b", "c"], "score": (i * 7) % 100, "ok": i % 2 == 0});
+}
+let doc = {
+    "meta": {"version": 2, "name": "nova-bench"},
+    "items": items,
+    "vals": [1, 2, 3, 4, 5],
+    "nested": {"x": 1.5, "ok": true, "none": nil}
+};
+let src = json_stringify(doc);
+
+let acc = 0;
+let rounds = 2000;
+for i in 0..rounds {
+    let parsed = json_parse(src);
+    parsed["meta"]["version"] = i % 10;
+    parsed["items"][i % 12]["score"] += 1;
+    let out = json_stringify(parsed);
+    acc += len(out) + parsed["meta"]["version"] + parsed["items"][i % 12]["id"];
+}
+
+print(f"json_roundtrip rounds={rounds} bytes={len(src)} checksum={acc % 1000000007}");

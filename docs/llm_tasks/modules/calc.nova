@@ -1,0 +1,105 @@
+// calc.nova -- a tiny integer expression engine for the LLM task suite.
+let CALC_VERSION = "calc 1.0";
+
+fn calc_prec(op) {
+    return match op {
+        "+" | "-" => 1,
+        "*" | "/" | "%" => 2,
+        _ => 0,
+    };
+}
+
+fn calc_tokenize(expr) {
+    let tokens = [];
+    let i = 0;
+    while i < len(expr) {
+        let ch = expr[i];
+        if ch == " " {
+            i += 1;
+        } elif is_digit(ch) {
+            let num = "";
+            while i < len(expr) && is_digit(expr[i]) {
+                num += expr[i];
+                i += 1;
+            }
+            push(tokens, int(num));
+        } elif contains("+-*/%()", ch) {
+            push(tokens, ch);
+            i += 1;
+        } else {
+            throw "bad character '" + ch + "'";
+        }
+    }
+    return tokens;
+}
+
+fn calc_apply(a, op, b) {
+    if op == "+" { return a + b; }
+    if op == "-" { return a - b; }
+    if op == "*" { return a * b; }
+    if op == "%" {
+        if b == 0 { throw "modulo by zero"; }
+        return a % b;
+    }
+    if op == "/" {
+        if b == 0 { throw "division by zero"; }
+        return a / b;
+    }
+    throw "unknown operator '" + op + "'";
+}
+
+fn calc_to_rpn(tokens) {
+    let out = [];
+    let ops = [];
+    for t in tokens {
+        if type(t) == "int" {
+            push(out, t);
+        } elif t == "(" {
+            push(ops, t);
+        } elif t == ")" {
+            while len(ops) > 0 && ops[-1] != "(" {
+                push(out, pop(ops));
+            }
+            if len(ops) == 0 {
+                throw "unbalanced ')'";
+            }
+            pop(ops);
+        } else {
+            while len(ops) > 0 && ops[-1] != "(" && calc_prec(ops[-1]) >= calc_prec(t) {
+                push(out, pop(ops));
+            }
+            push(ops, t);
+        }
+    }
+    while len(ops) > 0 {
+        if ops[-1] == "(" {
+            throw "unbalanced '('";
+        }
+        push(out, pop(ops));
+    }
+    return out;
+}
+
+fn calc_eval_rpn(rpn) {
+    let stack = [];
+    for t in rpn {
+        if type(t) == "int" {
+            push(stack, t);
+        } else {
+            if len(stack) < 2 {
+                throw "underflow on '" + t + "'";
+            }
+            let b = pop(stack);
+            let a = pop(stack);
+            push(stack, calc_apply(a, t, b));
+        }
+    }
+    if len(stack) != 1 {
+        throw "leftover " + str(stack);
+    }
+    return stack[0];
+}
+
+fn calc_eval(expr) {
+    return calc_eval_rpn(calc_to_rpn(calc_tokenize(expr)));
+}

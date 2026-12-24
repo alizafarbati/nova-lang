@@ -1,0 +1,29 @@
+name   kind    perm     bytes  date        class
+core   binary  r-x    1048576  2024-02-01  large
+lib    library r--     524288  2024-02-01  small
+docs   doc     rw-       4096  2024-02-02  small
+bad    ERROR  negative size for 'bad'
+ghost  library --x          0  2024-02-03  empty
+data   data    rwx      20480  2024-12-31  small
+noext  plain   r--        512  2024-02-04  tiny
+huge   blob    -wx    7340032  2024-02-05  large
+over   ERROR  'over' exceeds the size limit (9437184 B)
+nox    ERROR  'nox' is a binary without the x bit
+
++----------------------------------------------+
+| ok = 7  bad = 3  bytes = 8937984             |
++----------------------------------------------+
+  binary  1
+  blob    1
+  data    1
+  doc     1
+  library 2
+  plain   1
+  ! bad: negative size for 'bad'
+  ! over: 'over' exceeds the size limit (9437184 B)
+  ! nox: 'nox' is a binary without the x bit
+first exec = core on 2024-02-01
+mask = 7 (rwx, 3 bits, top = 2)
+last stamp = 2024-12-31 doy=366 leap=true
+path = src\main.nova  file = main.nova  dir = src  ext = nova
+{"ok":7,"bad":3,"bytes":8937984,"kinds":{"binary":1,"library":2,"doc":1,"data":1,"plain":1,"blob":1},"errors":["bad: negative size for 'bad'","over: 'over' exceeds the size limit (9437184 B)","nox: 'nox' is a binary without the x bit"]}

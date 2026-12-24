@@ -1,0 +1,12 @@
+let m = [[1, 2, 3], [4, 5, 6]];
+let rows = len(m);
+let cols = len(m[0]);
+let t = [];
+for c in 0..cols {
+    let row = [];
+    for r in 0..rows {
+        push(row, m[r][c]);
+    }
+    push(t, row);
+}
+print(t);

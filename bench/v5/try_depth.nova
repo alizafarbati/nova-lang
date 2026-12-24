@@ -1,0 +1,29 @@
+// try_depth.nova - try/catch happy path, 100k iterations (v0.6 feature set).
+// Two handler levels per iteration plus a short arithmetic body, all installed
+// and never entered.
+// Prints one deterministic checksum line.
+
+fn risky(x) {
+    try {
+        let s = 0;
+        for j in 0..5 {
+            s += (x + j) % 97;
+        }
+        return s;
+    } catch e {
+        return -1;
+    }
+}
+
+let acc = 0;
+let n = 100000;
+for i in 0..n {
+    try {
+        acc += risky(i) % 1000;
+    } catch e {
+        acc -= 1000000;
+    }
+    acc = acc % 1000000007;
+}
+
+print(f"try_depth n={n} checksum={acc}");

@@ -1,0 +1,37 @@
+// Ternary conditional: cond ? a : b — lowest precedence, right-associative.
+assert((true ? 1 : 2) == 1);
+assert((false ? 1 : 2) == 2);
+assert((1 < 2 ? "yes" : "no") == "yes");
+assert((1 > 2 ? "yes" : "no") == "no");
+assert((0 ? "a" : 1 ? "b" : "c") == "b", "chained ternary is right-associative");
+assert((0 ? "a" : 0 ? "b" : "c") == "c");
+assert((1 ? 0 ? "x" : "y" : "z") == "y");
+assert((true ? 1 : 2 + 3) == 1, "else branch takes the whole expression");
+assert((false ? 1 : 2 + 3) == 5);
+assert((false ? 1 + 2 : 10) == 10);
+assert((true ? 2 * 3 : 0) == 6);
+assert(([] ? 1 : 2) == 1, "empty array is truthy");
+assert(("" ? 1 : 2) == 2, "empty string is falsy");
+assert((nil ? 1 : 2) == 2);
+assert((0.0 ? 1 : 2) == 2);
+assert(("x" ? "t" : "f") == "t");
+assert((true ? [1, 2] : [3]) == [1, 2], "ternary yields values of any type");
+fn pick(flag, a, b) {
+    return flag ? a : b;
+}
+assert(pick(true, 10, 20) == 10);
+assert(pick(false, 10, 20) == 20);
+fn classify(n) {
+    return n < 0 ? "neg" : n == 0 ? "zero" : "pos";
+}
+assert(classify(-5) == "neg");
+assert(classify(0) == "zero");
+assert(classify(7) == "pos");
+let touched = false;
+fn touch() {
+    touched = true;
+    return 99;
+}
+let v = true ? 1 : touch();
+assert(v == 1);
+assert(touched == false, "untaken branch is not evaluated");

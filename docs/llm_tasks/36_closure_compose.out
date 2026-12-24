@@ -1,0 +1,13 @@
+deposit 5   = 25
+withdraw 8  = 17
+caught      = insufficient funds: 50 > 17
+balance     = 17
+other +1    = 101
+acct bal    = 17
+add10(5)    = 15
+add10(-3)   = 7
+inc x3 (5)  = 8
+drained     = [a, b, c]
+after end   = nil
+adders(5)   = [6, 15, 105]
+tally       = [1, 2, 0, 1]

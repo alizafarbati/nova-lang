@@ -1,0 +1,13 @@
+ 1 coin   idle -> credited (credit 1)  coin accepted
+ 2 coin   credited -> credited (credit 2)  coin accepted
+ 3 select credited -> dispensing (credit 2)  item ready
+ 4 take   dispensing -> idle (credit 0)  item taken
+ 5 coin   idle -> credited (credit 1)  coin accepted
+ 6 select credited -> credited (credit 1)  need 1 more
+ 7 cancel credited -> idle (credit 0)  refunded 1
+ 8 coin   idle -> credited (credit 1)  coin accepted
+ 9 coin   credited -> credited (credit 2)  coin accepted
+10 select credited -> dispensing (credit 2)  item ready
+11 take   dispensing -> idle (credit 0)  item taken
+12 take   idle -> idle (credit 0)  ignored 'take' in 'idle'
+final: idle, credit 0

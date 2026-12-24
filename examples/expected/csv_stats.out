@@ -1,0 +1,9 @@
+rows kept: 5 (karachi, lahore, islamabad, quetta, gwadar)
+rows skipped: 1
+  ! broken: cannot convert 'hot' to float
+
+column         min     max    mean
+----------------------------------
+temp_c       15.00   32.50   25.70
+rain_mm       0.00   40.00   10.17
+wind_kmh      5.00   31.00   16.50

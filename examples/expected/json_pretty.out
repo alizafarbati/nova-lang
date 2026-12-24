@@ -1,0 +1,24 @@
+valid json: true
+user name: nova
+tag count: 3
+top-level keys: [user, scores, meta]
+pretty:
+{
+  "user": {
+    "name": "nova",
+    "tags": [
+      "fast",
+      "small",
+      "zero-dep"
+    ],
+    "active": true
+  },
+  "scores": [
+    10,
+    20.5,
+    30
+  ],
+  "meta": null
+}
+after mutation: [99,20.5,30]
+roundtrip ok: true

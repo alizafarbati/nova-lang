@@ -1,0 +1,111 @@
+// Nova self-test suite — every assert must pass.
+assert(1 + 2 * 3 == 7, "operator precedence");
+assert((1 + 2) * 3 == 9, "parentheses");
+assert(10 / 3 == 3, "integer division");
+assert(10 % 3 == 1, "modulo");
+assert(2.5 + 1.5 == 4.0, "float addition");
+assert(1 == 1.0, "cross-type numeric equality");
+
+let x = 5;
+x += 2;
+assert(x == 7, "compound assignment");
+x -= 1;
+assert(x == 6, "minus-equals");
+x *= 3;
+assert(x == 18, "star-equals");
+x /= 2;
+assert(x == 9, "slash-equals");
+
+let s = "";
+for i in 1..4 {
+    s = s + str(i);
+}
+assert(s == "123", "string building in for loop");
+
+fn fib(n) {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+assert(fib(10) == 55, "recursive fibonacci");
+
+fn is_even(n) {
+    if n == 0 {
+        return true;
+    }
+    return is_odd(n - 1);
+}
+fn is_odd(n) {
+    if n == 0 {
+        return false;
+    }
+    return is_even(n - 1);
+}
+assert(is_even(10), "mutual recursion even");
+assert(is_odd(7), "mutual recursion odd");
+
+let a = [1, 2, 3];
+push(a, 4);
+assert(len(a) == 4, "push + len");
+assert(a[-1] == 4, "negative index");
+a[0] = 10;
+a[1] += 5;
+assert(a[0] == 10, "index assignment");
+assert(a[1] == 7, "index compound assignment");
+
+let sum = 0;
+for v in a {
+    sum += v;
+}
+assert(sum == 24, "array iteration sum");
+
+let count = 0;
+let i = 0;
+while i < 5 {
+    if i == 3 {
+        break;
+    }
+    count += 1;
+    i += 1;
+}
+assert(count == 3, "while + break");
+
+let j = 0;
+let total = 0;
+while j < 5 {
+    j += 1;
+    if j == 2 {
+        continue;
+    }
+    total += j;
+}
+assert(total == 13, "continue");
+
+assert("hello" + " " + "world" == "hello world", "string concat");
+assert(len("hello") == 5, "string len");
+assert(type(1) == "int", "type int");
+assert(type(1.5) == "float", "type float");
+assert(type("x") == "string", "type string");
+assert(type([1]) == "array", "type array");
+assert(type(true) == "bool", "type bool");
+assert(type(nil) == "nil", "type nil");
+assert(int("42") == 42, "int()");
+assert(float("2.5") == 2.5, "float()");
+assert(str(12) == "12", "str()");
+assert(!(1 == 2), "logical not");
+assert(true && 1 < 2, "logical and");
+assert(false || 3 == 3, "logical or");
+assert(1 < 2 && 2 < 3, "chained comparisons");
+assert("a" < "b", "string comparison");
+assert(nil == nil, "nil equality");
+assert([1, 2] == [1, 2], "deep array equality");
+
+let flag = false;
+flag = true;
+if flag {
+    flag = flag && true;
+}
+assert(flag, "boolean flow");
+
+print("all tests passed");

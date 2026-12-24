@@ -1,0 +1,184 @@
+// Strings, edge: unicode-aware length/indexing, negative indexes, split/
+// join/slice/reverse/repeat/substr/index_of boundary cases, escape
+// sequences, multiline strings via \n, and nested interpolation.
+// Raw newlines are a lex error in a string literal, so multiline text is
+// always built from \n escapes.
+// Every assert encodes behaviour observed from target\release\nova.exe.
+
+// --- 1. unicode length and indexing ------------------------------------
+let s = "héllo";
+assert(len(s) == 5, "len counts chars, not bytes");
+assert(len("") == 0);
+assert(len("😀") == 1, "one emoji is one char (one scalar value)");
+assert(len("日本語") == 3);
+assert(s[0] == "h");
+assert(s[1] == "é", "indexing is char-based");
+assert(s[-1] == "o", "negative index counts from the end");
+assert(s[-5] == "h", "-len is the first char");
+assert(s[4] == "o");
+assert("日本語"[1] == "本");
+assert("😀" == "😀"[0]);
+let idx_err = "";
+try { let q = s[5]; } catch e { idx_err = e; }
+assert(idx_err == "index 5 out of range (length 5)", idx_err);
+let idx_err2 = "";
+try { let q = s[-6]; } catch e { idx_err2 = e; }
+assert(idx_err2 == "index -6 out of range (length 5)", idx_err2);
+
+// --- 2. unicode iteration, chars, ord, chr ------------------------------
+let acc = "";
+for ch in "hé😀" { acc = ch + acc; }
+assert(acc == "😀éh");
+assert(len(acc) == 3);
+assert(chars("hé😀") == ["h", "é", "😀"]);
+assert(len(chars("hé😀")) == 3);
+assert(ord("A") == 65);
+assert(ord("abc") == 97, "ord looks at the first char");
+assert(ord("é") == 233);
+assert(ord("😀") == 128512, "codepoints above the BMP work");
+assert(chr(97) == "a");
+assert(chr(233) == "é");
+assert(chr(128512) == "😀");
+assert(chr(0) == "\0");
+assert(chr(ord("q")) == "q");
+let ord_err = "";
+try { ord(""); } catch e { ord_err = e; }
+assert(ord_err == "ord expects a non-empty string", ord_err);
+let chr_err = "";
+try { chr(1114112); } catch e { chr_err = e; }
+assert(chr_err == "chr expects a valid Unicode codepoint, got 1114112", chr_err);
+
+// --- 3. escape sequences ----------------------------------------------
+assert(len("\n") == 1 && "\n" == chr(10));
+assert(len("\t") == 1 && "\t" == chr(9));
+assert(len("\r") == 1 && "\r" == chr(13));
+assert(len("\0") == 1 && ord("\0") == 0);
+assert(len("\\") == 1, "backslash escape");
+assert("\\n" == chr(92) + "n", "escaped backslash is not a newline");
+assert("\'" == "'", "escaped single quote");
+assert("\"" == "\"", "escaped double quote");
+assert("a\tb" == "a" + chr(9) + "b");
+assert(lines("a\nb\nc") == ["a", "b", "c"]);
+assert(lines("a\n") == ["a"], "a trailing newline is dropped");
+assert(lines("\n") == [""], "one newline is one empty line");
+assert(lines("\n\n") == ["", ""]);
+assert(lines("a\r\n\r\nb") == ["a", "", "b"], "carriage returns are stripped");
+assert(lines("") == []);
+// a multiline value via \n, and f-strings carrying newlines
+let multi = "line1\nline2\nline3";
+assert(len(lines(multi)) == 3);
+let x = 7;
+assert(f"a\n{x}\nb" == "a\n7\nb", "f-strings can contain escape newlines");
+
+// --- 4. split / join edge cases ---------------------------------------
+assert(split("a,b,c", ",") == ["a", "b", "c"]);
+assert(split("a,b,,c", ",") == ["a", "b", "", "c"], "empty fields are kept");
+assert(split("", ",") == [""]);
+assert(split("abc", ",") == ["abc"]);
+assert(split("ab", "b") == ["a", ""]);
+assert(split(",a", ",") == ["", "a"]);
+assert(split("héllo", "l") == ["hé", "", "o"]);
+assert(split("a::b", "::") == ["a", "b"]);
+let split_err = "";
+try { split("abc", ""); } catch e { split_err = e; }
+assert(split_err == "split expects a non-empty separator", split_err);
+assert(join(["a", "b", "c"], "-") == "a-b-c");
+assert(join([], "-") == "");
+assert(join(["x"], ",") == "x");
+assert(join([1, 2, 3], ",") == "1,2,3", "elements use display()");
+assert(join([true, nil, 1.5], "|") == "true|nil|1.5");
+assert(join(chars("hé"), "-") == "h-é");
+let join_err = "";
+try { join([1, 2], 3); } catch e { join_err = e; }
+assert(join_err == "join expects a string, got int", join_err);
+
+// --- 5. slice / reverse / repeat --------------------------------------
+assert(slice("héllo", 1, 3) == "él", "slice is char-based on strings too");
+assert(slice([1, 2, 3, 4], -2) == [3, 4], "negative start on arrays");
+assert(slice([1, 2, 3], 1, -1) == [2]);
+assert(slice("abc", 5) == "", "start past the end is empty");
+assert(slice("abc", -9, 2) == "ab", "bounds clamp");
+assert(slice([1, 2, 3], 2, 1) == [], "end before start is empty");
+assert(slice("abc", 0, 0) == "");
+assert(reverse("héllo") == "olléh");
+assert(reverse([1, 2, 3]) == [3, 2, 1]);
+assert(reverse("") == "");
+assert(reverse([]) == []);
+assert(repeat("ab", 3) == "ababab");
+assert(repeat("x", 1) == "x");
+assert(repeat("x", 0) == "");
+assert(repeat("", 5) == "");
+let rep_err = "";
+try { repeat("x", -1); } catch e { rep_err = e; }
+assert(rep_err == "repeat expects a non-negative count, got -1", rep_err);
+
+// --- 6. substr / index_of ---------------------------------------------
+assert(substr("hello", 1) == "ello");
+assert(substr("hello", 0) == "hello");
+assert(substr("hello", 1, 3) == "ell");
+assert(substr("hello", -3) == "llo");
+assert(substr("hello", -3, 2) == "ll");
+assert(substr("hello", 3, 99) == "lo");
+assert(substr("hello", 9) == "");
+assert(substr("hello", 0, 0) == "");
+assert(substr("日本語abc", 1, 2) == "本語", "substr counts chars");
+assert(substr("héllo", -2) == "lo");
+assert(index_of("banana", "na") == 2, "index_of returns a char index");
+assert(index_of("banana", "a") == 1);
+assert(index_of("héllo", "l") == 2, "char index, not byte offset");
+assert(index_of("日本語", "語") == 2);
+assert(index_of("abc", "z") == -1);
+assert(index_of("", "a") == -1);
+assert(index_of([10, 20, 30], 20) == 1);
+assert(index_of([10, 20], 99) == -1);
+assert(find_last("banana", "na") == 4);
+assert(find_last("abc", "") == 3, "empty needle yields the char length");
+
+// --- 7. replace / contains / starts_with / ends_with / case ----------
+assert(contains("héllo", "él"));
+assert(contains("日本語", "本"));
+assert(starts_with("日本語", "日"));
+assert(ends_with("日本語", "語"));
+assert(replace("héllo", "l", "L") == "héLLo");
+assert(replace("banana", "na", "NA") == "baNANA");
+assert(replace("abc", "z", "!") == "abc");
+assert(replace("abc", "", "-") == "-a-b-c-");
+assert(upper("héllo") == "HÉLLO", "case mapping is unicode-aware");
+assert(lower("HÉLLO") == "héllo");
+assert(upper("") == "" && lower("") == "");
+assert(capitalize("héllo") == "Héllo");
+assert(count("banana", "na") == 2);
+
+// --- 8. comparisons and concatenation --------------------------------
+assert("abc" == "abc");
+assert("abc" != "abd");
+assert("Z" < "a", "code-point order, not locale order");
+assert("é" > "e", "multi-byte chars compare by code point");
+assert("日" < "本");
+assert("ab" < "abc", "a prefix sorts first");
+assert("" < "a");
+assert("n=" + 42 == "n=42", "+ renders the other side");
+assert("x" + [1, 2] == "x[1, 2]");
+assert(nil + "x" == "nilx");
+assert(1 + "a" == "1a");
+assert("m=" + {"a": 1} == "m={\"a\": 1}");
+assert("r=" + (1..3) == "r=1..3");
+assert("fn=" + fn(x) { x; } == "fn=<function>");
+
+// --- 9. interpolation nesting -----------------------------------------
+assert(f"{f"{1 + 1}"}" == "2");
+assert(f"{upper("hé")}" == "HÉ");
+assert(f"{f"\{x\}"}" == "{x}", "escaped braces inside a nested f-string");
+assert(f"{join(chars("hé"), "-")}" == "h-é");
+assert(f"{len("😀")}" == "1");
+assert(f"plain {x} vs {"quoted {x}"}" == "plain 7 vs quoted {x}", "braces inside a quoted string stay literal");
+assert("a {x}" == "a {x}", "plain strings never interpolate");
+
+// --- 10. immutability ------------------------------------------------
+let imm = "abc";
+let imm_err = "";
+try { imm[0] = "z"; } catch e { imm_err = e; }
+assert(imm_err == "cannot assign into string value", imm_err);
+assert(imm == "abc", "the string is unchanged");
+
+print("strings_edge ok");

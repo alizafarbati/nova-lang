@@ -1,0 +1,35 @@
+t0 open     closed -> syn_sent
+t1 syn_ack  syn_sent -> established
+t2 data     established (stay)
+t3 data     established (stay)
+t5 fin      established -> fin_wait
+t6 ack      fin_wait -> close_wait
+t7 fin      close_wait -> time_wait
+t8 timeout  time_wait -> closed
+t9 data     closed -> (ignored)
+t10 open     closed -> syn_sent
+t11 syn_ack  syn_sent -> established
+t12 data     established (stay)
+t14 close    established -> fin_wait
+t19 timeout* fin_wait -> closed
+t25 open     closed -> syn_sent
+t26 rst      syn_sent -> closed
+t27 open     closed -> syn_sent
+t28 syn_ack  syn_sent -> established
+t29 data     established (stay)
+t30 fin      established -> fin_wait
+t31 fin      fin_wait -> time_wait
+t36 timeout* time_wait -> closed
+t40 timeout  closed -> (ignored)
+states = [closed, syn_sent, established, fin_wait, close_wait, time_wait]
+kinds  = {"handshake": 8, "payload": 5, "teardown": 5, "timer": 2, "reset": 1}
+  close_wait    1 ticks
+  closed       13 ticks
+  established   9 ticks
+  fin_wait      7 ticks
+  syn_sent      4 ticks
+  time_wait     6 ticks
+bytes = 542, timeouts = 3, illegal = 2
+  illegal: t9 data in closed
+  illegal: t40 timeout in closed
+final = closed

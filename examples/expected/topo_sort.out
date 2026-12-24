@@ -1,0 +1,16 @@
+== dependency graph ==
+  app -> [router, store, logger]
+  db -> []
+  logger -> []
+  router -> [store]
+  store -> [db]
+  worker -> [db, logger]
+== topological order ==
+  1. app
+  2. router
+  3. store
+  4. worker
+  5. db
+  6. logger
+== cycle detection ==
+  caught: cycle among: build, lint, test

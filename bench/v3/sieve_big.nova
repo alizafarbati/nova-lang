@@ -1,0 +1,33 @@
+// sieve_big.nova — Sieve of Eratosthenes up to 1,000,000.
+// Int-array flag table, inner marking loops, then count/sum/last scan. Deterministic.
+let n = 1000000;
+let flags = [];
+for i in 0..n {
+    push(flags, 1);
+}
+flags[0] = 0;
+flags[1] = 0;
+let p = 2;
+while p * p < n {
+    if flags[p] == 1 {
+        let j = p * p;
+        while j < n {
+            flags[j] = 0;
+            j += p;
+        }
+    }
+    p += 1;
+}
+let count = 0;
+let total = 0;
+let last = 0;
+let i = 0;
+while i < n {
+    if flags[i] == 1 {
+        count += 1;
+        total += i;
+        last = i;
+    }
+    i += 1;
+}
+print(f"sieve n={n} primes={count} sum={total} last={last}");

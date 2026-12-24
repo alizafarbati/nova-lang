@@ -1,0 +1,36 @@
+== length (base unit: m) ==
+  1 cm   = 0.010000    m
+  1 ft   = 0.304800    m
+  1 in   = 0.025400    m
+  1 km   = 1000.000000 m
+  1 m    = 1.000000    m
+  1 mi   = 1609.344000 m
+  1 mm   = 0.001000    m
+  1 yd   = 0.914400    m
+== mass (base unit: kg) ==
+  1 g    = 0.001000    kg
+  1 kg   = 1.000000    kg
+  1 lb   = 0.453592    kg
+  1 mg   = 0.000001    kg
+  1 oz   = 0.028350    kg
+  1 t    = 1000.000000 kg
+== speed (base unit: m/s) ==
+  1 km/h = 0.277778    m/s
+  1 kn   = 0.514444    m/s
+  1 m/s  = 1.000000    m/s
+  1 mph  = 0.447040    m/s
+== conversions ==
+  5 km        => 3.107 mi
+  1 mi        => 1.609 km
+  6 ft        => 182.88 cm
+  42.195 km   => 26.219 mi
+  70 kg       => 154.32 lb
+  1 lb        => 453.59 g
+  100 km/h    => 62.14 mph
+  60 mph      => 96.56 km/h
+== affine: temperature ==
+  100 C => 212.0 F
+  32 F => 0.0 C
+== errors ==
+  !! unknown unit furlong
+  !! unknown unit stone

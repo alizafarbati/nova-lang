@@ -1,0 +1,17 @@
+// modules_demo.nova (v0.5) - a multi-file program:
+//   modules_demo -> metrics.nova -> shapes.nova
+// modules_demo also imports shapes directly; it is inlined only once.
+import "modules/metrics.nova";
+import "modules/shapes.nova";
+
+print("versions: " + METRICS_VERSION + " | " + SHAPES_VERSION);
+print("");
+
+let rects = [[4, 4], [3, 5], [10, 2], [7, 7]];
+for r in rects {
+    print(describe(r[0], r[1]));
+}
+
+print("");
+print("triangle 6x4 = " + str(triangle_area(6, 4)));
+print("square(5)    = " + str(square_area(5)));

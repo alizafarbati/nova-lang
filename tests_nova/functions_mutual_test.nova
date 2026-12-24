@@ -1,0 +1,58 @@
+// Mutual recursion between hoisted functions.
+fn is_even(n) {
+    if n == 0 { return true; }
+    return is_odd(n - 1);
+}
+fn is_odd(n) {
+    if n == 0 { return false; }
+    return is_even(n - 1);
+}
+assert(is_even(0) == true);
+assert(is_even(1) == false);
+assert(is_even(10) == true);
+assert(is_odd(7) == true);
+assert(is_odd(8) == false);
+assert(is_even(101) == false);
+
+// three-way cycle
+fn f_a(n) {
+    if n <= 0 { return "a"; }
+    return f_b(n - 1);
+}
+fn f_b(n) {
+    if n <= 0 { return "b"; }
+    return f_c(n - 1);
+}
+fn f_c(n) {
+    if n <= 0 { return "c"; }
+    return f_a(n - 1);
+}
+assert(f_a(0) == "a");
+assert(f_a(1) == "b");
+assert(f_a(2) == "c");
+assert(f_a(3) == "a");
+assert(f_a(6) == "a");
+assert(f_b(2) == "a");
+
+// mutual recursion over an accumulator (Hofstadter sequence pair)
+fn female(n) {
+    if n == 0 { return 1; }
+    return n - male(female(n - 1));
+}
+fn male(n) {
+    if n == 0 { return 0; }
+    return n - female(male(n - 1));
+}
+assert(female(0) == 1);
+assert(female(1) == 1);
+assert(female(2) == 2);
+assert(female(3) == 2);
+assert(female(5) == 3);
+assert(female(7) == 5);
+assert(female(10) == 6);
+assert(male(0) == 0);
+assert(male(2) == 1);
+assert(male(3) == 2);
+assert(male(5) == 3);
+assert(male(7) == 4);
+assert(male(10) == 6);

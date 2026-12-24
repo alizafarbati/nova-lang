@@ -1,0 +1,82 @@
+// Nested loops with break and continue.
+let pairs = 0;
+for i in 0..3 {
+    for j in 0..3 {
+        pairs += 1;
+    }
+}
+assert(pairs == 9);
+
+let hits = 0;
+for i in 0..4 {
+    for j in 0..4 {
+        if j == 2 { continue; }
+        if j == 3 { break; }
+        hits += 1;
+    }
+}
+// each outer iteration visits j = 0 and 1
+assert(hits == 8);
+
+let total = 0;
+for i in 0..5 {
+    if i == 3 { continue; }
+    let j = 0;
+    while j < i {
+        total += 1;
+        j += 1;
+    }
+}
+// i=0:0, i=1:1, i=2:2, i=3 skipped, i=4:4 -> 7
+assert(total == 7);
+
+let breaks = 0;
+for i in 0..3 {
+    for j in 0..3 {
+        if i + j == 2 {
+            breaks += 1;
+            break;
+        }
+    }
+    breaks += 10;
+}
+// outer adds 10 three times -> 30 + 3 inner breaks
+assert(breaks == 33);
+
+let found = -1;
+for i in 0..5 {
+    for j in 0..5 {
+        if i * j == 12 {
+            found = i * 10 + j;
+            break;
+        }
+    }
+    if found != -1 { break; }
+}
+assert(found == 34, "3 * 4 = 12 is the first hit");
+
+// continue in outer loop from inner condition
+let skipped = 0;
+for i in 0..5 {
+    if i % 2 == 0 { continue; }
+    let j = 0;
+    while j < 3 {
+        if j == 1 { j += 1; continue; }
+        skipped += 1;
+        j += 1;
+    }
+}
+// odd i = 1, 3 (2 values) * 2 inner hits each
+assert(skipped == 4);
+
+// loop inside for with its own break
+let c = 0;
+for i in 0..3 {
+    let n = 0;
+    loop {
+        n += 1;
+        if n == 2 { break; }
+    }
+    c += n;
+}
+assert(c == 6);

@@ -1,0 +1,62 @@
+// dijkstra.nova — single-source shortest paths on a small weighted undirected graph.
+let edges = [
+    ["A", "B", 4], ["A", "C", 2],
+    ["C", "B", 1], ["C", "D", 5],
+    ["B", "D", 8], ["B", "E", 10],
+    ["D", "E", 2], ["D", "F", 6],
+    ["E", "F", 3]
+];
+
+let graph = {};
+for e in edges {
+    let u = e[0];
+    let v = e[1];
+    let w = e[2];
+    if not has(graph, u) {
+        graph[u] = [];
+    }
+    if not has(graph, v) {
+        graph[v] = [];
+    }
+    push(graph[u], [v, w]);
+    push(graph[v], [u, w]);
+}
+
+let INF = 1000000;
+let dist = {};
+let names = sort(keys(graph));
+for n in names {
+    if n == "A" {
+        dist[n] = 0;
+    } else {
+        dist[n] = INF;
+    }
+}
+
+let visited = {};
+loop {
+    let best = nil;
+    let best_d = INF + 1;
+    for n in names {
+        if not has(visited, n) and dist[n] < best_d {
+            best = n;
+            best_d = dist[n];
+        }
+    }
+    if best == nil {
+        break;
+    }
+    visited[best] = true;
+    for edge in graph[best] {
+        let to = edge[0];
+        let nd = dist[best] + edge[1];
+        if nd < dist[to] {
+            dist[to] = nd;
+        }
+    }
+}
+
+for n in names {
+    print(f"{n}: {dist[n]}");
+}
+print("dijkstra ok");

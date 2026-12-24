@@ -1,0 +1,46 @@
+// Task 35 -- import a shape library and measure a mixed shape list.
+import "modules/shapes.nova";
+
+fn fmt_num(x) {
+    let r = round(x * 100) / 100;
+    return r == int(r) ? str(int(r)) : str(r);
+}
+
+let shapes = [
+    make_rect(3, 4),
+    make_circle(2),
+    make_tri(3, 4, 5),
+    make_rect(5, 5),
+    make_circle(1),
+    make_tri(6, 8, 10),
+    {"kind": "hex", "r": 3}
+];
+
+print("version: " + SHAPES_VERSION);
+for s in shapes {
+    print(pad_right(describe_shape(s), 16) + " area=" + pad_left(fmt_num(shape_area(s)), 7) + " peri=" + fmt_num(shape_perimeter(s)));
+}
+
+let total = 0.0;
+for s in shapes {
+    total += shape_area(s);
+}
+print("total area = " + fmt_num(total));
+
+let by_kind = {};
+for s in shapes {
+    let k = s["kind"];
+    if has(by_kind, k) {
+        by_kind[k] += 1;
+    } else {
+        by_kind[k] = 1;
+    }
+}
+let kinds = keys(by_kind);
+sort(kinds);
+for k in kinds {
+    print(f"  {k}: {by_kind[k]}");
+}
+
+let scaled = scale_shape(make_rect(2, 3), 4);
+print(describe_shape(scaled) + " area=" + fmt_num(shape_area(scaled)) + " peri=" + fmt_num(shape_perimeter(scaled)));

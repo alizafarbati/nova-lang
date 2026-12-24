@@ -1,0 +1,31 @@
+{
+  "name": "tree-sitter-nova",
+  "version": "0.6.0",
+  "description": "Tree-sitter grammar for the Nova programming language (Nova v0.6)",
+  "main": "grammar.js",
+  "keywords": [
+    "tree-sitter",
+    "nova",
+    "parser",
+    "syntax-highlighting"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test",
+    "parse": "tree-sitter parse"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.27.3"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.nova",
+      "file-types": [
+        "nova"
+      ],
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm"
+    }
+  ]
+}

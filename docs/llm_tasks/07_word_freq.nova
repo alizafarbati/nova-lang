@@ -1,0 +1,12 @@
+let text = "the cat and the hat and the bat";
+let freq = {};
+for w in split_whitespace(text) {
+    if has(freq, w) {
+        freq[w] += 1;
+    } else {
+        freq[w] = 1;
+    }
+}
+for k in sort(keys(freq)) {
+    print(f"{k}: {freq[k]}");
+}

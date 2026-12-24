@@ -1,0 +1,67 @@
+// Evaluation order: left-to-right operands, args, array literals; single index eval.
+let order = [];
+fn lg(x) {
+    push(order, x);
+    return x;
+}
+let r = lg(1) + lg(2) * lg(3);
+assert(r == 7);
+assert(order == [1, 2, 3], "binary operands evaluate left-to-right");
+
+order = [];
+fn add3(a, b, c) { return a * 100 + b * 10 + c; }
+let v = add3(lg(4), lg(5), lg(6));
+assert(v == 456);
+assert(order == [4, 5, 6], "call arguments evaluate left-to-right");
+
+order = [];
+let arr = [lg(7), lg(8), lg(9)];
+assert(arr == [7, 8, 9]);
+assert(order == [7, 8, 9], "array literals evaluate left-to-right");
+
+order = [];
+let cmp = lg(1) == lg(1) && lg(2) == lg(2);
+assert(cmp == true);
+assert(order == [1, 1, 2, 2]);
+
+order = [];
+let cond = false && (lg(10) == 10);
+assert(cond == false);
+assert(order == [], "short-circuit skips right operand");
+
+// compound assignment on an index evaluates target and index once
+let calls = 0;
+fn idx() {
+    calls += 1;
+    return 0;
+}
+let a = [10, 20];
+a[idx()] += 5;
+assert(calls == 1, "index expression evaluated once for +=");
+assert(a == [15, 20]);
+calls = 0;
+a[idx()] -= 5;
+assert(calls == 1);
+assert(a[0] == 10);
+calls = 0;
+a[idx()] *= 3;
+assert(calls == 1);
+assert(a[0] == 30);
+calls = 0;
+a[idx()] /= 5;
+assert(calls == 1);
+assert(a[0] == 6);
+
+// index expression evaluated once for plain assignment too
+calls = 0;
+a[idx()] = 99;
+assert(calls == 1);
+assert(a[0] == 99);
+
+// chained assignment updates are sequential
+let p = 1;
+p += 2;
+p *= 3;
+p -= 1;
+p /= 2;
+assert(p == 4);

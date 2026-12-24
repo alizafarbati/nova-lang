@@ -1,0 +1,23 @@
+// geom.nova -- imports stats.nova relative to THIS file (examples/modules/),
+// not relative to the program that imports geom.
+import "stats.nova";
+
+fn dist(a, b) {
+    return sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2);
+}
+
+fn midpoint(a, b) {
+    return [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+}
+
+fn centroid(points) {
+    let xs = map(points, fn(p) { p[0]; });
+    let ys = map(points, fn(p) { p[1]; });
+    return [mean(xs), mean(ys)];
+}
+
+fn bbox(points) {
+    let xs = map(points, fn(p) { p[0]; });
+    let ys = map(points, fn(p) { p[1]; });
+    return [min(xs), min(ys), max(xs), max(ys)];
+}

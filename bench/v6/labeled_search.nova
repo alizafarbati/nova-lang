@@ -1,0 +1,50 @@
+// labeled_search.nova - nested labeled loops scanning a 200x200 grid (v0.7 feature set).
+// Builds the grid once, then runs 40 rounds of two scans: a full-grid pass with a
+// target that never matches (break 'row stays armed, continue 'row skips rows at
+// zeros) and a real search that breaks 'row2 on the first hit.
+// Prints one deterministic checksum line.
+
+let W = 200;
+let grid = [];
+for y in 0..W {
+    let row = [];
+    for x in 0..W {
+        push(row, (x * 7 + y * 13) % 251);
+    }
+    push(grid, row);
+}
+
+let total = 0;
+let rounds = 40;
+for r in 0..rounds {
+    let target = (r * 37 + 11) % 251;
+    let want = 251 + (r % 7);
+    let found = 0;
+    'row: for y in 0..W {
+        let row = grid[y];
+        for x in 0..W {
+            let v = row[x];
+            total += v & 3;
+            if v == want {
+                found = y * W + x + 1;
+                break 'row;
+            }
+            if v == 0 {
+                continue 'row;
+            }
+        }
+    }
+    'row2: for y in 0..W {
+        let row = grid[y];
+        for x in 0..W {
+            if row[x] == target {
+                found = found + y * W + x + 1;
+                break 'row2;
+            }
+        }
+    }
+    total += found;
+}
+total = total % 1000000007;
+
+print(f"labeled_search w={W} rounds={rounds} checksum={total}");

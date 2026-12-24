@@ -1,0 +1,23 @@
+// stats.nova -- imports nothing; pure helpers shared by other modules.
+let STATS_VERSION = "stats 1.0";
+
+fn total(xs) {
+    let t = 0;
+    for x in xs { t += x; }
+    return t;
+}
+
+fn mean(xs) {
+    return float(total(xs)) / float(len(xs));
+}
+
+fn variance(xs) {
+    let m = mean(xs);
+    let acc = 0.0;
+    for x in xs { acc += (float(x) - m) ** 2; }
+    return acc / float(len(xs));
+}
+
+fn stdev(xs) {
+    return sqrt(variance(xs));
+}

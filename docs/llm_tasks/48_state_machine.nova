@@ -1,0 +1,115 @@
+// Task 48 -- a TCP-like connection state machine driven by a timed event stream.
+let IDLE_LIMIT = 5;
+
+let TRANSITIONS = {
+    "closed": {"open": "syn_sent", "rst": "closed"},
+    "syn_sent": {"syn_ack": "established", "rst": "closed", "timeout": "closed"},
+    "established": {"data": "established", "fin": "fin_wait", "close": "fin_wait", "rst": "closed", "timeout": "closed"},
+    "fin_wait": {"ack": "close_wait", "fin": "time_wait", "rst": "closed", "timeout": "closed"},
+    "close_wait": {"fin": "time_wait", "rst": "closed", "timeout": "closed"},
+    "time_wait": {"timeout": "closed", "rst": "closed"}
+};
+
+fn event_kind(ev) {
+    return match ev {
+        "open" | "syn_ack" | "ack" => "handshake",
+        "data" => "payload",
+        "fin" | "close" => "teardown",
+        "rst" => "reset",
+        "timeout" => "timer",
+        _ => "unknown",
+    };
+}
+
+fn next_state(state, ev) {
+    if !has(TRANSITIONS, state) {
+        return nil;
+    }
+    return get(TRANSITIONS[state], ev, nil);
+}
+
+let events = [
+    {"t": 0, "ev": "open"},
+    {"t": 1, "ev": "syn_ack"},
+    {"t": 2, "ev": "data", "size": 120},
+    {"t": 3, "ev": "data", "size": 80},
+    {"t": 5, "ev": "fin"},
+    {"t": 6, "ev": "ack"},
+    {"t": 7, "ev": "fin"},
+    {"t": 8, "ev": "timeout"},
+    {"t": 9, "ev": "data", "size": 50},
+    {"t": 10, "ev": "open"},
+    {"t": 11, "ev": "syn_ack"},
+    {"t": 12, "ev": "data", "size": 300},
+    {"t": 14, "ev": "close"},
+    {"t": 25, "ev": "open"},
+    {"t": 26, "ev": "rst"},
+    {"t": 27, "ev": "open"},
+    {"t": 28, "ev": "syn_ack"},
+    {"t": 29, "ev": "data", "size": 42},
+    {"t": 30, "ev": "fin"},
+    {"t": 31, "ev": "fin"},
+    {"t": 40, "ev": "timeout"}
+];
+
+let state = "closed";
+let since = 0;
+let last_t = 0;
+let bytes = 0;
+let timeouts = 0;
+let dwell = {};
+let illegal = [];
+let kinds = {};
+
+for e in events {
+    let t = e.t;
+    let ev = e.ev;
+    let k = event_kind(ev);
+    kinds[k] = has(kinds, k) ? kinds[k] + 1 : 1;
+
+    // a long silence on a live connection fires an idle timeout first
+    if t - last_t > IDLE_LIMIT && state != "closed" {
+        let to = next_state(state, "timeout");
+        if to != nil {
+            let at = last_t + IDLE_LIMIT;
+            timeouts += 1;
+            dwell[state] = get(dwell, state, 0) + (at - since);
+            print(format("t{} {} {} -> {}", at, pad_right("timeout*", 8), state, to));
+            state = to;
+            since = at;
+        }
+    }
+
+    let to = next_state(state, ev);
+    if to == nil {
+        push(illegal, format("t{} {} in {}", t, ev, state));
+        print(format("t{} {} {} -> (ignored)", t, pad_right(ev, 8), state));
+    } elif to == state {
+        print(format("t{} {} {} (stay)", t, pad_right(ev, 8), state));
+        if ev == "data" { bytes += e.size; }
+        if ev == "timeout" { timeouts += 1; }
+    } else {
+        dwell[state] = get(dwell, state, 0) + (t - since);
+        since = t;
+        print(format("t{} {} {} -> {}", t, pad_right(ev, 8), state, to));
+        state = to;
+        if ev == "data" { bytes += e.size; }
+        if ev == "timeout" { timeouts += 1; }
+    }
+    last_t = t;
+}
+dwell[state] = get(dwell, state, 0) + (last_t - since);
+
+assert(sum(values(dwell)) == last_t, "dwell must cover the whole timeline");
+print("states = " + str(keys(TRANSITIONS)));
+print("kinds  = " + str(kinds));
+let dwell_states = keys(dwell);
+sort(dwell_states);
+for s in dwell_states {
+    print("  " + pad_right(s, 12) + pad_left(str(dwell[s]), 3) + " ticks");
+}
+print("bytes = " + str(bytes) + ", timeouts = " + str(timeouts) + ", illegal = " + str(len(illegal)));
+for msg in illegal {
+    print("  illegal: " + msg);
+}
+print("final = " + state);

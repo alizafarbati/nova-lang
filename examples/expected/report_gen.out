@@ -1,0 +1,21 @@
+# Findings Report
+
+5 findings across 3 hosts ┬╖ 22,558 lines touched
+
+| severity | host   | finding           | found (UTC)         |   lines |
+|----------|--------|-------------------|---------------------|---------|
+| critical | api-1  | auth bypass       | 2023-11-14 22:14:21 |  21,000 |
+| high     | edge-1 | cache poisoning   | 2023-11-14 22:13:20 |   1,200 |
+| medium   | api-1  | idor on /orders   | 2023-11-14 23:15:00 |     340 |
+| low      | web-2  | verbose banner    | 2023-11-14 22:14:50 |      15 |
+| info     | web-2  | hsts missing      | 2023-11-14 22:28:20 |       3 |
+
+## Timeline
+
+- `22:13:20` (+0s) cache poisoning
+- `22:14:21` (+61s) auth bypass
+- `22:14:50` (+90s) verbose banner
+- `22:28:20` (+900s) hsts missing
+- `23:15:00` (+3700s) idor on /orders
+
+_window: 22:13:20 .. 23:15:00 UTC_

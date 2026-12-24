@@ -1,0 +1,26 @@
+// Task 30 -- two modules cooperating: quote data + text layout.
+import "modules/format.nova";
+import "modules/quotes.nova";
+
+let W = 46;
+print(QUOTES_VERSION + " / " + FORMAT_VERSION);
+for q in QUOTES {
+    print(rule(W));
+    for line in wrap(q["text"], W - 4) {
+        print("| " + pad_right(line, W - 4) + " |");
+    }
+    print("| " + pad_left("-- " + q["author"], W - 4) + " |");
+    print("| " + pad_right("[" + join(q["tags"], ", ") + "]", W - 4) + " |");
+}
+print(rule(W));
+
+print("tags: " + join(all_tags(), " "));
+for t in all_tags() {
+    print(pad_right(t, 12) + repeat("*", count_tag(t)) + " " + str(count_tag(t)));
+}
+print("authors: " + join(quote_authors(), "; "));
+print("longest: " + str(len(longest_text())) + " chars");
+
+for s in ["nova", "bytecode", "vm"] {
+    print("|" + center(s, 20) + "|");
+}

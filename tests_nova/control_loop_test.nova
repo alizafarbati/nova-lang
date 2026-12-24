@@ -1,0 +1,48 @@
+// loop { } infinite loop with break/continue.
+let i = 0;
+loop {
+    i += 1;
+    if i >= 5 { break; }
+}
+assert(i == 5);
+
+let sum = 0;
+let k = 0;
+loop {
+    k += 1;
+    if k > 10 { break; }
+    if k % 2 == 0 { continue; }
+    sum += k;
+}
+assert(sum == 25, "1 + 3 + 5 + 7 + 9");
+assert(k == 11);
+
+let depth = 0;
+loop {
+    let inner = 0;
+    loop {
+        inner += 1;
+        if inner == 2 { break; }
+    }
+    depth += inner;
+    if depth >= 6 { break; }
+}
+assert(depth == 6, "nested loop with inner break");
+
+let first_gt = -1;
+let n = 0;
+loop {
+    n += 1;
+    if n * n > 50 {
+        first_gt = n;
+        break;
+    }
+}
+assert(first_gt == 8);
+
+let steps = 0;
+loop {
+    if steps == 100 { break; }
+    steps += 1;
+}
+assert(steps == 100);

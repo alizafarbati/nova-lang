@@ -1,0 +1,234 @@
+// Handler cleanup: leaving a try body by break, continue or return must pop
+// its handler, and later errors in the same frame must still reach the right
+// catch block. Behaviour verified against target\release\nova.exe.
+
+// --- break out of try ------------------------------------------------
+let log = [];
+for i in 0..5 {
+    try {
+        if i == 2 { break; }
+        push(log, str(i));
+    } catch e { push(log, "caught:" + e); }
+}
+assert(join(log, ",") == "0,1", join(log, ","));
+let m1 = "";
+try { throw "after-break"; } catch e { m1 = e; }
+assert(m1 == "after-break", m1);
+
+// --- continue out of try ---------------------------------------------
+let seen = [];
+for i in 0..5 {
+    try {
+        if i % 2 == 0 { continue; }
+        push(seen, str(i));
+    } catch e { push(seen, "err"); }
+}
+assert(join(seen, ",") == "1,3", join(seen, ","));
+let m2 = "";
+try { throw "after-continue"; } catch e { m2 = e; }
+assert(m2 == "after-continue", m2);
+
+// --- return from try inside a called function ------------------------
+fn early(x) {
+    try {
+        if x > 0 { return "pos"; }
+    } catch e {
+        return "caught";
+    }
+    return "nonpos";
+}
+let h = "";
+try {
+    let r = early(1);
+    assert(r == "pos", r);
+    throw "caller-err";
+} catch e {
+    h = e;
+}
+assert(h == "caller-err", h);
+
+// same through a loop in the callee
+fn callee2(n) {
+    for i in 0..n {
+        try {
+            if i == 1 { return "ret" + str(n); }
+        } catch e { return "catch" + str(n); }
+    }
+    return "end" + str(n);
+}
+let h2 = "";
+try {
+    let a = callee2(5);
+    let b = callee2(2);
+    throw "caller2:" + a + "/" + b;
+} catch e { h2 = e; }
+assert(h2 == "caller2:ret5/ret2", h2);
+
+// --- leaving from inside catch ---------------------------------------
+let brk = false;
+for i in 0..5 {
+    try { throw "x" + str(i); } catch e {
+        if i == 2 { brk = true; break; }
+    }
+}
+assert(brk);
+let m3 = "";
+try { throw "after-break-catch"; } catch e { m3 = e; }
+assert(m3 == "after-break-catch", m3);
+
+let hits = [];
+for i in 0..4 {
+    try { throw "e" + str(i); } catch e {
+        if i % 2 == 0 { continue; }
+        push(hits, e);
+    }
+}
+assert(join(hits, ",") == "e1,e3", join(hits, ","));
+let m4 = "";
+try { throw "after-continue-catch"; } catch e { m4 = e; }
+assert(m4 == "after-continue-catch", m4);
+
+fn loop_catch() {
+    for i in 0..5 {
+        try {
+            if i == 2 { throw "two"; }
+        } catch e {
+            return "loop-catch:" + e + ":" + str(i);
+        }
+    }
+    return "none";
+}
+assert(loop_catch() == "loop-catch:two:2", loop_catch());
+let m5 = "";
+try { throw "after-return-catch"; } catch e { m5 = e; }
+assert(m5 == "after-return-catch", m5);
+
+// --- break of an inner loop leaves the outer handler active ----------
+let res = "";
+try {
+    for i in 0..3 {
+        try { break; } catch e { }
+    }
+    throw "outer-still-active";
+} catch e {
+    res = e;
+}
+assert(res == "outer-still-active", res);
+
+// --- continue must not leave a stale handler for the next pass -------
+let log2 = [];
+for i in 0..3 {
+    try {
+        if i == 1 { continue; }
+        if i == 2 { throw "at2"; }
+        push(log2, "ok" + str(i));
+    } catch e { push(log2, "caught" + str(i) + ":" + e); }
+}
+assert(join(log2, ",") == "ok0,caught2:at2", join(log2, ","));
+
+// --- per-iteration handlers ------------------------------------------
+let it = [];
+for i in 0..3 {
+    try {
+        if i == 0 { throw "zero"; }
+        push(it, "ok" + str(i));
+    } catch e { push(it, "c" + str(i) + ":" + e); }
+}
+assert(join(it, ",") == "c0:zero,ok1,ok2", join(it, ","));
+
+// --- double-nested try, break pops both handlers ---------------------
+for i in 0..2 {
+    try {
+        try {
+            break;
+        } catch e { }
+    } catch e2 { }
+}
+let m9 = "";
+try { throw "after-double-break"; } catch e { m9 = e; }
+assert(m9 == "after-double-break", m9);
+
+// --- nested break keeps the outer tail running -----------------------
+let out = [];
+for i in 0..2 {
+    try {
+        for j in 0..3 {
+            try {
+                if j == 1 { break; }
+                push(out, str(i) + ":" + str(j));
+            } catch e { push(out, "inner-catch"); }
+        }
+        push(out, "outer-tail:" + str(i));
+    } catch e { push(out, "outer-catch"); }
+}
+assert(join(out, ",") == "0:0,outer-tail:0,1:0,outer-tail:1", join(out, ","));
+
+// --- sequential blocks in one frame ----------------------------------
+try { let a = 1; } catch e { assert(false, "wrong handler 1"); }
+let s1 = "";
+try { throw "second-try"; } catch e { s1 = e; }
+assert(s1 == "second-try", s1);
+
+try { throw "first-try"; } catch e { }
+let s2 = "ok";
+try { let b = 2; } catch e { s2 = "wrong"; }
+assert(s2 == "ok");
+
+// --- operand stack restored on unwind --------------------------------
+try {
+    let a = [1, 2, 3];
+    let v = a[0] + a[9] * 2;
+} catch e {
+    assert(contains(e, "out of range"), e);
+    assert(1 + 1 == 2, "arithmetic still correct after unwind");
+}
+
+// --- return unwinds every active handler -----------------------------
+fn nested_ret(x) {
+    try {
+        try {
+            if x > 0 { return "nested-try"; }
+            throw "neg";
+        } catch e { return "inner-catch:" + e; }
+    } catch e2 { return "outer-catch:" + e2; }
+    return "end";
+}
+assert(nested_ret(1) == "nested-try");
+assert(nested_ret(-1) == "inner-catch:neg");
+let m6 = "";
+try { throw "after-nested-ret"; } catch e { m6 = e; }
+assert(m6 == "after-nested-ret", m6);
+
+// --- recursive return path cleans deeper handlers --------------------
+fn rec(n) {
+    if n == 0 { return "bottom"; }
+    try {
+        let r = rec(n - 1);
+        if n == 3 { throw "at3"; }
+        return r;
+    } catch e {
+        return "caught" + str(n) + ":" + e;
+    }
+}
+assert(rec(3) == "caught3:at3", rec(3));
+let m7 = "";
+try { throw "after-rec"; } catch e { m7 = e; }
+assert(m7 == "after-rec", m7);
+
+// --- a throw from catch lands in the outer handler, then continues ---
+let after = "";
+try {
+    try { throw "a"; } catch e { throw "b:" + e; }
+} catch e2 { after = e2; }
+assert(after == "b:a", after);
+let m8 = "";
+try { throw "post"; } catch e { m8 = e; }
+assert(m8 == "post", m8);
+
+// --- inner catch completes, outer handler still active --------------
+let seq = "";
+try {
+    try { throw "x"; } catch e { seq = "inner:" + e; }
+    seq = seq + "|outer-body";
+} catch e2 { seq = seq + "|outer-catch"; }
+assert(seq == "inner:x|outer-body", seq);

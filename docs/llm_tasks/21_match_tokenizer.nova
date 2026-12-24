@@ -1,0 +1,13 @@
+// Task 21 -- classify every character of a small expression with match.
+let src = "a1 + b2";
+
+for ch in src {
+    let kind = match ch {
+        " " => "space",
+        "+" | "-" | "*" | "/" | "=" => "operator",
+        _ if is_digit(ch) => "digit",
+        _ if is_alpha(ch) => "letter",
+        _ => "other",
+    };
+    print(f"[{ch}] {kind}");
+}

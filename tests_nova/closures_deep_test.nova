@@ -1,0 +1,247 @@
+// Closures, deep: factories, nested captures, capture-by-value vs reference
+// types, the "closures are not stateful" rule, closures stored in
+// arrays/maps/structs and called later, HOF chains, loop-variable capture,
+// recursive named fns vs recursive closures, and builtin callbacks.
+// Every assert encodes behaviour observed from target\release\nova.exe.
+
+struct Point { x, y };
+
+// --- 1. factories and composition --------------------------------------
+let make_adder = fn(n) { return fn(x) { x + n }; };
+let add1 = make_adder(1);
+let add10 = make_adder(10);
+assert(add1(5) == 6);
+assert(add10(5) == 15);
+assert(add1(add10(0)) == 11);
+let compose = fn(f, g) { return fn(x) { f(g(x)) }; };
+let plus1 = fn(x) { x + 1 };
+let dbl = fn(x) { x * 2 };
+assert(compose(plus1, dbl)(5) == 11, "plus1(dbl(5))");
+assert(compose(dbl, plus1)(5) == 12, "dbl(plus1(5))");
+assert(compose(plus1, plus1)(0) == 2);
+
+// --- 2. nested captures ------------------------------------------------
+let cap = 7;
+let inner = fn() { return fn() { return fn() { cap } }; };
+assert(inner()()() == 7, "three capture layers still see the value");
+fn nested_caps() {
+    let a = 10;
+    let f = fn(b) { return fn(c) { a + b + c; }; };
+    return f(2)(3);
+}
+assert(nested_caps() == 15);
+let three = fn(a) { return fn(b) { return fn(c) { a * 100 + b * 10 + c }; }; };
+assert(three(1)(2)(3) == 123);
+
+// --- 3. capture by value for scalars -----------------------------------
+fn snapshot() {
+    let v = 1;
+    let f = fn() { v };
+    v = 99;
+    return f();
+}
+assert(snapshot() == 1, "int capture is a snapshot at creation");
+fn snapshot_str() {
+    let s = "a";
+    let f = fn() { s };
+    s = "b";
+    return f();
+}
+assert(snapshot_str() == "a");
+fn param_snap() {
+    let f = fn(p) {
+        let g = fn() { p };
+        p = 99;
+        return g();
+    };
+    return f(1);
+}
+assert(param_snap() == 1, "a closure captures the parameter value at creation");
+// block-scoped locals are captured too
+let blk = nil;
+{
+    let x = 2;
+    blk = fn() { x };
+}
+assert(blk() == 2);
+
+// --- 4. reference types are captured by reference ----------------------
+fn array_capture() {
+    let a = [1];
+    let f = fn() { push(a, 2); return len(a); };
+    f();
+    return a;
+}
+assert(array_capture() == [1, 2], "arrays are Rc-shared: mutations escape");
+fn map_capture() {
+    let m = {"n": 1};
+    let f = fn() { m["n"] += 1; };
+    f();
+    return m["n"];
+}
+assert(map_capture() == 2);
+fn struct_capture() {
+    let p = Point(1, 2);
+    let bump = fn() { p.x += 1; };
+    bump();
+    bump();
+    return p.x;
+}
+assert(struct_capture() == 3, "structs are maps, so they are captured by reference");
+fn two_closures_share() {
+    let a = [];
+    let f = fn() { push(a, 1); };
+    let g = fn() { push(a, 2); };
+    f();
+    g();
+    return a;
+}
+assert(two_closures_share() == [1, 2], "both closures share the same array cell");
+
+// --- 5. closures are not stateful --------------------------------------
+fn make_counter() {
+    let n = 0;
+    return fn() { n += 1; return n; };
+}
+let c = make_counter();
+assert(c() == 1 && c() == 1 && c() == 1, "each call starts from the captured snapshot");
+let c2 = make_counter();
+assert(c2() == 1 && c() == 1, "counter instances are independent");
+fn make_acc() {
+    let total = 0;
+    return fn(x) { total += x; return total; };
+}
+let acc = make_acc();
+assert(acc(5) == 5);
+assert(acc(3) == 3, "the running total does not persist across calls");
+
+// --- 6. closures stored in arrays / maps / structs ---------------------
+let adders = [make_adder(1), make_adder(10)];
+assert(adders[0](5) == 6);
+assert(adders[1](5) == 15);
+let ops = {"add": fn(a, b) { a + b }, "mul": fn(a, b) { a * b }};
+assert(ops.add(2, 3) == 5);
+assert(ops["mul"](2, 3) == 6);
+assert(keys(ops) == ["add", "mul"]);
+struct Runner { run, name };
+let r = Runner(fn(x) { x + 1 }, "inc");
+assert(r.run(4) == 5);
+assert(r.name == "inc");
+assert(type(r.run) == "function");
+r.run = fn(x) { x * 10 };
+assert(r.run(4) == 40, "a closure field can be replaced");
+
+// --- 7. HOF chains -----------------------------------------------------
+let nums = 0..10;
+let squares = map(nums, fn(x) { x * x });
+assert(squares == [0, 1, 4, 9, 16, 25, 36, 49, 64, 81]);
+let evens = filter(squares, fn(x) { x % 2 == 0 });
+assert(evens == [0, 4, 16, 36, 64]);
+assert(reduce(evens, 0, fn(a, b) { a + b }) == 120);
+assert(reduce([], 42, fn(a, b) { a + b }) == 42, "reduce with an init on an empty array");
+assert(reduce([1, 2, 3, 4], fn(a, b) { a + b }) == 10, "reduce without init uses the first element");
+assert(reduce([3, 1, 2], max) == 3, "a 2-arity builtin works as a reduce callback");
+fn twice(f, v) { return f(f(v)); }
+assert(twice(fn(x) { x + 3 }, 1) == 7);
+assert(twice(make_adder(5), 0) == 10);
+let pipeline = reduce(filter(map(0..6, fn(x) { x + 1 }), fn(x) { x % 2 == 1 }), 0, fn(a, b) { a * 10 + b });
+assert(pipeline == 135, "map->filter->reduce: odds 1 3 5 folded");
+
+// --- 8. loop-variable capture ------------------------------------------
+let loop_squares = [];
+for i in 0..3 { push(loop_squares, fn() { return i * i }); }
+assert(loop_squares[0]() == 0);
+assert(loop_squares[1]() == 1);
+assert(loop_squares[2]() == 4, "the for variable is snapshotted per iteration");
+let loop_plus = [];
+for i in 0..2 { push(loop_plus, fn(x) { x + i }); }
+assert(loop_plus[0](10) == 10);
+assert(loop_plus[1](10) == 11);
+fn fn_loop() {
+    let out = [];
+    for j in 0..3 {
+        let k = j * 10;
+        push(out, fn() { k });
+    }
+    return out;
+}
+let fl = fn_loop();
+assert(fl[0]() == 0);
+assert(fl[1]() == 10);
+assert(fl[2]() == 20, "function-scope loop locals are snapshotted");
+// QUIRK: at top level `let` inside a loop writes a GLOBAL, and globals are
+// late-bound, so every closure sees the final value.
+let late = [];
+for j in 0..3 {
+    let k = j * 10;
+    push(late, fn() { k });
+}
+assert(late[0]() == 20);
+assert(late[1]() == 20);
+assert(late[2]() == 20, "top-level let in a loop is a global: late-bound");
+
+// --- 9. globals are late-bound, locals are not -------------------------
+let g = 1;
+let gf = fn() { g };
+g = 2;
+assert(gf() == 2, "top-level globals are late-bound");
+fn read_g() { return g; }
+assert(read_g() == 2);
+
+// --- 10. recursion: named fn vs closure --------------------------------
+fn fact(n) { return n <= 1 ? 1 : n * fact(n - 1); }
+assert(fact(5) == 120);
+assert(fact(0) == 1);
+let fact_closure = fn(n) { return n <= 1 ? 1 : n * fact_closure(n - 1); };
+assert(fact_closure(5) == 120, "a top-level closure recurses through the late-bound global");
+fn bad_rec() {
+    let f = fn(n) { return n <= 1 ? 1 : n * f(n - 1); };
+    return f(5);
+}
+let rec_err = "";
+try { bad_rec(); } catch e { rec_err = e; }
+assert(contains(rec_err, "undefined variable 'f'"), "a local closure cannot capture itself: " + rec_err);
+
+// --- 11. builtin callbacks ---------------------------------------------
+assert(map(["1", "2", " 3 "], int) == [1, 2, 3]);
+assert(map([1.7, -2.9], int) == [1, -2], "int truncates toward zero as a callback");
+assert(map(["ab", "c"], len) == [2, 1]);
+assert(map([1, true, nil], str) == ["1", "true", "nil"]);
+assert(filter(["a", "1", "bb"], is_alpha) == ["a", "bb"]);
+assert(map([], fn(x) { x }) == []);
+assert(filter([], fn(x) { true }) == []);
+let seen = [];
+for_each({"a": 1, "b": 2}, fn(k) { push(seen, k); });
+assert(seen == ["a", "b"], "for_each over a map sees keys in insertion order");
+let seen_i = [];
+for_each([10, 20], fn(x) { push(seen_i, x); });
+assert(seen_i == [10, 20]);
+
+// --- 12. forms, shadowing, arity ---------------------------------------
+let imp = fn(x) { x + 1 };
+let exp = fn(x) { return x + 1; };
+assert(imp(1) == 2 && exp(1) == 2, "implicit and explicit return agree");
+let multi = fn(x) { let y = x * 2; y + 1 };
+assert(multi(3) == 7, "the trailing expression is the return value");
+let blocky = fn(x) { if x > 0 { return "pos"; } return "non-pos"; };
+assert(blocky(1) == "pos");
+assert(blocky(-1) == "non-pos");
+let zero = fn() { 42 };
+assert(zero() == 42);
+assert((fn(x) { x * 2 })(5) == 10, "immediately-invoked closure");
+let shadow = 10;
+let sf = fn(shadow) { shadow * 2 };
+assert(sf(3) == 6);
+assert(shadow == 10, "the parameter shadows only inside the closure");
+assert(type(fn(x) { x }) == "function");
+assert(type(len) == "builtin");
+assert(str(fn(x) { x }) == "<function>");
+let ae = "";
+try { let f = fn(a) { a }; f(1, 2); } catch e { ae = e; }
+assert(contains(ae, "expects 1 argument(s), got 2"), ae);
+assert(contains(ae, "<closure@"), "a closure is named by its source position: " + ae);
+let ae0 = "";
+try { let f = fn(a) { a }; f(); } catch e { ae0 = e; }
+assert(contains(ae0, "expects 1 argument(s), got 0"), ae0);
+
+print("closures_deep ok");

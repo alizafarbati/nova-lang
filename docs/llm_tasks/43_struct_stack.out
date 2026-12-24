@@ -1,0 +1,10 @@
+push 1 -> true
+push 2 -> true
+push 3 -> true
+push 4 -> true
+push 5 -> false
+peek = 4, size = 4
+pop = 4, pop = 3
+peek = 2, items = [1, 2]
+task 7: write nova tasks done=false
+{"id": 7, "title": Write Nova Tasks, "done": true}

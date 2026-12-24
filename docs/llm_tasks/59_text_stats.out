@@ -1,0 +1,30 @@
+lines = 3 words = 19 unique = 12
+
+top words
+  the     4 ****
+  quick   3 ***
+  dog     2 **
+  fox     2 **
+  and     1 *
+
+longest = quick avg len = 3.84
+vowels = 23
+letters = a3 b2 c3 d3 e5 f2 g2 h4 i3 j1 k4 l2 m1 n3 o7 p1 q3 r4 s4 t4 u5 v1 w2 x2 y1 z1
+top letters = [o, 7]
+
+per line
+  1: 9   words, 43  chars, starts 'the' = true
+  2: 7   words, 30  chars, starts 'the' = true
+  3: 3   words, 16  chars, starts 'the' = false
+
+regex words = 19 3-letter = 9
+split_once = key -> value
+collapsed  = the quick brown fox jumps over the lazy dog the dog barks and the fox runs quick quick slow
+title      = The Quick Brown Fox
+snake      = text_stats_demo
+
+| the quick brown fox
+| jumps over the lazy dog
+| the dog barks and the
+| fox runs
+| quick quick slow

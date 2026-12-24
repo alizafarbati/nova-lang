@@ -1,0 +1,20 @@
+calc 1.0
+2 + 3 * 4            = 14
+(2 + 3) * 4          = 20
+4 * (3 + 2) - 6 / 2  = 17
+10 / 3               = 3
+10 % 3               = 1
+7 / 0                ! division by zero
+1 +                  ! underflow on '+'
+(1 + 2               ! unbalanced '('
+1 + 2)               ! unbalanced ')'
+2 @ 3                ! bad character '@'
+ok = 5, failed = 5
+  1 error: bad character '@'
+  1 error: division by zero
+  1 error: unbalanced '('
+  1 error: unbalanced ')'
+  1 error: underflow on '+'
+tokens = [12, *, (, 3, +, 4, )]
+rpn    = [12, 3, 4, +, *]
+prec   = [1, 2, 0]

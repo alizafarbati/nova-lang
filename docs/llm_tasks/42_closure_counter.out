@@ -1,0 +1,10 @@
+hit 1  = 1
+hit 2  = 2
+hit 3  = 3
+add5(10)  = 15
+add10(10) = 20
+avg after 5   = 5
+avg after 7   = 6
+avg after 13  = 8.33
+snapshot = [2, 100] (call result, then the live local)
+shared = 2

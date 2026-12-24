@@ -1,0 +1,83 @@
+// data_cleaning.nova (v0.8) - messy contact lines -> clean, deduped CSV.
+// Stage 1 (text): split raw text into lines, trim fields, slugify names and
+// dedupe with a "seen" map that also counts duplicates.
+// Stage 2 (csv): rebuild rows, format them as CSV, parse them back and prove
+// the roundtrip is stable; a malformed CSV is caught and reported.
+// Exercises: lines/split/trim/lower/slugify, maps as counters, csv_parse,
+// csv_format, pad_right, repeat, try/catch.
+
+let raw = join([
+    "  Ada Lovelace  , ada@example.com ",
+    "ada lovelace, ADA@example.com",
+    "",
+    "Grace Hopper , grace@example.com",
+    "  grace   hopper , grace@example.com  ",
+    "Alan Turing,alan@example.com",
+    "   ,  ",
+    "Ada Lovelace,ada2@example.com"
+], "\n");
+
+// ---- stage 1: clean + dedupe -------------------------------------------
+let seen = {};      // slug -> {name, email, dupes}
+let order = [];     // first-seen slugs, keeps output deterministic
+let dropped = 0;
+
+for line in lines(raw) {
+    let row = split(line, ",");
+    if len(row) < 2 {
+        dropped += 1;
+        continue;
+    }
+    let name = trim(row[0]);
+    let email = lower(trim(row[1]));
+    if name == "" or email == "" {
+        dropped += 1;
+        continue;
+    }
+    let slug = slugify(name);
+    if has(seen, slug) {
+        seen[slug]["dupes"] += 1;
+    } else {
+        seen[slug] = {"name": name, "email": email, "dupes": 0};
+        push(order, slug);
+    }
+}
+
+print(format("kept {} unique contact(s), dropped {} bad line(s)", len(order), dropped));
+print("");
+print(pad_right("slug", 16) + pad_right("name", 16) + pad_right("email", 20) + "dupes");
+print(repeat("-", 55));
+for slug in order {
+    let c = seen[slug];
+    print(pad_right(slug, 16) + pad_right(c["name"], 16) + pad_right(c["email"], 20) + str(c["dupes"]));
+}
+
+// ---- stage 2: CSV roundtrip --------------------------------------------
+let rows = [["slug", "name", "email", "dupes"]];
+for slug in order {
+    let c = seen[slug];
+    push(rows, [slug, c["name"], c["email"], str(c["dupes"])]);
+}
+
+let csv = csv_format(rows);
+print("");
+print("csv:");
+print(csv);
+
+let back = csv_parse(csv);
+print("");
+print("roundtrip rows equal : " + str(back == rows));
+print("roundtrip stable     : " + str(csv_parse(csv_format(back)) == back));
+
+// Quoted fields survive: commas and doubled quotes inside one cell.
+let tricky = [["id", "note"], ["1", "a, b"], ["2", "say \"hi\""]];
+let tricky_csv = csv_format(tricky);
+print("tricky csv           : " + tricky_csv);
+print("tricky roundtrip     : " + str(csv_parse(tricky_csv) == tricky));
+
+// Malformed CSV is a runtime error - catch it like any other.
+try {
+    csv_parse("\"unterminated");
+} catch e {
+    print("csv error caught     : " + e);
+}

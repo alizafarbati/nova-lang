@@ -1,0 +1,14 @@
+GET    /              -> 200 read/root
+GET    /users/42      -> 200 read/user#42
+POST   /items/ab-7    -> 201 write/item#ab-7
+PATCH  /users/7       -> 201 write/user#7
+DELETE /items/x       -> 204 admin/item#x
+BREW   /coffee        -> 405 unknown/not-found
+GET    /health        -> 200 read/health
+n     : int 7
+pi    : float 2.5
+s     : string(4)
+ok    : bool true
+none  : null
+xs    : array[2]
+o     : map{a}

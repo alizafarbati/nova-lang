@@ -1,0 +1,45 @@
+// Task 38 -- a formatted report built from two imported modules.
+import "modules/stats.nova";
+import "modules/format.nova";
+
+let datasets = [
+    {"name": "latency", "xs": [12, 9, 15, 22, 9, 31, 18]},
+    {"name": "payload", "xs": [3, 1, 4, 1, 5, 9, 2, 6, 5]},
+    {"name": "errors", "xs": [0, 2, 2, 7, 0, 1, 2]}
+];
+
+let W = 46;
+print(rule(W));
+print("| " + center("NOVA STATS REPORT", W - 4) + " |");
+print("| " + pad_right(STATS_VERSION + " / " + FORMAT_VERSION, W - 4) + " |");
+print(rule(W));
+
+let all = [];
+for d in datasets {
+    let xs = d["xs"];
+    for x in xs {
+        push(all, x);
+    }
+    let m = mean(xs);
+    let med = median(xs);
+    let sp = spread(xs);
+    let mo = mode(xs);
+    let cs = counts(xs);
+    let ks = keys(cs);
+    sort(ks);
+    let bar = "";
+    for k in ks {
+        bar = bar + str(k) + "x" + str(cs[k]) + " ";
+    }
+    let head = d["name"] + " n=" + str(len(xs)) + " mean=" + str(round(m * 100) / 100);
+    print("| " + pad_right(head, W - 4) + " |");
+    let body = "median=" + str(med) + " spread=" + str(sp) + " mode=" + str(mo) + " counts=" + trim(bar);
+    for line in wrap(body, W - 4) {
+        print("| " + pad_right(line, W - 4) + " |");
+    }
+}
+print(rule(W));
+
+print("overall n=" + str(len(all)) + " mean=" + str(round(mean(all) * 100) / 100) + " median=" + str(median(all)) + " spread=" + str(spread(all)));
+print("mode=" + str(mode(all)) + " counts=" + str(counts(all)));
+print("sorted=" + str(sorted_copy(all)));

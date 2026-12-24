@@ -1,0 +1,64 @@
+// Task 28 -- compose closures into pipelines and memoize one of them.
+fn compose(f, g) {
+    return fn(x) { f(g(x)); };
+}
+
+fn pipeline(fs) {
+    return reduce(fs, fn(x) { x; }, fn(acc, f) { fn(x) { f(acc(x)); }; });
+}
+
+fn memoize(f, calls) {
+    let cache = {};
+    return fn(n) {
+        if has(cache, n) {
+            return cache[n];
+        }
+        calls[0] += 1;
+        let r = f(n);
+        cache[n] = r;
+        return r;
+    };
+}
+
+let inc = fn(x) { x + 1; };
+let dbl = fn(x) { x * 2; };
+let sqr = fn(x) { x * x; };
+
+let inc_then_dbl = compose(dbl, inc);
+let dbl_then_inc = compose(inc, dbl);
+print("inc_then_dbl(5)  = " + str(inc_then_dbl(5)));
+print("dbl_then_inc(5)  = " + str(dbl_then_inc(5)));
+
+let chain = pipeline([inc, dbl, sqr]);
+print("pipeline(3)      = " + str(chain(3)));
+print("pipeline(1)      = " + str(chain(1)));
+
+// curried adder: one argument per call
+fn curry_add(a) {
+    return fn(b) {
+        return fn(c) {
+            return a + b + c;
+        };
+    };
+}
+print("curry(1)(2)(3)   = " + str(curry_add(1)(2)(3)));
+print("curry(10)(20)(30) = " + str(curry_add(10)(20)(30)));
+
+// memoization: the counted body runs once per distinct argument
+let calls = [0];
+let slow_square = fn(n) { n * n; };
+let fast_square = memoize(slow_square, calls);
+print("sq(4) = " + str(fast_square(4)));
+print("sq(4) = " + str(fast_square(4)));
+print("sq(5) = " + str(fast_square(5)));
+print("sq(4) = " + str(fast_square(4)));
+print("calls = " + str(calls[0]));
+
+// captured scalars are snapshotted, captured arrays share their contents
+fn snapshot_demo() {
+    let n = 10;
+    let snap = fn() { n; };
+    n = 99;
+    return [snap(), n];
+}
+print("snapshot         = " + str(snapshot_demo()));

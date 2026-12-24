@@ -1,0 +1,31 @@
+// Math builtins: sqrt, pow.
+assert(sqrt(16) == 4);
+assert(type(sqrt(16)) == "float");
+assert(sqrt(0) == 0);
+assert(sqrt(1) == 1);
+assert(sqrt(4) == 2);
+assert(sqrt(0.25) == 0.5);
+assert(sqrt(2.25) == 1.5);
+assert(sqrt(100) == 10);
+assert(abs(sqrt(2) * sqrt(2) - 2) < 0.0000001, "sqrt(2) squared is 2");
+assert(abs(sqrt(2) - 1.4142135623730951) < 0.0000000001);
+assert(str(sqrt(9)) == "3");
+
+assert(pow(2, 10) == 1024);
+assert(type(pow(2, 10)) == "int", "int^int with exponent >= 0 stays int");
+assert(pow(2, 0) == 1);
+assert(pow(5, 1) == 5);
+assert(pow(0, 5) == 0);
+assert(pow(3, 3) == 27);
+assert(pow(10, 3) == 1000);
+assert(pow(2, -1) == 0.5);
+assert(type(pow(2, -1)) == "float");
+assert(pow(2.0, 3) == 8);
+assert(type(pow(2.0, 3)) == "float");
+assert(pow(2, 3.0) == 8);
+assert(type(pow(2, 3.0)) == "float");
+assert(pow(9, 0.5) == 3);
+assert(pow(4, 0.5) == 2);
+assert(pow(2.5, 2) == 6.25);
+assert(pow(-2, 3) == -8);
+assert(pow(2, 3) == 2 ** 3, "pow matches the ** operator");

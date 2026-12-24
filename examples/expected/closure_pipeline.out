@@ -1,0 +1,10 @@
+normalize(5)   = 20
+normalize(-9)  = 0
+inc_then_dbl(5) = 12
+dbl_then_inc(5) = 11
+cleaned = [  Nova , vm, bytecode, closure]
+lengths = [4, 2, 8, 7]
+total   = 21
+longest = bytecode
+memo = [9, 9, 16, 9]
+hits=2 misses=2

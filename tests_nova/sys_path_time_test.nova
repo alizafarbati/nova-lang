@@ -1,0 +1,180 @@
+// v0.7 stdlib: path (6), time (5) and system (10) builtins.
+// Deterministic parts only: no now_ms() value checks beyond its type, and
+// path_absolute is only checked against cwd() (it reads the process cwd).
+// On this Windows build the separator is '\'.
+
+// ---------------------------------------------------------------------------
+// path_join
+// ---------------------------------------------------------------------------
+assert(path_join("docs", "a.md") == "docs\\a.md");
+assert(path_join("a", "b") == "a\\b");
+assert(path_join("a", "") == "a");
+assert(path_join("", "b") == "b");
+assert(path_join("", "") == "");
+assert(path_join("a/b", "c") == "a\\b\\c", "both separators accepted on input");
+assert(path_join("a", "C:\\x") == "C:\\x", "absolute b replaces a");
+assert(path_join("C:\\root", "sub") == "C:\\root\\sub");
+assert(path_join("a\\b", "c\\d") == "a\\b\\c\\d");
+assert(path_join("a", "..") == "a\\..", "path_join does not normalize");
+assert(path_normalize(path_join("a", "..")) == ".");
+
+// ---------------------------------------------------------------------------
+// basename
+// ---------------------------------------------------------------------------
+assert(basename("C:/x/y/z.txt") == "z.txt");
+assert(basename("a/b/") == "b", "trailing separators ignored");
+assert(basename("name") == "name");
+assert(basename("") == "");
+assert(basename("C:\\") == "");
+assert(basename("a/..") == "");
+assert(type(basename("x")) == "string");
+
+// ---------------------------------------------------------------------------
+// dirname
+// ---------------------------------------------------------------------------
+assert(dirname("C:/x/y/z.txt") == "C:\\x\\y");
+assert(dirname("a/b") == "a");
+assert(dirname("a") == ".");
+assert(dirname("") == ".");
+assert(dirname("C:\\") == "C:\\");
+assert(dirname("a/b/") == "a");
+
+// ---------------------------------------------------------------------------
+// extension
+// ---------------------------------------------------------------------------
+assert(extension("z.txt") == "txt");
+assert(extension("a.tar.gz") == "gz");
+assert(extension(".gitignore") == nil, "dotfiles have no extension");
+assert(extension("noext") == nil);
+assert(extension("a.b/c") == nil, "only the file name is considered");
+assert(extension("dir.x/file") == nil);
+assert(type(extension("z.txt")) == "string");
+assert(type(extension("noext")) == "nil");
+
+// ---------------------------------------------------------------------------
+// path_normalize
+// ---------------------------------------------------------------------------
+assert(path_normalize("a/./b/../c") == "a\\c");
+assert(path_normalize("a//b///c") == "a\\b\\c");
+assert(path_normalize("..") == "..");
+assert(path_normalize("") == ".");
+assert(path_normalize(".") == ".");
+assert(path_normalize("./a/./b/") == "a\\b");
+assert(path_normalize("a/b/../../..") == "..");
+assert(path_normalize("C:\\x\\..\\..\\y") == "C:\\y", "never above a root");
+assert(path_normalize("C:\\a\\..") == "C:\\");
+
+// ---------------------------------------------------------------------------
+// path_absolute (reads the process cwd)
+// ---------------------------------------------------------------------------
+let abs_foo = path_absolute("foo");
+assert(starts_with(abs_foo, cwd()), abs_foo);
+assert(ends_with(abs_foo, "foo"), abs_foo);
+assert(path_absolute("C:\\x\\..\\y") == "C:\\y", "absolute input is kept");
+assert(starts_with(path_absolute("."), cwd()));
+assert(path_normalize(abs_foo) == abs_foo, "path_absolute output is normalized");
+
+// path errors are catchable
+let pe1 = "";
+try { path_join(1, "b"); } catch e { pe1 = e; }
+assert(pe1 == "path_join expects a string, got int", pe1);
+let pe2 = "";
+try { basename(nil); } catch e { pe2 = e; }
+assert(pe2 == "basename expects a string, got nil", pe2);
+let pe3 = "";
+try { path_join("a"); } catch e { pe3 = e; }
+assert(pe3 == "path_join expects 2 argument(s)", pe3);
+
+// ---------------------------------------------------------------------------
+// time_format (UTC, strftime-lite: %Y %m %d %H %M %S %j %w %% expanded)
+// ---------------------------------------------------------------------------
+assert(time_format(0, "%Y-%m-%d %H:%M:%S") == "1970-01-01 00:00:00");
+assert(time_format(0, "%j %w") == "001 4", "1970-01-01 was a Thursday");
+assert(time_format(86399, "%H:%M:%S") == "23:59:59");
+assert(time_format(86400, "%Y-%m-%d") == "1970-01-02");
+assert(time_format(1000000000, "%Y-%m-%d %H:%M:%S") == "2001-09-09 01:46:40");
+assert(time_format(-1, "%Y-%m-%d %H:%M:%S") == "1969-12-31 23:59:59");
+assert(time_format(-86400, "%Y-%m-%d %H:%M:%S") == "1969-12-31 00:00:00");
+assert(time_format(1709164800, "%Y-%m-%d") == "2024-02-29", "leap day");
+assert(time_format(0, "%%") == "%");
+assert(time_format(0, "%q") == "%q", "unknown directives stay literal");
+assert(time_format(0, "abc%") == "abc%", "trailing lone % is literal");
+assert(time_format(0, "%Y%") == "1970%");
+assert(time_format(0, "no directives") == "no directives");
+assert(time_format(0, "%Y/%m/%d") == "1970/01/01");
+
+// ---------------------------------------------------------------------------
+// date_parts
+// ---------------------------------------------------------------------------
+let p0 = date_parts(0);
+assert(len(p0) == 8);
+assert(p0["year"] == 1970 && p0["month"] == 1 && p0["day"] == 1);
+assert(p0["hour"] == 0 && p0["min"] == 0 && p0["sec"] == 0);
+assert(p0["weekday"] == 4 && p0["doy"] == 1);
+assert(has(p0, "year") && !has(p0, "nope"));
+let p1 = date_parts(1000000000);
+assert(p1["year"] == 2001 && p1["month"] == 9 && p1["day"] == 9);
+assert(p1["hour"] == 1 && p1["min"] == 46 && p1["sec"] == 40);
+assert(p1["weekday"] == 0, "2001-09-09 was a Sunday");
+assert(p1["doy"] == 252);
+let pn = date_parts(-1);
+assert(pn["year"] == 1969 && pn["month"] == 12 && pn["day"] == 31);
+assert(pn["hour"] == 23 && pn["min"] == 59 && pn["sec"] == 59);
+assert(pn["weekday"] == 3, "1969-12-31 was a Wednesday");
+assert(pn["doy"] == 365);
+assert(date_parts(86400)["day"] == 2);
+assert(date_parts(86400)["doy"] == 2);
+assert(date_parts(1709164800)["doy"] == 60, "2024-02-29 is day 60");
+// date_parts and time_format agree on the same timestamp
+assert(time_format(1000000000, "%Y") == str(p1["year"]));
+assert(time_format(1000000000, "%m") == "09");
+assert(time_format(1000000000, "%j") == "252");
+
+// ---------------------------------------------------------------------------
+// days_in_month / is_leap
+// ---------------------------------------------------------------------------
+assert(days_in_month(2024, 1) == 31);
+assert(days_in_month(2024, 2) == 29);
+assert(days_in_month(2023, 2) == 28);
+assert(days_in_month(1900, 2) == 28);
+assert(days_in_month(2000, 2) == 29);
+assert(days_in_month(2024, 4) == 30);
+assert(days_in_month(2024, 12) == 31);
+let dm1 = "";
+try { days_in_month(2024, 0); } catch e { dm1 = e; }
+assert(dm1 == "days_in_month: month must be 1..12, got 0", dm1);
+let dm2 = "";
+try { days_in_month(2024, 13); } catch e { dm2 = e; }
+assert(contains(dm2, "month must be 1..12"), dm2);
+assert(is_leap(2024));
+assert(!is_leap(2023));
+assert(!is_leap(1900), "century not divisible by 400");
+assert(is_leap(2000));
+assert(!is_leap(2100));
+assert(is_leap(0));
+assert(is_leap(-4));
+assert(type(is_leap(2024)) == "bool");
+// is_leap and days_in_month agree for February
+assert(days_in_month(2024, 2) == (is_leap(2024) ? 29 : 28));
+assert(days_in_month(2023, 2) == (is_leap(2023) ? 29 : 28));
+
+// ---------------------------------------------------------------------------
+// system: platform / arch / pid / cpu_count / sleep_ms
+// ---------------------------------------------------------------------------
+let plat = platform();
+assert(type(plat) == "string");
+assert(plat == "windows" || plat == "linux" || plat == "macos" || plat == "other");
+// on this Windows box: platform() == "windows", arch() == "x86_64"
+let ar = arch();
+assert(type(ar) == "string");
+assert(len(ar) > 0);
+assert(type(pid()) == "int");
+assert(pid() > 0);
+assert(type(cpu_count()) == "int");
+assert(cpu_count() >= 1);
+assert(cpu_count() == cpu_count(), "cpu_count is stable within a run");
+assert(sleep_ms(1) == nil);
+assert(type(sleep_ms(1)) == "nil");
+assert(sleep_ms(0) == nil);
+assert(type(now_ms()) == "int");
+assert(now_ms() > 0);

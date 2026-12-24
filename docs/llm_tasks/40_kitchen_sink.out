@@ -1,0 +1,17 @@
+rectangle    area=12
+square       area=16
+circle       area=12.57
+scalene      area=6
+equilateral  area=10.83
+ERROR        invalid triangle 1,2,9
+ERROR        unknown shape: hex
+isosceles    area=12
+ok=6 bad=2 area=69.39
+  circle: 1
+  equilateral: 1
+  isosceles: 1
+  rectangle: 1
+  scalene: 1
+  square: 1
+  error: invalid triangle 1,2,9
+  error: unknown shape: hex

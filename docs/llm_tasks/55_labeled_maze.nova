@@ -1,0 +1,77 @@
+// Task 55 -- labeled loops: scan a maze with break 'label and continue 'label.
+const MAZE = [
+    ".#.....#",
+    ".#.###.#",
+    "...#....",
+    "#.#.#.#.",
+    ".......",
+    ".#..#...",
+    "....#..#"
+];
+
+fn at(r, c) {
+    return MAZE[r][c];
+}
+
+let first_wall = [-1, -1];
+'rows: for r in 0..len(MAZE) {
+    for c in 0..len(MAZE[r]) {
+        if at(r, c) == "#" {
+            first_wall = [r, c];
+            break 'rows;
+        }
+    }
+}
+print("first wall = " + str(first_wall));
+
+let clean = [];
+'row: for r in 0..len(MAZE) {
+    for c in 0..len(MAZE[r]) {
+        if at(r, c) == "#" {
+            continue 'row;
+        }
+    }
+    push(clean, r);
+}
+print("clean rows = " + str(clean));
+
+let walls = 0;
+for r in 0..len(MAZE) {
+    for c in 0..len(MAZE[r]) {
+        if at(r, c) == "#" {
+            walls += 1;
+        }
+    }
+}
+print("walls      = " + str(walls));
+
+let r = 0;
+let c = 0;
+let steps = 0;
+'walk: while true {
+    steps += 1;
+    if c + 1 < len(MAZE[r]) && at(r, c + 1) == "." {
+        c += 1;
+        continue 'walk;
+    }
+    if r + 1 < len(MAZE) && at(r + 1, c) == "." {
+        r += 1;
+        continue 'walk;
+    }
+    break 'walk;
+}
+print("walk end   = [" + str(r) + ", " + str(c) + "] after " + str(steps) + " steps");
+
+let widest = 0;
+let widest_row = -1;
+for rr in 0..len(MAZE) {
+    let run = 0;
+    for ch in MAZE[rr] {
+        run = ch == "." ? run + 1 : 0;
+        if run > widest {
+            widest = run;
+            widest_row = rr;
+        }
+    }
+}
+print("longest dot run = " + str(widest) + " (row " + str(widest_row) + ")");

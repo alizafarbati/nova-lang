@@ -1,0 +1,30 @@
+epoch table
+  1970-01-01 00:00:00   doy=  1 wd=4
+  2009-02-13 23:31:30   doy= 44 wd=5
+  2024-02-01 00:00:00   doy= 32 wd=4
+  2024-12-31 23:59:59   doy=366 wd=2
+  2000-02-29 00:00:00   doy= 60 wd=2
+
+leap years
+  1900 leap=false feb=28 year=365
+  2000 leap=true  feb=29 year=366
+  2023 leap=false feb=28 year=365
+  2024 leap=true  feb=29 year=366
+  2100 leap=false feb=28 year=365
+
+February 2024  (29 days, starts weekday 4)
+Su Mo Tu We Th Fr Sa
+             1  2  3
+ 4  5  6  7  8  9 10
+11 12 13 14 15 16 17
+18 19 20 21 22 23 24
+25 26 27 28 29
+February 2000  (29 days, starts weekday 2)
+Su Mo Tu We Th Fr Sa
+       1  2  3  4  5
+ 6  7  8  9 10 11 12
+13 14 15 16 17 18 19
+20 21 22 23 24 25 26
+27 28 29
+
+duration = 11431d 04h 25m 21s

@@ -1,0 +1,15 @@
+#1 ok     widget    total=500
+#2 E_QTY  qty must be positive, got 0
+#3 E_SKU  unknown sku 'sprocket'
+#4 E_PRICE  price must be >= 0, got -1
+#5 E_PRICE  price 900 is over 2x list 250
+#6 ok     doohickey total=400
+#7 ok     gadget    total=1998
+revenue = 2898
+  E_PRICE: 2
+  E_QTY: 1
+  E_SKU: 1
+outer caught: settle #9: E_SKU|unknown sku 'ghost'
+  attempt 1 failed: transient failure 1
+  attempt 2 failed: transient failure 2
+flaky(6) = 36 on attempt 3

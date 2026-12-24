@@ -1,0 +1,14 @@
+ 1  {"cmd": "add", "args": [2, 3]}           -> 5
+ 2  {"cmd": "mul", "args": [4, 5]}           -> 20
+ 3  {"cmd": "div", "args": [7, 2]}           -> 3
+ 4  {"cmd": "div", "args": [1, 0]}           -> error: division by zero
+ 5  {"cmd": "upper", "args": ["nova"]}       -> NOVA
+ 6  {"cmd": "greet", "args": ["ada"]}        -> hello, ada!
+ 7  {"cmd": "greet", "args": []}             -> hello, world!
+ 8  {"cmd": "add", "args": [1]}              -> error: add wants 2 args
+ 9  {"cmd": "nope", "args": []}              -> error: unknown command 'nope'
+10  {"args": [1, 2]}                         -> error: missing cmd
+11  {"cmd": "add", "args": "not an array"}   -> error: args must be an array
+12  not json at all                          -> error: invalid json
+13  42                                       -> error: expected an object, got int
+routed: 6 ok, 7 errors

@@ -1,0 +1,10 @@
+  try 1: attempt 1 failed
+  try 2: attempt 2 failed
+f2(6) = 36 on attempt 3
+  try 1: attempt 1 failed
+  try 2: attempt 2 failed
+  try 3: attempt 3 failed
+outer: gave up after 3 tries (last: attempt 3 failed)
+  try 1: transient
+  try 2: transient
+res = 105 after 3 attempts, 3 calls

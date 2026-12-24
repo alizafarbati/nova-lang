@@ -1,0 +1,11 @@
+fn count_vowels(s) {
+    let n = 0;
+    for ch in s {
+        if contains("aeiou", ch) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+print(count_vowels("the quick brown fox jumps over the lazy dog"));

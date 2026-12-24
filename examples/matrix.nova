@@ -1,0 +1,43 @@
+// 3x3 matrix multiplication using arrays of arrays.
+
+fn matmul(a, b) {
+    let c = [];
+    for i in 0..3 {
+        let row = [];
+        for j in 0..3 {
+            let s = 0;
+            for k in 0..3 {
+                s += a[i][k] * b[k][j];
+            }
+            push(row, s);
+        }
+        push(c, row);
+    }
+    return c;
+}
+
+let a = [
+    [1, 2, 3],
+    [4, 5, 6],
+    [7, 8, 9]
+];
+let b = [
+    [9, 8, 7],
+    [6, 5, 4],
+    [3, 2, 1]
+];
+
+let c = matmul(a, b);
+print("A x B:");
+for row in c {
+    print(row);
+}
+
+let ident = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1]
+];
+assert(matmul(a, ident) == a, "identity is neutral");
+assert(c == [[30, 24, 18], [84, 69, 54], [138, 114, 90]], "product values");
+print("matrix ok");

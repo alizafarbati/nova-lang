@@ -1,0 +1,40 @@
+// String basics: literals, escapes, indexing, concat, compare, iteration.
+let s = "hello";
+assert(len(s) == 5);
+assert(s[0] == "h");
+assert(s[4] == "o");
+assert(s[-1] == "o", "negative index counts from the end");
+assert(s[-5] == "h");
+assert(len("") == 0);
+assert("a" + "b" == "ab");
+assert("a" + "b" + "c" == "abc");
+assert("n=" + 42 == "n=42", "+ with a string renders the other side");
+assert(42 + "=n" == "42=n");
+assert("x" + [1, 2] == "x[1, 2]");
+assert(nil + "x" == "nilx");
+assert(1 + "a" == "1a");
+assert("v=" + true == "v=true");
+assert("p=" + 1.5 == "p=1.5");
+assert("abc" == "abc");
+assert("abc" != "abd");
+assert("abc" == "ab" + "c");
+assert("abc" < "abd");
+assert("ab" < "abc");
+assert("Z" < "a");
+let out = "";
+for ch in "abc" {
+    out = ch + out;
+}
+assert(out == "cba");
+assert(len("a\tb") == 3, "tab escape is one char");
+assert(len("a\nb") == 3, "newline escape is one char");
+assert(len("\\") == 1, "backslash escape");
+assert(len("\"") == 1, "quote escape");
+assert(len("\0") == 1, "nul escape");
+assert(len("\'") == 1, "single-quote escape");
+assert("a\nb" != "a b");
+assert("it's" == "it\'s");
+let t = "abc";
+t = t + "d";
+assert(t == "abcd", "strings are immutable values, rebinding works");
+assert(len("héllo") == 5, "len counts Unicode chars");

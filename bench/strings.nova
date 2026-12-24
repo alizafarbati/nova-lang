@@ -1,0 +1,9 @@
+// strings.nova — string concatenation in a loop benchmark
+// Builds a string 2 chars at a time, then measures its length. Deterministic.
+let s = "";
+let i = 0;
+while i < 25000 {
+    s = s + "ab";
+    i += 1;
+}
+print(len(s));

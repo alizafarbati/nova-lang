@@ -1,0 +1,18 @@
+unparsed: garbage line without fields
+parsed = 5, unparsed = 1
+  10.0.0.5     GET    /index.html     200 ok
+  10.0.0.7     POST   /api/orders     201 ok
+  10.0.0.5     GET    /missing        404 client
+  192.168.1.9  GET    /api/orders/7   500 server
+  10.0.0.7     DELETE /api/orders/7   204 ok
+classes = {"ok": 3, "client": 1, "server": 1}, bytes = 704
+error paths = [/missing, /api/orders/7]
+per ip = {"10.0.0.5": 2, "10.0.0.7": 2, "192.168.1.9": 1}
+on 2026-Feb-12 and 2026-Mar-03
+[id, name, qty , price]
+ada@[redacted], ops@[redacted]
+[1, 22, 333]
+  0.6.0     valid = true
+  1.2       valid = false
+  10.20.30  valid = true
+  v0.6      valid = false

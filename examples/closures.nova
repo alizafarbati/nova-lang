@@ -1,0 +1,22 @@
+// Higher-order functions and closures.
+let nums = [3, 1, 4, 1, 5, 9, 2, 6];
+
+let squares = map(nums, fn(x) { x * x; });
+print(squares);
+
+let evens = filter(nums, fn(x) { x % 2 == 0; });
+print(evens);
+
+let sum = reduce(nums, fn(a, b) { a + b; });
+print(sum);
+
+let joined = reduce(map(nums, str), "", fn(a, b) { if a == "" { return b; } return a + "-" + b; });
+print(joined);
+
+fn compose(f, g) {
+    return fn(x) { f(g(x)); };
+}
+let inc_then_double = compose(fn(x) { x * 2; }, fn(x) { x + 1; });
+print(inc_then_double(5));
+
+for_each(evens, fn(x) { print(f"even: {x}"); });

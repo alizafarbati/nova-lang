@@ -1,0 +1,16 @@
+// Task 22 -- import a helper module and use its functions and constants.
+import "modules/geom.nova";
+
+print(GEOM_VERSION);
+print("PI = " + str(PI));
+print("unit circle = " + str(circle_area(1)));
+
+let rects = [[3, 4], [5, 12], [8, 15]];
+for r in rects {
+    print(f"rect {r[0]}x{r[1]}: area={rect_area(r[0], r[1])} perimeter={rect_perimeter(r[0], r[1])}");
+}
+
+let tris = [[3, 3, 3], [3, 3, 5], [3, 4, 5], [1, 2, 9]];
+for t in tris {
+    print(f"tri {t[0]},{t[1]},{t[2]}: {triangle_kind(t[0], t[1], t[2])} right={is_right(t[0], t[1], t[2])}");
+}

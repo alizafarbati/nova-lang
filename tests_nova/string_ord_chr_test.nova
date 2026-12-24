@@ -1,0 +1,25 @@
+// String builtins: ord, chr, repeat.
+assert(ord("A") == 65);
+assert(ord("a") == 97);
+assert(ord("0") == 48);
+assert(ord(" ") == 32);
+assert(ord("é") == 233, "Unicode codepoint");
+assert(ord("abc") == 97, "first character only");
+assert(chr(65) == "A");
+assert(chr(97) == "a");
+assert(chr(48) == "0");
+assert(chr(233) == "é");
+assert(ord(chr(120)) == 120);
+assert(chr(ord("Z")) == "Z");
+assert(len(chr(65)) == 1);
+assert(len(chr(233)) == 1);
+
+assert(repeat("ab", 3) == "ababab");
+assert(repeat("x", 0) == "");
+assert(repeat("x", 1) == "x");
+assert(repeat("", 5) == "");
+assert(len(repeat("ab", 10)) == 20);
+assert(repeat("-", 5) == "-----");
+assert(repeat("é", 3) == "ééé");
+assert(join([repeat("=", 3), repeat("=", 3)], "+") == "===+===");
+assert(type(repeat("x", 2)) == "string");

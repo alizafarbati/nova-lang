@@ -1,0 +1,9 @@
+versions: metrics 1.0 (on shapes 1.0) | shapes 1.0
+
+square 4x4: area=16 perimeter=16 ratio=1
+rectangle 3x5: area=15 perimeter=16 ratio=1.67
+rectangle 10x2: area=20 perimeter=24 ratio=0.2
+square 7x7: area=49 perimeter=28 ratio=1
+
+triangle 6x4 = 12
+square(5)    = 25

@@ -1,0 +1,49 @@
+// Text pipeline (v0.4 regex + strings): split lines -> trim -> drop blanks
+// -> tokenize -> regex filter -> upper -> join, with a JSON summary.
+let raw = "  nova is fast \n\n  the vm is small  \n rust powers it\n   \n bytecode everywhere ";
+
+fn uniq_map(xs) {
+    let seen = {};
+    for x in xs {
+        if !has(seen, x) { seen[x] = true; }
+    }
+    return seen;
+}
+
+
+// 1. split into lines, trim each, keep only non-empty ones
+let cleaned = filter(map(split(raw, "\n"), trim), fn(line) { len(line) > 0; });
+print("lines = " + str(cleaned));
+
+// 2. tokenize every line into words
+let words = [];
+for line in cleaned {
+    for w in split_whitespace(line) {
+        push(words, w);
+    }
+}
+
+// 3. keep only pure lowercase alphabetic words of 3+ chars (regex filter)
+let keep = filter(words, fn(w) { re_match("^[a-z]{3,}$", w); });
+let dropped = filter(words, fn(w) { !re_match("^[a-z]{3,}$", w); });
+print("keep    = " + str(keep));
+print("dropped = " + str(dropped));
+
+// 4. upper-case and join
+let loud = map(keep, upper);
+print("upper   = " + str(loud));
+print("joined  = " + join(loud, "-"));
+
+// 5. regex replacement and splitting round out the toolkit
+print("squash  = " + re_replace("[ ]+", trim("  a  b   c "), "_"));
+print("re_split= " + str(re_split("[,;]", "a,b;c")));
+
+// 6. summary as JSON
+let summary = {
+    "lines": len(cleaned),
+    "words": len(words),
+    "kept": len(keep),
+    "dropped": len(dropped),
+    "unique": len(keys(uniq_map(loud)))
+};
+print("summary = " + json_stringify(summary));

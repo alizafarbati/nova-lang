@@ -1,0 +1,49 @@
+// Task 56 -- time calendar: epoch fields, leap years and a month grid from fixed timestamps.
+const EPOCHS = [0, 1234567890, 1706745600, 1735689599, 951782400];
+
+fn stamp(secs) {
+    return time_format(secs, "%Y-%m-%d %H:%M:%S");
+}
+
+print("epoch table");
+for t in EPOCHS {
+    let d = date_parts(t);
+    print("  " + pad_right(stamp(t), 22) + "doy=" + pad_left(str(d["doy"]), 3) + " wd=" + str(d["weekday"]));
+}
+
+print("");
+print("leap years");
+for y in [1900, 2000, 2023, 2024, 2100] {
+    print("  " + str(y) + " leap=" + pad_right(str(is_leap(y)), 5) + " feb=" + str(days_in_month(y, 2)) + " year=" + str(is_leap(y) ? 366 : 365));
+}
+
+print("");
+fn month_grid(secs, title) {
+    let first = date_parts(secs);
+    let start = first["weekday"];
+    let dcount = days_in_month(first["year"], first["month"]);
+    print(title + "  (" + str(dcount) + " days, starts weekday " + str(start) + ")");
+    print("Su Mo Tu We Th Fr Sa");
+    let line = "";
+    for i in 0..start {
+        line = line + "   ";
+    }
+    for d in 1..=dcount {
+        line = line + pad_left(str(d), 2) + " ";
+        if (start + d) % 7 == 0 {
+            print(trim_end(line));
+            line = "";
+        }
+    }
+    if trim(line) != "" {
+        print(trim_end(line));
+    }
+}
+month_grid(1706745600, "February 2024");
+month_grid(949363200, "February 2000");
+
+print("");
+let secs = 987654321;
+let days = secs / 86400;
+let rest = secs % 86400;
+print("duration = " + str(days) + "d " + pad_left(str(rest / 3600), 2, "0") + "h " + pad_left(str(rest % 3600 / 60), 2, "0") + "m " + pad_left(str(rest % 60), 2, "0") + "s");

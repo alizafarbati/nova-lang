@@ -1,0 +1,15 @@
+== transactions ==
+  #1 deposit    30 A100 -> 150
+  #2 withdraw   25 A200 -> 15
+  !! overdraft on A300: want 10, have 0
+  !! unknown account A999
+  !! overdraft on A100: want 200, have 150
+  #3 deposit    50 A300 -> 50
+== balances (sorted by id) ==
+  A100 ada   150
+  A200 bob    15
+  A300 cy     50
+== log: 3 entries ==
+  1. A100 deposit 30 => 150
+  2. A200 withdraw 25 => 15
+  3. A300 deposit 50 => 50

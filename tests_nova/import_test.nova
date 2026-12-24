@@ -1,0 +1,37 @@
+// import: modules are inlined before compilation, with paths resolved
+// relative to the importing file's directory.
+//
+// imports/mathx.nova         defines add/sub and globals
+// imports/strings_helper.nova imports "mathx.nova" itself (relative to
+//                             tests_nova/imports) and calls add
+//
+// NOTE: the `nova test` runner in the current build does not expand imports
+// (it reports "line 1: import must be expanded before compilation"), so this
+// file is verified with `nova run tests_nova/import_test.nova`, which goes
+// through the same lex/parse/expand/compile/VM pipeline as the CLI.
+import "imports/mathx.nova";
+import "imports/mathx.nova"; // importing the same file twice is a no-op
+import "imports/strings_helper.nova";
+
+// functions from mathx are callable here
+assert(add(2, 3) == 5, "add from mathx");
+assert(sub(10, 4) == 6, "sub from mathx");
+
+// globals from both modules are shared
+assert(mathx_name == "mathx", "global from mathx");
+assert(mathx_version == 1, "global value from mathx");
+assert(strings_helper_name == "strings_helper", "global from strings_helper");
+
+// strings_helper's add_then_shout calls add, which it got by importing mathx
+// itself: relative resolution + nesting works.
+assert(add_then_shout(2, 3) == "5!", "nested module uses mathx's add");
+
+// imported globals are the same storage, not copies
+assert(bump() == 2, "bump mutates mathx_version");
+assert(mathx_version == 2, "mutation is visible to the importer");
+
+// If any file were inlined twice, its `fn add` would be a duplicate function
+// declaration and compilation would fail; a passing run proves each file is
+// inlined at most once.
+
+print("import ok");

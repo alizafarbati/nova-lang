@@ -1,0 +1,23 @@
+// Array builtin: sort — in place ascending, returns the same array.
+assert(sort([3, 1, 2]) == [1, 2, 3]);
+assert(sort([1, 2, 3]) == [1, 2, 3], "already sorted");
+assert(sort([3, 2, 1]) == [1, 2, 3]);
+assert(sort([5]) == [5]);
+assert(sort([]) == []);
+assert(sort([2, 2, 1, 1]) == [1, 1, 2, 2]);
+assert(sort([-3, 0, -7, 5]) == [-7, -3, 0, 5]);
+assert(sort(["b", "a", "c"]) == ["a", "b", "c"]);
+assert(sort(["banana", "apple", "cherry"]) == ["apple", "banana", "cherry"]);
+assert(sort([3.5, 1.0, 2.0]) == [1, 2, 3.5], "numeric floats sort correctly");
+assert(sort([2, 1.5, 0]) == [0, 1.5, 2], "mixed int/float sorts numerically");
+
+let a = [3, 1, 2];
+let b = sort(a);
+assert(a == b, "sort returns the very same array");
+assert(a == [1, 2, 3], "sort mutates in place");
+assert(len(a) == 3);
+let names = ["zoe", "adam", "mia"];
+sort(names);
+assert(names[0] == "adam");
+assert(names[2] == "zoe");
+assert(sort(sort([2, 1])) == [1, 2], "sort is idempotent");

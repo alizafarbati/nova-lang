@@ -1,0 +1,9 @@
+// loggen.nova - deterministic log-line generator imported by regex_scan.nova.
+// Imported files share the global namespace, so names carry the lg_ prefix.
+
+let lg_prefix = "2026-12-23T15:04:05Z";
+
+fn lg_line(i) {
+    let status = 200 + (i % 4) * 100;
+    return f"{lg_prefix} INFO user=u{i % 97} path=/api/v1/items/{i % 53} status={status} ms={i % 29}";
+}

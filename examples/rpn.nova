@@ -1,0 +1,48 @@
+// RPN calculator — evaluates hardcoded token lists with an array stack.
+
+fn eval_rpn(tokens) {
+    let st = [];
+    for tok in tokens {
+        if tok == "+" || tok == "-" || tok == "*" || tok == "/" {
+            let b = pop(st);
+            let a = pop(st);
+            if tok == "+" {
+                push(st, a + b);
+            } else if tok == "-" {
+                push(st, a - b);
+            } else if tok == "*" {
+                push(st, a * b);
+            } else {
+                push(st, a / b);
+            }
+        } else {
+            push(st, int(tok));
+        }
+    }
+    assert(len(st) == 1, "one value left on stack");
+    return pop(st);
+}
+
+fn join(tokens) {
+    let s = "";
+    for i in 0..len(tokens) {
+        if i > 0 {
+            s = s + " ";
+        }
+        s = s + tokens[i];
+    }
+    return s;
+}
+
+fn show(expr) {
+    let v = eval_rpn(expr);
+    print(join(expr) + " = " + str(v));
+    return v;
+}
+
+assert(show(["3", "4", "+", "2", "*", "5", "-"]) == 9, "expr 1");
+assert(show(["2", "3", "4", "*", "+"]) == 14, "expr 2");
+assert(show(["100", "5", "/", "7", "+"]) == 27, "expr 3");
+assert(show(["10", "2", "8", "*", "+", "3", "-"]) == 23, "expr 4");
+assert(show(["7", "2", "-", "3", "*"]) == 15, "expr 5");
+print("rpn ok");

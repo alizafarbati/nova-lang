@@ -1,0 +1,53 @@
+// quicksort.nova — in-place recursive quicksort over LCG-generated ints.
+// Lomuto partition, tail-recursion on the larger side removed via a while loop.
+// Prints one deterministic summary line.
+let n = 20000;
+let a = [];
+let seed = 12345;
+for i in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    push(a, seed);
+}
+
+fn swap(a, i, j) {
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+}
+
+fn partition(a, lo, hi) {
+    let pivot = a[hi];
+    let i = lo;
+    for j in lo..hi {
+        if a[j] <= pivot {
+            swap(a, i, j);
+            i += 1;
+        }
+    }
+    swap(a, i, hi);
+    return i;
+}
+
+fn qsort(a, lo, hi) {
+    while lo < hi {
+        let p = partition(a, lo, hi);
+        if p - lo < hi - p {
+            qsort(a, lo, p - 1);
+            lo = p + 1;
+        } else {
+            qsort(a, p + 1, hi);
+            hi = p - 1;
+        }
+    }
+}
+
+qsort(a, 0, n - 1);
+let ok = true;
+let chk = 0;
+for i in 0..n {
+    if i > 0 && a[i - 1] > a[i] {
+        ok = false;
+    }
+    chk = (chk * 31 + a[i] % 1000) % 1000000007;
+}
+print(f"quicksort n={n} sorted={ok} checksum={chk} first={a[0]} last={a[n - 1]}");

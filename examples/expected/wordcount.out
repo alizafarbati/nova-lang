@@ -1,0 +1,11 @@
+text: the quick brown fox jumps over the lazy dog the fox
+brown: 1
+dog: 1
+fox: 2
+jumps: 1
+lazy: 1
+over: 1
+quick: 1
+the: 3
+distinct words: 8
+total words: 11

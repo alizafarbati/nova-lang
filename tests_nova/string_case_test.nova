@@ -1,0 +1,23 @@
+// String builtins: upper, lower, trim.
+assert(upper("abc") == "ABC");
+assert(upper("AbC") == "ABC");
+assert(upper("") == "");
+assert(upper("a1!") == "A1!");
+assert(upper("Héllo") == "HÉLLO", "Unicode-aware uppercase");
+assert(lower("ABC") == "abc");
+assert(lower("AbC") == "abc");
+assert(lower("") == "");
+assert(lower("A1!") == "a1!");
+assert(lower("HÉLLO") == "héllo");
+assert(lower(upper("Mixed Case 123")) == "mixed case 123");
+
+assert(trim("  hi  ") == "hi");
+assert(trim("\t x \n") == "x");
+assert(trim("abc") == "abc");
+assert(trim("") == "");
+assert(trim("   ") == "");
+assert(trim("  a b  ") == "a b", "only leading/trailing whitespace is removed");
+assert(trim("\r\n\tx\t\r\n") == "x");
+assert(len(trim("  hello  ")) == 5);
+assert(upper(trim("  ok  ")) == "OK");
+assert(type(trim(" x ")) == "string");

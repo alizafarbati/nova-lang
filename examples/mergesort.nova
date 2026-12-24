@@ -1,0 +1,48 @@
+// Mergesort — recursive mergesort returning a new sorted array.
+
+fn merge(left, right) {
+    let out = [];
+    let i = 0;
+    let j = 0;
+    while i < len(left) && j < len(right) {
+        if left[i] <= right[j] {
+            push(out, left[i]);
+            i += 1;
+        } else {
+            push(out, right[j]);
+            j += 1;
+        }
+    }
+    while i < len(left) {
+        push(out, left[i]);
+        i += 1;
+    }
+    while j < len(right) {
+        push(out, right[j]);
+        j += 1;
+    }
+    return out;
+}
+
+fn mergesort(a) {
+    if len(a) <= 1 {
+        return a;
+    }
+    let mid = len(a) / 2;
+    let left = [];
+    for i in 0..mid {
+        push(left, a[i]);
+    }
+    let right = [];
+    for i in mid..len(a) {
+        push(right, a[i]);
+    }
+    return merge(mergesort(left), mergesort(right));
+}
+
+let input = [38, 27, 43, 3, 9, 82, 10, 1, 55, 27, 4, 0];
+print("input: ", input);
+let sorted = mergesort(input);
+print("sorted:", sorted);
+assert(sorted == [0, 1, 3, 4, 9, 10, 27, 27, 38, 43, 55, 82], "mergesort result");
+assert(input == [38, 27, 43, 3, 9, 82, 10, 1, 55, 27, 4, 0], "input untouched");

@@ -1,0 +1,85 @@
+// sudoku_solver.nova (v0.6) - 4x4 sudoku by recursion + backtracking.
+//   grid : array of arrays (0 = empty), mutated in place (arrays are refs)
+//   solve: find an empty cell, try 1..4, recurse, undo on failure
+//   check: rows, columns and 2x2 boxes of the result are permutations of 1..4
+let puzzle = [
+    [0, 2, 0, 4],
+    [3, 0, 1, 0],
+    [0, 1, 0, 3],
+    [4, 0, 2, 0]
+];
+
+fn clone(g) {
+    let out = [];
+    for r in 0..4 { push(out, slice(g[r], 0, 4)); }
+    return out;
+}
+
+// First empty cell as [row, col], or nil when the grid is full.
+fn find_empty(g) {
+    for r in 0..4 { for c in 0..4 { if g[r][c] == 0 { return [r, c]; } } }
+    return nil;
+}
+
+fn valid(g, r, c, v) {
+    for i in 0..4 {
+        if g[r][i] == v { return false; }        // row
+        if g[i][c] == v { return false; }        // column
+    }
+    let br = (r / 2) * 2;                        // top-left corner of the 2x2 box
+    let bc = (c / 2) * 2;
+    for dr in 0..2 { for dc in 0..2 { if g[br + dr][bc + dc] == v { return false; } } }
+    return true;
+}
+
+fn solve(g) {
+    let spot = find_empty(g);
+    if spot == nil { return true; }              // full grid: solved
+    for v in 1..=4 {
+        if valid(g, spot[0], spot[1], v) {
+            g[spot[0]][spot[1]] = v;
+            if solve(g) { return true; }
+            g[spot[0]][spot[1]] = 0;             // backtrack
+        }
+    }
+    return false;
+}
+
+fn check(g) {
+    let want = [1, 2, 3, 4];
+    for i in 0..4 {
+        let row = [];
+        let col = [];
+        for j in 0..4 { push(row, g[i][j]); push(col, g[j][i]); }
+        if sort(row) != want || sort(col) != want { return false; }
+    }
+    for br in 0..2 { for bc in 0..2 {
+        let box = [];
+        for dr in 0..2 { for dc in 0..2 { push(box, g[br * 2 + dr][bc * 2 + dc]); } }
+        if sort(box) != want { return false; }
+    } }
+    return true;
+}
+
+fn show(g) {
+    let out = ["+---+---+"];
+    for r in 0..4 {
+        let row = "|";
+        for c in 0..4 {
+            row += (g[r][c] == 0 ? "." : str(g[r][c])) + ((c == 1 || c == 3) ? "|" : " ");
+        }
+        push(out, row);
+        if r == 1 { push(out, "+---+---+"); }
+    }
+    push(out, "+---+---+");
+    return out;
+}
+
+print("== puzzle ==");
+for line in show(puzzle) { print(line); }
+let grid = clone(puzzle);
+if solve(grid) {
+    print("== solution ==");
+    for line in show(grid) { print(line); }
+    print(format("valid: {}", check(grid)));
+}

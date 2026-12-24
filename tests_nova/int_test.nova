@@ -1,0 +1,27 @@
+// Integer semantics: i64, wrapping overflow, truncating division, modulo signs.
+assert(type(42) == "int");
+assert(42 == 42);
+assert(0 == 0);
+assert(9223372036854775807 > 0, "i64::MAX fits");
+let mx = 9223372036854775807;
+let mn = -9223372036854775807 - 1;
+assert(mn < mx);
+assert(mx + 1 == mn, "addition wraps");
+assert(mn - 1 == mx, "subtraction wraps");
+assert(mx * 2 == -2, "multiplication wraps");
+assert(-mn == mn, "negating i64::MIN wraps back to itself");
+assert(mn % -1 == 0, "i64::MIN % -1 is 0");
+assert(10 / 3 == 3);
+assert(10 / -3 == -3);
+assert(-10 / 3 == -3);
+assert(-10 / -3 == 3);
+assert(10 % 3 == 1);
+assert(-10 % 3 == -1);
+assert(10 % -3 == 1);
+assert(-10 % -3 == -1);
+assert(1 % 1 == 0);
+assert(0 % 5 == 0);
+assert(0 / 5 == 0);
+assert(1000000 * 1000000 == 1000000000000);
+assert(2147483647 + 1 == 2147483648, "no 32-bit truncation");
+assert(4294967296 * 4294967296 == 0, "2^32 squared wraps to 0 in i64");

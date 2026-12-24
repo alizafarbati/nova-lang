@@ -1,0 +1,24 @@
+table: 40 symbols, 40 unique codes
+
+msg   : SOS
+morse : ... --- ...
+back  : SOS
+match : true
+
+msg   : HELLO WORLD
+morse : .... . .-.. .-.. --- / .-- --- .-. .-.. -..
+back  : HELLO WORLD
+match : true
+
+msg   : NOVA 0.6!
+morse : -. --- ...- .- / ----- .-.-.- -.... -.-.--
+back  : NOVA 0.6!
+match : true
+
+msg   : WHAT HATH GOD WROUGHT
+morse : .-- .... .- - / .... .- - .... / --. --- -.. / .-- .-. --- ..-
+        --. .... -
+back  : WHAT HATH GOD WROUGHT
+match : true
+
+decode "... --- ..." : SOS

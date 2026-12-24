@@ -1,0 +1,21 @@
+kept 3 unique contact(s), dropped 2 bad line(s)
+
+slug            name            email               dupes
+-------------------------------------------------------
+ada-lovelace    Ada Lovelace    ada@example.com     2
+grace-hopper    Grace Hopper    grace@example.com   1
+alan-turing     Alan Turing     alan@example.com    0
+
+csv:
+slug,name,email,dupes
+ada-lovelace,Ada Lovelace,ada@example.com,2
+grace-hopper,Grace Hopper,grace@example.com,1
+alan-turing,Alan Turing,alan@example.com,0
+
+roundtrip rows equal : true
+roundtrip stable     : true
+tricky csv           : id,note
+1,"a, b"
+2,"say ""hi"""
+tricky roundtrip     : true
+csv error caught     : csv_parse: unterminated quoted field

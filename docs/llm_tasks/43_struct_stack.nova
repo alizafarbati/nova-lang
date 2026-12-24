@@ -1,0 +1,40 @@
+// Task 43 -- a bounded stack and a task record, built from structs.
+struct Stack { items, cap };
+
+fn new_stack(cap) {
+    return Stack([], cap);
+}
+
+fn stack_push(s, v) {
+    if len(s.items) >= s.cap {
+        return false;
+    }
+    push(s.items, v);
+    return true;
+}
+
+fn stack_pop(s) {
+    if len(s.items) == 0 {
+        return nil;
+    }
+    return pop(s.items);
+}
+
+fn stack_peek(s) {
+    return len(s.items) == 0 ? nil : s.items[-1];
+}
+
+let s = new_stack(4);
+for v in [1, 2, 3, 4, 5] {
+    print("push " + str(v) + " -> " + str(stack_push(s, v)));
+}
+print("peek = " + str(stack_peek(s)) + ", size = " + str(len(s.items)));
+print("pop = " + str(stack_pop(s)) + ", pop = " + str(stack_pop(s)));
+print("peek = " + str(stack_peek(s)) + ", items = " + str(s.items));
+
+struct Task { id, title, done = false };
+let t = Task(7, "write nova tasks", nil);
+print(f"task {t.id}: {t.title} done={t.done}");
+t.done = true;
+t.title = title_case(t.title);
+print(t);

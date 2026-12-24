@@ -1,0 +1,85 @@
+// Task 58 -- module namespaces: plain imports wrapped into namespace maps, then dispatched.
+import "modules/stats.nova";
+import "modules/format.nova";
+
+// import has no `as` form here (no namespaces), so a namespace is just a map of exported names.
+let Stats = {
+    "version": STATS_VERSION,
+    "total": total,
+    "mean": mean,
+    "median": median,
+    "spread": spread,
+    "mode": mode,
+    "counts": counts,
+    "sorted": sorted_copy
+};
+let Fmt = {"version": FORMAT_VERSION, "wrap": wrap, "center": center, "rule": rule};
+
+// A second namespace can reuse the same keys with different behaviour.
+let MyStats = {
+    "version": "mystats 0.1",
+    "mean": fn(xs) { return total(xs) / len(xs); }
+};
+
+const DATASETS = [
+    {"name": "latency", "xs": [12, 9, 15, 22, 9, 31, 18]},
+    {"name": "payload", "xs": [3, 1, 4, 1, 5, 9, 2, 6, 5]},
+    {"name": "errors", "xs": [0, 2, 2, 7, 0, 1, 2]}
+];
+
+fn round2(x) {
+    return round(x * 100.0) / 100.0;
+}
+
+fn stat(ns, op, xs) {
+    let r = match op {
+        "mean" => ns.mean(xs),
+        "median" => ns.median(xs),
+        "spread" => ns.spread(xs),
+        "mode" => ns.mode(xs),
+        _ => nil
+    };
+    if r == nil {
+        throw "unknown stat '" + op + "'";
+    }
+    return r;
+}
+
+print(Stats.version + " / " + Fmt.version + " / " + MyStats.version);
+print(Fmt.rule(46));
+for ds in DATASETS {
+    let xs = ds["xs"];
+    print(trim_end(Fmt.center(ds["name"] + " n=" + str(len(xs)), 46)));
+    let parts = [];
+    for op in ["mean", "median", "spread", "mode"] {
+        push(parts, op + "=" + str(round2(stat(Stats, op, xs))));
+    }
+    print("  " + join(parts, "  "));
+    print("  mean float=" + str(round2(Stats.mean(xs))) + " int=" + str(MyStats.mean(xs)));
+    let counted = Stats.counts(xs);
+    let sorted_keys = Stats.sorted(keys(counted));
+    let pairs = [];
+    for k in sorted_keys {
+        push(pairs, str(k) + "x" + str(counted[k]));
+    }
+    print("  counts=" + join(pairs, " ") + " sorted=" + str(Stats.sorted(xs)));
+}
+print(Fmt.rule(46));
+
+// Namespace maps are ordinary maps: iterate, extend and shadow them.
+let ops = keys(Stats);
+sort(ops);
+print("stats namespace exposes: " + join(ops, ", "));
+Stats["range"] = fn(xs) { return max(xs) - min(xs); };
+print("extended range = " + str(Stats.range([4, 40])));
+
+let wrapped = Fmt.wrap("namespaces are maps: the import inlines names and the map gives them a home", 30);
+for line in wrapped {
+    print("  " + line);
+}
+
+try {
+    stat(Stats, "variance", [1, 2, 3]);
+} catch e {
+    print("caught: " + e);
+}

@@ -1,0 +1,30 @@
+let g = {"A": {"B": 1, "C": 4}, "B": {"C": 2}, "C": {"D": 1}, "D": {}};
+let dist = {};
+for k in keys(g) {
+    dist[k] = 999999;
+}
+dist["A"] = 0;
+let done = {};
+while len(done) < len(g) {
+    let best = nil;
+    let bestd = 999999;
+    for k in keys(g) {
+        if not has(done, k) && dist[k] < bestd {
+            bestd = dist[k];
+            best = k;
+        }
+    }
+    done[best] = true;
+    let edges = g[best];
+    for nb in keys(edges) {
+        let nd = dist[best] + edges[nb];
+        if nd < dist[nb] {
+            dist[nb] = nd;
+        }
+    }
+}
+let out = "";
+for k in sort(keys(dist)) {
+    out = out + f"{k}:{dist[k]} ";
+}
+print(trim(out));

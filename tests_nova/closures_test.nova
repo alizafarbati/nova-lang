@@ -1,0 +1,51 @@
+// Closures, lambdas and higher-order functions.
+let sq = fn(x) { x * x; };
+assert(sq(4) == 16, "lambda implicit return");
+let add = fn(a, b) { return a + b; };
+assert(add(1, 2) == 3, "lambda explicit return");
+
+let arr = [1, 2, 3];
+assert(map(arr, fn(x) { x + 1; }) == [2, 3, 4], "map hof");
+assert(filter(arr, fn(x) { x > 1; }) == [2, 3], "filter hof");
+assert(reduce(arr, fn(a, b) { a + b; }) == 6, "reduce hof");
+assert(reduce(arr, 10, fn(a, b) { a + b; }) == 16, "reduce with init");
+
+fn make_adder(n) { return fn(x) { x + n; }; }
+let add5 = make_adder(5);
+assert(add5(3) == 8, "capture by value");
+
+fn nested_caps() {
+    let a = 10;
+    let f = fn(b) { return fn(c) { a + b + c; }; };
+    return f(2)(3);
+}
+assert(nested_caps() == 15, "nested captures");
+
+fn snapshot() {
+    let v = 1;
+    let f = fn() { return v; };
+    v = 99;
+    return f();
+}
+assert(snapshot() == 1, "capture is a snapshot at creation");
+
+assert(map(["1", "2"], int) == [1, 2], "builtin as callback");
+let m = {"k": 5};
+assert(map(m, fn(k) { k; }) == ["k"], "map over map yields keys");
+
+fn counter_scope() {
+    let total = 0;
+    for_each([1, 2, 3], fn(x) { total += x; });
+    return total;
+}
+assert(counter_scope() == 0, "closure mutations stay local (by-value capture)");
+
+let g = 0;
+for_each([1, 2, 3], fn(x) { g += x; });
+assert(g == 6, "top-level globals are shared, not captured");
+
+// trailing statement before `}` may omit the semicolon
+let no_semi = fn(x) { x + 1 };
+assert(no_semi(1) == 2, "trailing semicolon optional");
+
+print("closures ok");

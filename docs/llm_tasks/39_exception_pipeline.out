@@ -1,0 +1,35 @@
+run ' 42 ' (stop)
+  trim: ok -> 42
+  upper: ok -> 42
+  parse: ok -> 42
+  scale: ok -> 126
+  => ok value=126
+run ' -2 ' (stop)
+  trim: ok -> -2
+  upper: ok -> -2
+  parse: ok -> -2
+  scale: negative: -2
+  abort: scale failed on ' -2 ': negative: -2
+  => aborted value=nil
+run 'abc' (stop)
+  trim: ok -> abc
+  upper: ok -> ABC
+  parse: cannot convert 'ABC' to int
+  abort: parse failed on 'abc': cannot convert 'ABC' to int
+  => aborted value=nil
+run ' -2 ' (continue)
+  trim: ok -> -2
+  upper: ok -> -2
+  parse: ok -> -2
+  scale: negative: -2
+    (keeping -2)
+  => ok value=-2
+run 'abc' (continue)
+  trim: ok -> abc
+  upper: ok -> ABC
+  parse: cannot convert 'ABC' to int
+    (keeping ABC)
+  scale: cannot compare string and int
+    (keeping ABC)
+  => ok value=ABC
+summary = [{"input":"42","policy":"stop","status":"ok","value":126},{"input":"-2","policy":"stop","status":"aborted","value":null},{"input":"abc","policy":"stop","status":"aborted","value":null},{"input":"-2","policy":"continue","status":"ok","value":-2},{"input":"abc","policy":"continue","status":"ok","value":"ABC"}]

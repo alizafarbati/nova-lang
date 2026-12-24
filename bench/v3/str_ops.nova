@@ -1,0 +1,42 @@
+// str_ops.nova — string build / tokenize / transform benchmark.
+// Builds a ~92k-char string, then exercises split, join, upper, lower, replace,
+// sort, index_of, contains, starts_with, ends_with, trim, ord and char iteration.
+// Prints one deterministic summary line.
+let reps = 4000;
+let unit = "alpha beta gamma delta ";
+let s = "";
+for i in 0..reps {
+    s = s + unit;
+}
+let toks = split(s, " ");
+let nonempty = 0;
+let alphas = 0;
+let betas = 0;
+for t in toks {
+    if len(t) > 0 {
+        nonempty += 1;
+    }
+    if starts_with(t, "a") {
+        alphas += 1;
+    }
+    if t == "beta" {
+        betas += 1;
+    }
+}
+let joined = join(toks, "|");
+let up = upper(joined);
+let lo = lower(up);
+let rep1 = replace(joined, "|", "::");
+let rep2 = replace(rep1, "alpha", "ALPHA");
+let chk = 0;
+let k = 0;
+for ch in rep2 {
+    chk = (chk * 131 + ord(ch)) % 1000000007;
+    k += 1;
+}
+let sorted = sort(toks);
+let first = sorted[1];
+let last = sorted[len(sorted) - 1];
+let idx = index_of(rep2, "GAMMA");
+let ok = contains(up, "ALPHA") && starts_with(lo, "alpha") && ends_with(lo, "|") && len(trim("  xy  ")) == 2;
+print(f"str_ops chars={len(s)} tokens={len(toks)} nonempty={nonempty} joined={len(joined)} replaced={len(rep2)} checksum={chk} idx={idx} alphas={alphas} betas={betas} sorted={first}/{last} ok={ok}");

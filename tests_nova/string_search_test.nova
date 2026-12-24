@@ -1,0 +1,37 @@
+// String builtins: contains, starts_with, ends_with, index_of, replace.
+assert(contains("Hello", "ell") == true);
+assert(contains("Hello", "ELL") == false, "case-sensitive");
+assert(contains("Hello", "Hello") == true);
+assert(contains("Hello", "Hxllo") == false);
+assert(contains("abc", "c") == true);
+assert(contains([1, 2], 2) == true, "contains also searches arrays");
+assert(contains([1, 2], 5) == false);
+assert(contains(["a", "b"], "b") == true);
+assert(contains([], 1) == false);
+
+assert(starts_with("Hello", "He") == true);
+assert(starts_with("Hello", "hello") == false);
+assert(starts_with("Hello", "Hello") == true);
+assert(starts_with("Hello", "o") == false);
+assert(ends_with("Hello", "lo") == true);
+assert(ends_with("Hello", "La") == false);
+assert(ends_with("Hello", "Hello") == true);
+assert(ends_with("Hello", "H") == false);
+
+assert(index_of("banana", "na") == 2, "first occurrence");
+assert(index_of("banana", "z") == -1, "-1 when missing");
+assert(index_of("abcabc", "bc") == 1);
+assert(index_of("abc", "abc") == 0);
+assert(index_of("abc", "abcd") == -1, "needle longer than haystack");
+assert(index_of("héllo", "l") == 2, "char index, not byte index");
+assert(index_of([1, 2, 3], 3) == 2, "works on arrays");
+assert(index_of([1, 2, 3], 9) == -1);
+assert(index_of(["x", "y", "z"], "y") == 1);
+
+assert(replace("a-b-c", "-", "") == "abc");
+assert(replace("abc", "b", "XY") == "aXYc");
+assert(replace("abc", "z", "y") == "abc");
+assert(replace("aaa", "aa", "b") == "ba", "non-overlapping left-to-right");
+assert(replace("a b c", " ", "_") == "a_b_c");
+assert(replace("hello", "hello", "bye") == "bye");
+assert(replace("", "a", "b") == "");

@@ -1,0 +1,78 @@
+// match_router.nova (v0.5) - route JSON messages with match.
+// Each raw message is validated, parsed once, and dispatched by `cmd`.
+
+fn safe_div(a, b) {
+    try {
+        return str(a / b);
+    } catch e {
+        return "error: " + e;
+    }
+}
+
+fn route(raw) {
+    if !json_valid(raw) {
+        return "error: invalid json";
+    }
+    let msg = json_parse(raw);
+    if type(msg) != "map" {
+        return f"error: expected an object, got {type(msg)}";
+    }
+    let cmd = get(msg, "cmd");
+    let args = get(msg, "args");
+    if type(args) != "array" {
+        return "error: args must be an array";
+    }
+    return match cmd {
+        "add" => match len(args) {
+            2 => str(args[0] + args[1]),
+            _ => "error: add wants 2 args"
+        },
+        "mul" => match len(args) {
+            2 => str(args[0] * args[1]),
+            _ => "error: mul wants 2 args"
+        },
+        "div" => match len(args) {
+            2 => safe_div(args[0], args[1]),
+            _ => "error: div wants 2 args"
+        },
+        "upper" => match len(args) {
+            1 => upper(args[0]),
+            _ => "error: upper wants 1 arg"
+        },
+        "greet" => match len(args) {
+            0 => "hello, world!",
+            _ => f"hello, {args[0]}!"
+        },
+        nil => "error: missing cmd",
+        _ => f"error: unknown command '{cmd}'"
+    };
+}
+
+let messages = [
+    "{\"cmd\": \"add\", \"args\": [2, 3]}",
+    "{\"cmd\": \"mul\", \"args\": [4, 5]}",
+    "{\"cmd\": \"div\", \"args\": [7, 2]}",
+    "{\"cmd\": \"div\", \"args\": [1, 0]}",
+    "{\"cmd\": \"upper\", \"args\": [\"nova\"]}",
+    "{\"cmd\": \"greet\", \"args\": [\"ada\"]}",
+    "{\"cmd\": \"greet\", \"args\": []}",
+    "{\"cmd\": \"add\", \"args\": [1]}",
+    "{\"cmd\": \"nope\", \"args\": []}",
+    "{\"args\": [1, 2]}",
+    "{\"cmd\": \"add\", \"args\": \"not an array\"}",
+    "not json at all",
+    "42"
+];
+
+let ok = 0;
+let bad = 0;
+for i, raw in messages {
+    let result = route(raw);
+    if starts_with(result, "error") {
+        bad += 1;
+    } else {
+        ok += 1;
+    }
+    print(pad_left(str(i + 1), 2, " ") + "  " + pad_right(raw, 40, " ") + " -> " + result);
+}
+print(f"routed: {ok} ok, {bad} errors");

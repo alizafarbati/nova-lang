@@ -1,0 +1,66 @@
+// Task 33 -- reverse-polish calculator driven by match.
+fn push_num(t, stack) {
+    push(stack, int(t));
+    return "";
+}
+
+fn apply_op(op, stack) {
+    if len(stack) < 2 {
+        return "underflow on " + op;
+    }
+    let b = pop(stack);
+    let a = pop(stack);
+    if (op == "/" || op == "%") && b == 0 {
+        return "division by zero";
+    }
+    let r = match op {
+        "+" => a + b,
+        "-" => a - b,
+        "*" => a * b,
+        "/" => a / b,
+        "%" => a % b,
+        _ => 0,
+    };
+    push(stack, r);
+    return "";
+}
+
+fn eval_rpn(expr) {
+    let stack = [];
+    let err = "";
+    for t in split_whitespace(expr) {
+        if err != "" {
+            break;
+        }
+        let msg = match t {
+            "+" | "-" | "*" | "/" | "%" => apply_op(t, stack),
+            _ if re_match("^-?[0-9]+$", t) => push_num(t, stack),
+            _ => "bad token '" + t + "'",
+        };
+        if msg != "" {
+            err = msg;
+        }
+    }
+    if err != "" {
+        return "error: " + err;
+    }
+    return match len(stack) {
+        1 => str(stack[0]),
+        _ => "error: leftover " + str(stack),
+    };
+}
+
+let exprs = [
+    "3 4 +",
+    "5 1 2 + 4 * + 3 -",
+    "7 2 %",
+    "2 10 *",
+    "5 -2 *",
+    "9 0 /",
+    "1 +",
+    "1 2",
+    "1 x +"
+];
+for e in exprs {
+    print(f"{pad_right(e, 20)} => {eval_rpn(e)}");
+}

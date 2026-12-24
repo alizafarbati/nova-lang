@@ -1,0 +1,72 @@
+// Recursion: factorial, fibonacci, gcd, ackermann, deep recursion.
+fn fact(n) {
+    if n <= 1 { return 1; }
+    return n * fact(n - 1);
+}
+assert(fact(0) == 1);
+assert(fact(1) == 1);
+assert(fact(5) == 120);
+assert(fact(10) == 3628800);
+assert(fact(20) == 2432902008176640000);
+
+fn fib(n) {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+assert(fib(0) == 0);
+assert(fib(1) == 1);
+assert(fib(10) == 55);
+assert(fib(15) == 610);
+
+fn gcd(a, b) {
+    if b == 0 { return a; }
+    return gcd(b, a % b);
+}
+assert(gcd(48, 18) == 6);
+assert(gcd(17, 5) == 1);
+assert(gcd(100, 100) == 100);
+
+fn ack(m, n) {
+    if m == 0 { return n + 1; }
+    if n == 0 { return ack(m - 1, 1); }
+    return ack(m - 1, ack(m, n - 1));
+}
+assert(ack(0, 0) == 1);
+assert(ack(1, 2) == 4);
+assert(ack(2, 3) == 9);
+assert(ack(3, 3) == 61);
+
+fn sum_down(n) {
+    if n == 0 { return 0; }
+    return n + sum_down(n - 1);
+}
+assert(sum_down(100) == 5050);
+assert(sum_down(1000) == 500500);
+
+fn power(base, exp) {
+    if exp == 0 { return 1; }
+    if exp % 2 == 0 {
+        let h = power(base, exp / 2);
+        return h * h;
+    }
+    return base * power(base, exp - 1);
+}
+assert(power(2, 10) == 1024);
+assert(power(3, 5) == 243);
+assert(power(5, 0) == 1);
+
+fn is_pal(chars_arr, lo, hi) {
+    if lo >= hi { return true; }
+    if chars_arr[lo] != chars_arr[hi] { return false; }
+    return is_pal(chars_arr, lo + 1, hi - 1);
+}
+let cs = chars("racecar");
+assert(is_pal(cs, 0, len(cs) - 1) == true);
+let cs2 = chars("abca");
+assert(is_pal(cs2, 0, len(cs2) - 1) == false);
+
+fn deep(n) {
+    if n == 0 { return 0; }
+    return 1 + deep(n - 1);
+}
+assert(deep(2000) == 2000);

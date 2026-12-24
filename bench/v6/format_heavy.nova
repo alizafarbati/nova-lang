@@ -1,0 +1,20 @@
+// format_heavy.nova - 200k fmtx format calls (v0.7 feature set).
+// Alternates two templates with five and three placeholders, folding the
+// rendered length into a checksum.
+// Prints one deterministic checksum line.
+
+let acc = 0;
+let n = 200000;
+for i in 0..n {
+    if (i & 1) == 0 {
+        let s = format("[{}] {}={} {}.{}", i % 1000, "k" + str(i % 17), i & 255, "v", i % 7);
+        acc += len(s);
+    } else {
+        let s = format("{}-{}-{}", i % 97, "row", i & 15);
+        acc += len(s);
+    }
+    acc += i % 5;
+}
+acc = acc % 1000000007;
+
+print(f"format_heavy n={n} checksum={acc}");

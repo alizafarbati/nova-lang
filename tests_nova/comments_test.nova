@@ -1,0 +1,45 @@
+// Comments: line comments, block comments, comments between tokens.
+// A full-line comment.
+// Another one with "quotes" and {braces} inside.
+
+/* block comment on one line */
+/* block
+   comment
+   spanning lines */
+let x = 1; // trailing line comment
+assert(x == 1);
+let y = /* inline */ 2;
+assert(x + y == 3);
+assert(1 + /* mid-expression */ 2 == 3);
+/* comment */ assert(true);
+/* comments between statements */
+let z = 4;
+// comment before closing
+assert(z == 4);
+/*
+multi
+line
+*/
+let s = "// not a comment";
+assert(s == "// not a comment");
+assert(len("// not a comment") == 16);
+let s2 = "/* also not */";
+assert(s2 == "/* also not */");
+let s3 = "//" + "/*";
+assert(s3 == "///*");
+if true {
+    // inside block
+    let inside = 5;
+    assert(inside == 5);
+}
+fn f(a) { // comment after fn header
+    /* before return */ return a + 1; // trailing
+}
+assert(f(1) == 2);
+let arr = [1, /* two */ 2, 3]; // trailing in array
+assert(arr == [1, 2, 3]);
+for i in 0..3 { // loop comment
+    assert(i < 3);
+}
+assert(true); /* end */
+// final comment with no newline after? still fine

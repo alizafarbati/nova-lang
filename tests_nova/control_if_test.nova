@@ -1,0 +1,65 @@
+// if / elif / else if / else and truthiness.
+fn classify(x) {
+    if x > 10 {
+        return "big";
+    } elif x > 0 {
+        return "small";
+    } else {
+        return "non-positive";
+    }
+}
+assert(classify(20) == "big");
+assert(classify(5) == "small");
+assert(classify(0) == "non-positive");
+assert(classify(-3) == "non-positive");
+
+fn classify2(x) {
+    if x < 0 { return "neg"; } else if x == 0 { return "zero"; } else { return "pos"; }
+}
+assert(classify2(-1) == "neg");
+assert(classify2(0) == "zero");
+assert(classify2(9) == "pos");
+
+fn truthy_path(v) {
+    if v {
+        return "T";
+    } else {
+        return "F";
+    }
+}
+assert(truthy_path(0) == "F");
+assert(truthy_path(1) == "T");
+assert(truthy_path("") == "F");
+assert(truthy_path("x") == "T");
+assert(truthy_path([]) == "T", "empty array is truthy");
+assert(truthy_path(nil) == "F");
+assert(truthy_path(0.0) == "F");
+assert(truthy_path(0.5) == "T");
+assert(truthy_path(0..0) == "T", "empty range is truthy");
+assert(truthy_path(false) == "F");
+assert(truthy_path(true) == "T");
+
+let x = 1;
+if x == 1 { x = 10; } elif x == 10 { x = 20; } else { x = 30; }
+assert(x == 10, "only the first matching branch runs");
+if x == 10 { x = x + 5; }
+assert(x == 15);
+
+let taken = 0;
+if true { taken += 1; }
+if false { taken += 10; }
+assert(taken == 1);
+
+let nested = 0;
+if true {
+    if false {
+        nested = 1;
+    } else {
+        nested = 2;
+    }
+}
+assert(nested == 2);
+
+// top-level blocks have no new scope: let inside if is a global
+if true { let from_if = 42; }
+assert(from_if == 42);

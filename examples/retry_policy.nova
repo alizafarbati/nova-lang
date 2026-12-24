@@ -1,0 +1,65 @@
+// retry_policy.nova (v0.8) - bounded retries with capped exponential backoff.
+// A flaky operation is retried until it succeeds or the attempt budget runs
+// out; every attempt is logged with the backoff that follows it. Real sleeps
+// are sleep_ms(backoff) with backoff capped at 8 ms, so the example is fast.
+// Exercises: try/catch inside while, throw, shared state through a map,
+// closures as callbacks, min(), format().
+
+// A flaky operation: fails the first `fail_times` calls, then succeeds.
+// State lives in a map, which closures share by reference.
+fn flaky(fail_times, payload) {
+    let state = {"calls": 0};
+    return fn() {
+        state["calls"] += 1;
+        let n = state["calls"];
+        if n <= fail_times {
+            throw f"transient error (call {n})";
+        }
+        return payload;
+    };
+}
+
+// Run op() until it succeeds or max_attempts is exhausted. Returns a
+// summary map: ok, attempts, result and the next armed backoff.
+fn run_with_retry(op, max_attempts) {
+    let attempt = 0;
+    let backoff = 1;
+    while attempt < max_attempts {
+        attempt += 1;
+        try {
+            let result = op();
+            return {"ok": true, "attempts": attempt, "result": result, "backoff": backoff};
+        } catch e {
+            print(format("  attempt {} failed: {} (sleep {} ms)", attempt, e, backoff));
+            sleep_ms(backoff);
+            backoff = min(backoff * 2, 8);   // 1 -> 2 -> 4 -> 8 (capped)
+        }
+    }
+    return {"ok": false, "attempts": attempt, "result": nil, "backoff": backoff};
+}
+
+fn summary(label, rep) {
+    print(format("{}: ok={} attempts={} next-backoff={} ms result={}",
+        label, rep["ok"], rep["attempts"], rep["backoff"], rep["result"]));
+}
+
+print("== succeeds on the third attempt ==");
+summary("flaky/2", run_with_retry(flaky(2, "payload"), 5));
+
+print("== succeeds immediately ==");
+summary("flaky/0", run_with_retry(flaky(0, "payload"), 5));
+
+print("== gives up after the budget ==");
+let doomed = fn() { throw "hard failure"; };
+summary("doomed", run_with_retry(doomed, 3));
+
+// Retry around a parser: the first JSON text is bad, the second is fine.
+print("== retry around a parser ==");
+let texts = ["{bad", "{\"n\": 1}"];
+let idx = {"i": 0};
+let next_doc = fn() {
+    let t = texts[idx["i"]];
+    idx["i"] += 1;
+    return json_parse(t);
+};
+summary("parser", run_with_retry(next_doc, 3));

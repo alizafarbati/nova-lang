@@ -1,0 +1,21 @@
+fn is_palindrome(s) {
+    let clean = "";
+    for ch in lower(s) {
+        if ch != " " {
+            clean = clean + ch;
+        }
+    }
+    let i = 0;
+    let j = len(clean) - 1;
+    while i < j {
+        if clean[i] != clean[j] {
+            return false;
+        }
+        i += 1;
+        j -= 1;
+    }
+    return true;
+}
+
+print(is_palindrome("A man a plan a canal Panama"));
+print(is_palindrome("hello"));

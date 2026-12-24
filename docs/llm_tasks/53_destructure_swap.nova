@@ -1,0 +1,35 @@
+// Task 53 -- destructuring: swaps, function results and records unpacked with let patterns.
+struct Box { w, h };
+
+fn minmax(xs) {
+    let lo = xs[0];
+    let hi = xs[0];
+    for x in xs {
+        if x < lo { lo = x; }
+        if x > hi { hi = x; }
+    }
+    return [lo, hi];
+}
+
+let a = 1;
+let c = 9;
+let [a, c] = [c, a];                        // swap through array destructuring
+print("swap    = " + str(a) + " " + str(c));
+
+let [lo, hi] = minmax([7, -2, 9, 4, 0]);    // destructure a function result
+print("minmax  = " + str(lo) + " " + str(hi));
+
+let b = Box(3, 5);
+let {w, h} = b;                            // map destructuring of a struct record
+print("box     = " + str(w) + "x" + str(h) + " area " + str(w * h));
+
+let [first, second] = [10, 20, 30];         // extra elements are ignored
+print("prefix  = " + str(first) + " " + str(second));
+
+let {x, y} = {"x": 2, "y": 3, "z": 4};       // extra keys are ignored too
+print("point   = " + str(x) + "," + str(y));
+
+let p = {"left": 1, "right": 2};
+let {left, right} = p;
+let {left, right} = {"left": right, "right": left};   // swap map fields
+print("fields  = " + str(left) + " " + str(right));

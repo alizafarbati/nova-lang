@@ -1,0 +1,46 @@
+// graph_bfs.nova — breadth-first shortest path over an unweighted graph (uses maps).
+let graph = {
+    "A": ["B", "C"],
+    "B": ["D", "E"],
+    "C": ["F"],
+    "D": [],
+    "E": ["F", "G"],
+    "F": ["G"],
+    "G": []
+};
+
+fn bfs_path(g, start, goal) {
+    let queue = [start];
+    let prev = {};
+    prev[start] = nil;
+    let head = 0;
+    while head < len(queue) {
+        let node = queue[head];
+        head += 1;
+        if node == goal {
+            break;
+        }
+        for nb in g[node] {
+            if not has(prev, nb) {
+                prev[nb] = node;
+                push(queue, nb);
+            }
+        }
+    }
+    if not has(prev, goal) {
+        return nil;
+    }
+    let path = [];
+    let cur = goal;
+    while cur != nil {
+        push(path, cur);
+        cur = prev[cur];
+    }
+    return reverse(path);
+}
+
+let path = bfs_path(graph, "A", "G");
+print("shortest A -> G: " + join(path, " -> "));
+print(f"bfs length: {len(path)}");
+let back = bfs_path(graph, "G", "A");
+print("G -> A reachable: " + str(back != nil));

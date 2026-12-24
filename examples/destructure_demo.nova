@@ -1,0 +1,80 @@
+// destructure_demo.nova (v0.7) - array and map destructuring.
+// `let [a, b] = ...` binds array elements by position, `let {x, y} = ...`
+// binds map entries by key. Patterns are flat identifier lists: no nesting,
+// rest or defaults - "nested" data is unwrapped one level per let.
+// Extra elements / keys are ignored; a missing one is a runtime error.
+
+// --- arrays: multiple return values ---
+fn min_max(a) {
+    let [lo, hi] = [a[0], a[0]];        // seed both from the first element
+    for v in a {
+        if v < lo { lo = v; }
+        if v > hi { hi = v; }
+    }
+    return [lo, hi];                    // caller destructures the pair
+}
+let [lo, hi] = min_max([3, 1, 4, 1, 5]);
+print("min/max:", lo, hi);
+
+fn divmod(a, b) { return [a / b, a % b]; }
+let [quot, rem] = divmod(17, 5);
+print("divmod :", quot, rem);
+
+// --- maps: record fields ---
+let person = {"name": "ada", "role": "engineer", "lang": "nova"};
+let {name, role} = person;               // extra key "lang" is ignored
+print("person :", name, role);
+
+// destructure a function result straight into locals
+fn stats(a) {
+    let sum = 0;
+    for v in a { sum += v; }
+    return {"count": len(a), "sum": sum, "avg": sum / len(a)};
+}
+let {count, sum, avg} = stats([2, 4, 6]);
+print("stats  :", count, sum, avg);
+
+// --- swap through a fresh pattern ---
+let a = 1;
+let b = 2;
+print("before :", a, b);
+let [a2, b2] = [b, a];                   // patterns declare new names
+print("swapped:", a2, b2);
+
+// --- in loops: destructure each element of a list ---
+let pairs = [["read", 0], ["write", 1], ["exec", 2]];
+for pair in pairs {
+    let [label, bit] = pair;
+    print(pad_right(label, 6), bit, 1 << bit);
+}
+
+let rows = [{"k": "a", "v": 10}, {"k": "b", "v": 20}];
+for row in rows {
+    let {k, v} = row;
+    print("row    :", k, v);
+}
+
+// --- inside function bodies: shape maps pull their fields out ---
+fn area(shape) {
+    let {kind, w, h} = shape;
+    if kind == "rect" { return w * h; }
+    return w * w;
+}
+print("rect   :", area({"kind": "rect", "w": 4, "h": 5}));
+print("square :", area({"kind": "square", "w": 4, "h": 9}));
+
+// --- nested data: one destructuring per level ---
+let nested = [[1, 2], {"meta": {"owner": "ops"}, "score": 9}];
+let [nums, info] = nested;               // level 1
+let [n1, n2] = nums;                     // level 2: array
+let {score, meta} = info;                // level 2: map
+let {owner} = meta;                      // level 3: map
+print("nested :", n1, n2, score, owner);
+
+// --- a missing key throws, and try/catch can recover ---
+try {
+    let {missing} = person;
+    print("never");
+} catch e {
+    print("caught :", e);
+}

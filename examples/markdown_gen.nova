@@ -1,0 +1,53 @@
+// markdown_gen.nova (v0.6) - structured data -> markdown.
+//   sections : array of maps {title, level, body, items}
+//   fmtx     : heading via format + repeat + title_case, paragraphs via
+//              wrap + indent, counts via plural, bullets with a hanging indent
+//   order    : index by "level:title", then walk sort(keys(...))
+
+let sections = [
+    {"title": "overview", "level": 2,
+     "body": "Nova 0.6 adds records, twelve formatting builtins and a smarter optimizer. This document is generated from plain data: maps in, markdown out, no template engine.",
+     "items": []},
+    {"title": "api changes", "level": 3,
+     "body": "Map builtins now round-trip through JSON without losing key order.",
+     "items": ["format() gained brace escaping", "wrap() collapses whitespace runs", "indent() leaves empty lines alone"]},
+    {"title": "fixes", "level": 3,
+     "body": "Assorted repairs found while running the example suite.",
+     "items": ["parser recovery on stray braces", "LSP hover for user functions"]}
+];
+
+fn heading(level, title) {
+    return format("{} {}", repeat("#", level), title_case(title));
+}
+
+// Wrap a bullet's text and give continuation lines a two-space hanging indent.
+fn bullet(item) {
+    let lines = split(wrap(item, 50), "\n");
+    let out = "- " + lines[0];
+    for i in 1..len(lines) { out += "\n  " + lines[i]; }
+    return out;
+}
+
+fn render(s) {
+    let parts = [heading(s.level, s.title), indent(wrap(s.body, 56), 2)];
+    if len(s.items) > 0 {
+        push(parts, format("_{}_", plural(len(s.items), "item")));
+        for item in s.items { push(parts, bullet(item)); }
+    }
+    return join(parts, "\n\n");
+}
+
+// Deterministic output: index sections by "level:title" and walk sorted keys.
+let by_key = {};
+for s in sections { by_key[format("{}:{}", s.level, s.title)] = s; }
+
+let doc = ["# Generated Notes", ""];
+let words = 0;
+for key in sort(keys(by_key)) {
+    let s = by_key[key];
+    words += len(split_whitespace(s.body));
+    push(doc, render(s));
+    push(doc, "");
+}
+push(doc, format("---\n{} with {} total.", plural(len(sections), "section"), plural(words, "word")));
+print(join(doc, "\n"));

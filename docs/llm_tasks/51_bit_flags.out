@@ -1,0 +1,8 @@
+start   = 3 (2 bits)
+read? true  exec? false
+grant   = 7
+toggle  = 5
+revoke  = 4
+admin   = 12 (2 bits)
+active  = exec,admin
+shift   = 32 5 5

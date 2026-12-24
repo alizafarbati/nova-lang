@@ -1,0 +1,76 @@
+// topo_sort.nova (v0.6) - Kahn's algorithm over a map-of-arrays graph.
+//   graph : node -> array of nodes that come AFTER it
+//   indeg : map node -> incoming edge count (dependencies seeded at 0)
+//   ready : frontier, sorted every pass so the order is deterministic
+//   cycle : nodes left with a positive indegree -> throw, caught by the caller
+
+fn indegrees(graph) {
+    let indeg = {};
+    for n in keys(graph) {
+        if !has(indeg, n) { indeg[n] = 0; }
+        for d in graph[n] { indeg[d] = get(indeg, d, 0) + 1; }
+    }
+    return indeg;
+}
+
+fn neighbors(graph, n) {
+    return has(graph, n) ? graph[n] : [];
+}
+
+fn topo(graph) {
+    let indeg = indegrees(graph);
+    let ready = [];
+    for n in sort(keys(indeg)) {
+        if indeg[n] == 0 { push(ready, n); }
+    }
+    let order = [];
+    while len(ready) > 0 {
+        ready = sort(ready);
+        let n = ready[0];
+        ready = slice(ready, 1);
+        push(order, n);
+        for m in sort(neighbors(graph, n)) {
+            indeg[m] -= 1;
+            if indeg[m] == 0 { push(ready, m); }
+        }
+    }
+    if len(order) < len(indeg) {
+        let stuck = [];
+        for n in sort(keys(indeg)) {
+            if indeg[n] > 0 { push(stuck, n); }
+        }
+        throw ("cycle among: " + join(stuck, ", "));
+    }
+    return order;
+}
+
+let dag = {
+    "app": ["router", "store", "logger"],
+    "router": ["store"],
+    "store": ["db"],
+    "logger": [],
+    "db": [],
+    "worker": ["db", "logger"]
+};
+
+let cyclic = {
+    "build": ["lint"],
+    "lint": ["test"],
+    "test": ["build"],
+    "docs": []
+};
+
+print("== dependency graph ==");
+for n in sort(keys(dag)) { print(format("  {} -> {}", n, str(dag[n]))); }
+
+print("== topological order ==");
+let order = topo(dag);
+for i, n in order { print(format("  {}. {}", i + 1, n)); }
+
+print("== cycle detection ==");
+try {
+    topo(cyclic);
+    print("  no cycle (unexpected)");
+} catch e {
+    print("  caught: " + e);
+}

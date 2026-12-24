@@ -1,0 +1,21 @@
+// Task 26 -- import a statistics module and summarize two datasets.
+import "modules/stats.nova";
+
+let sets = [
+    [2, 4, 4, 4, 5, 5, 7, 9],
+    [3, 1, 4, 1, 5, 9, 2, 6, 5],
+];
+
+print(STATS_VERSION);
+for i, xs in sets {
+    if i > 0 {
+        print("");
+    }
+    print("data   = " + str(xs));
+    print("mean   = " + str(mean(xs)));
+    print("median = " + str(median(xs)));
+    print("spread = " + str(spread(xs)));
+    print("mode   = " + str(mode(xs)));
+    print("counts = " + str(counts(xs)));
+    print("sorted = " + str(sorted_copy(xs)));
+}

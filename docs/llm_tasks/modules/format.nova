@@ -1,0 +1,35 @@
+// format.nova -- text layout helpers for task 30.
+let FORMAT_VERSION = "format 1.0";
+
+fn wrap(text, width) {
+    let words = split_whitespace(text);
+    let out = [];
+    let line = "";
+    for w in words {
+        if line == "" {
+            line = w;
+        } elif len(line) + 1 + len(w) <= width {
+            line = line + " " + w;
+        } else {
+            push(out, line);
+            line = w;
+        }
+    }
+    if line != "" {
+        push(out, line);
+    }
+    return out;
+}
+
+fn center(s, width) {
+    let pad = width - len(s);
+    if pad <= 0 {
+        return s;
+    }
+    let left = pad / 2;
+    return repeat(" ", left) + s + repeat(" ", pad - left);
+}
+
+fn rule(width) {
+    return "+" + repeat("-", width) + "+";
+}

@@ -1,0 +1,54 @@
+// Binary search tree — parallel arrays for value / left / right child indexes.
+// Keys inserted into a BST, then printed via in-order traversal (sorted).
+
+let vals = [];
+let lefts = [];
+let rights = [];
+
+fn new_node(v) {
+    push(vals, v);
+    push(lefts, -1);
+    push(rights, -1);
+    return len(vals) - 1;
+}
+
+fn insert(root, v) {
+    if root == -1 {
+        return new_node(v);
+    }
+    if v < vals[root] {
+        lefts[root] = insert(lefts[root], v);
+    } else if v > vals[root] {
+        rights[root] = insert(rights[root], v);
+    }
+    return root;
+}
+
+let walk = [];
+
+fn inorder(node) {
+    if node == -1 {
+        return;
+    }
+    inorder(lefts[node]);
+    push(walk, vals[node]);
+    inorder(rights[node]);
+}
+
+let root = -1;
+let keys = [50, 30, 70, 20, 40, 60, 80, 35, 45, 65, 10, 50, 30];
+for k in keys {
+    root = insert(root, k);
+}
+
+inorder(root);
+print("root:", vals[root]);
+print("nodes:", len(vals));
+print("inorder:", walk);
+
+assert(vals[root] == 50, "root value");
+assert(len(vals) == 11, "duplicates ignored");
+assert(walk == [10, 20, 30, 35, 40, 45, 50, 60, 65, 70, 80], "sorted inorder");
+for i in 1..len(walk) {
+    assert(walk[i - 1] < walk[i], "strictly increasing");
+}

@@ -1,0 +1,32 @@
+quotes 1.0 / format 1.0
++----------------------------------------------+
+| Simplicity is prerequisite for             |
+| reliability.                               |
+|                             -- E. Dijkstra |
+| [design, clarity]                          |
++----------------------------------------------+
+| Premature optimization is the root of all  |
+| evil.                                      |
+|                                -- D. Knuth |
+| [performance, design]                      |
++----------------------------------------------+
+| There are two hard things in computer      |
+| science: cache invalidation and naming     |
+| things.                                    |
+|                              -- P. Karlton |
+| [humor, design]                            |
++----------------------------------------------+
+| Make it work, make it right, make it fast. |
+|                                 -- K. Beck |
+| [clarity, performance]                     |
++----------------------------------------------+
+tags: clarity design humor performance
+clarity     ** 2
+design      *** 3
+humor       * 1
+performance ** 2
+authors: E. Dijkstra; D. Knuth; P. Karlton; K. Beck
+longest: 84 chars
+|        nova        |
+|      bytecode      |
+|         vm         |

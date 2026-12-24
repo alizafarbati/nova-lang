@@ -1,0 +1,41 @@
+// roman.nova — integer <-> Roman numeral conversion.
+let values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+let symbols = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"];
+
+fn to_roman(n) {
+    let out = "";
+    for i, v in values {
+        while n >= v {
+            out += symbols[i];
+            n -= v;
+        }
+    }
+    return out;
+}
+
+fn from_roman(s) {
+    let digit = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000};
+    let total = 0;
+    let prev = 0;
+    let i = len(s) - 1;
+    while i >= 0 {
+        let cur = digit[s[i]];
+        if cur < prev {
+            total -= cur;
+        } else {
+            total += cur;
+        }
+        prev = cur;
+        i -= 1;
+    }
+    return total;
+}
+
+let nums = [1, 4, 9, 14, 40, 90, 400, 1987, 2026, 3999];
+for n in nums {
+    let r = to_roman(n);
+    let back = from_roman(r);
+    print(f"{n} -> {r} -> {back}");
+    assert(back == n, f"roundtrip failed for {n}");
+}
+print("roman ok");

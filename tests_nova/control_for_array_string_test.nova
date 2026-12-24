@@ -1,0 +1,83 @@
+// for over arrays and strings.
+let items = ["a", "b", "c"];
+let out = "";
+for v in items {
+    out = out + v;
+}
+assert(out == "abc");
+
+let nums = [3, 1, 4];
+let sum = 0;
+for v in nums {
+    sum += v;
+}
+assert(sum == 8);
+
+let empty = [];
+let hits = 0;
+for v in empty {
+    hits += 1;
+}
+assert(hits == 0);
+
+let mixed = [1, "two", true, nil];
+let types = [];
+for v in mixed {
+    push(types, type(v));
+}
+assert(types == ["int", "string", "bool", "nil"]);
+
+let out2 = "";
+for ch in "hi" {
+    out2 = ch + out2;
+}
+assert(out2 == "ih");
+
+let count = 0;
+for ch in "héllo" {
+    count += 1;
+}
+assert(count == 5, "strings yield Unicode chars");
+
+let empty_s = "";
+let ec = 0;
+for ch in empty_s {
+    ec += 1;
+}
+assert(ec == 0);
+
+let chars_seen = [];
+for ch in "abc" {
+    push(chars_seen, ch);
+}
+assert(chars_seen == ["a", "b", "c"]);
+
+// array iteration length is fixed at loop start: push during iteration
+// does not extend the loop (the bound is hoisted out of the condition)
+let live = [1, 2];
+let seen = 0;
+for v in live {
+    seen += 1;
+    if seen == 1 {
+        push(live, 3);
+    }
+}
+assert(seen == 2, "pushed element is not visited (length fixed at loop start)");
+assert(live == [1, 2, 3]);
+
+// mutating an element in place
+let mut = [1, 2, 3];
+for i in 0..len(mut) {
+    mut[i] = mut[i] * 10;
+}
+assert(mut == [10, 20, 30]);
+
+// nested for over array of arrays
+let grid = [[1, 2], [3, 4]];
+let flat = [];
+for row in grid {
+    for v in row {
+        push(flat, v);
+    }
+}
+assert(flat == [1, 2, 3, 4]);

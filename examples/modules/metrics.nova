@@ -1,0 +1,17 @@
+// metrics.nova -- derived metrics built on shapes.nova.
+// Import paths resolve relative to THIS file (examples/modules/), not to
+// the program that imported metrics (v0.5).
+import "shapes.nova";
+
+let METRICS_VERSION = "metrics 1.0 (on " + SHAPES_VERSION + ")";
+
+fn area_ratio(w, h) {
+    // rectangle area measured in squares of side w
+    return float(rect_area(w, h)) / float(square_area(w));
+}
+
+fn describe(w, h) {
+    let kind = is_square(w, h) ? "square" : "rectangle";
+    let ratio = round(area_ratio(w, h) * 100.0) / 100.0;
+    return f"{kind} {w}x{h}: area={rect_area(w, h)} perimeter={rect_perimeter(w, h)} ratio={ratio}";
+}

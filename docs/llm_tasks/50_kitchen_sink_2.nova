@@ -1,0 +1,149 @@
+// Task 50 -- a shipping quote desk combining structs, closures, match, try/catch, import and JSON.
+import "modules/format.nova";
+
+struct Package { id, weight, dims, zone, value };
+struct Quote { id, zone, size_class, billable, base, surcharge, insurance, total };
+
+let ZONES = {
+    "dom": {"rate": 4.0, "days": 2, "fee": 0},
+    "eu": {"rate": 9.0, "days": 4, "fee": 5},
+    "us": {"rate": 12.0, "days": 5, "fee": 8},
+    "asia": {"rate": 15.0, "days": 7, "fee": 12}
+};
+
+fn dim_weight(dims) {
+    return dims[0] * dims[1] * dims[2] / 5000.0;
+}
+
+fn size_class(w) {
+    return match true {
+        _ if w < 1 => "light",
+        _ if w < 10 => "standard",
+        _ if w < 50 => "heavy",
+        _ => "freight",
+    };
+}
+
+fn class_fee(cls) {
+    return match cls {
+        "light" => 0,
+        "standard" => 2,
+        "heavy" => 10,
+        _ => 25,
+    };
+}
+
+fn zone_label(z) {
+    return match z {
+        "dom" => "Domestic",
+        "eu" => "Europe",
+        "us" => "United States",
+        "asia" => "Asia-Pacific",
+        _ => "Unknown zone",
+    };
+}
+
+fn fmt_money(x) {
+    let cents = int(round(x * 100));
+    let sign = cents < 0 ? "-" : "";
+    let c = abs(cents);
+    return sign + "$" + str(c / 100) + "." + pad_left(str(c % 100), 2, "0");
+}
+
+fn make_desk(rates) {
+    let state = {"quoted": 0, "revenue": 0.0, "errors": [], "zones": {}};
+
+    let quote = fn(pkg) {
+        if !has(rates, pkg.zone) {
+            throw "unknown zone '" + pkg.zone + "'";
+        }
+        if pkg.weight <= 0 {
+            throw "weight must be positive, got " + str(pkg.weight);
+        }
+        if pkg.value < 0 {
+            throw "declared value must be >= 0, got " + str(pkg.value);
+        }
+        if len(pkg.dims) != 3 {
+            throw "dims need 3 sides, got " + str(len(pkg.dims));
+        }
+        let billable = max(pkg.weight, dim_weight(pkg.dims));
+        let cls = size_class(billable);
+        let z = rates[pkg.zone];
+        let base = billable * z["rate"];
+        let surcharge = z["fee"] + class_fee(cls);
+        let insurance = pkg.value > 500 ? pkg.value * 0.02 : 0;
+        let total = round((base + surcharge + insurance) * 100) / 100;
+
+        state["quoted"] += 1;
+        state["revenue"] += total;
+        let zm = state["zones"];
+        zm[pkg.zone] = has(zm, pkg.zone) ? zm[pkg.zone] + 1 : 1;
+
+        return Quote(pkg.id, pkg.zone, cls, round(billable * 100) / 100, round(base * 100) / 100, surcharge, round(insurance * 100) / 100, total);
+    };
+
+    let note_error = fn(msg) {
+        push(state["errors"], msg);
+    };
+
+    let stats = fn() {
+        return state;
+    };
+
+    return {"quote": quote, "note_error": note_error, "stats": stats};
+}
+
+let desk = make_desk(ZONES);
+let packages = [
+    Package(1, 2.5, [10, 10, 5], "dom", 120),
+    Package(2, 12.0, [30, 20, 15], "eu", 900),
+    Package(3, 0.4, [8, 8, 2], "us", 50),
+    Package(4, -1.0, [5, 5, 5], "eu", 10),
+    Package(5, 3.0, [5, 5, 5], "mars", 10),
+    Package(6, 60.0, [60, 50, 40], "asia", 2000),
+    Package(7, 1.2, [12, 12, 12], "dom", -5)
+];
+
+let quotes = [];
+for p in packages {
+    try {
+        let q = desk["quote"](p);
+        push(quotes, q);
+        print(pad_right("PKG " + str(q.id), 8) + pad_right(zone_label(q.zone), 14) + pad_right(q.size_class, 9) + "billable=" + pad_left(str(q.billable), 6) + "  total=" + pad_left(fmt_money(q.total), 9));
+    } catch e {
+        desk["note_error"](e);
+        print(pad_right("PKG " + str(p.id), 8) + "ERROR  " + e);
+    }
+}
+
+let stats = desk["stats"]();
+print("quoted = " + str(stats["quoted"]) + ", revenue = " + fmt_money(stats["revenue"]));
+let zs = keys(stats["zones"]);
+sort(zs);
+for z in zs {
+    print("  " + pad_right(zone_label(z), 14) + str(stats["zones"][z]));
+}
+for err in stats["errors"] {
+    print("  error: " + err);
+}
+
+print(rule(44));
+let headline = "SHIPPING DESK " + FORMAT_VERSION;
+let blurb = headline + " -- " + plural(len(quotes), "quote") + " priced, " + plural(len(stats["errors"]), "package") + " rejected";
+for line in wrap(blurb, 42) {
+    print("| " + pad_right(line, 42) + " |");
+}
+for q in quotes {
+    let row = "#" + str(q.id) + " " + zone_label(q.zone) + " " + q.size_class + " " + fmt_money(q.total);
+    print("| " + pad_right(row, 42) + " |");
+}
+print(rule(44));
+
+let summary = {
+    "version": FORMAT_VERSION,
+    "quotes": quotes,
+    "quoted": stats["quoted"],
+    "revenue": round(stats["revenue"] * 100) / 100,
+    "errors": stats["errors"]
+};
+print(json_pretty(summary));

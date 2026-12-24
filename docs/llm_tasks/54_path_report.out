@@ -1,0 +1,25 @@
+file          dir               ext
+----------------------------------------
+main.nova     src               nova
+parser.nova   src\lib           nova
+parser.nova   src\lib           nova
+nova.exe      D:\build          exe
+nova.exe      D:\build          exe
+README        .                 (none)
+.gitignore    .                 (none)
+logo.tar.gz   assets            gz
+hosts         \etc              (none)
+
+  (none)  3
+  exe     2
+  gz      1
+  nova    3
+
+join     = docs\llm_tasks\54_path_report.nova
+replace  = C:\root\sub\file.txt
+absolute = D:\abs.txt
+empty    = a
+normal   = a\b\d
+above    = ..\b
+abs tail = true
+system   = string true string

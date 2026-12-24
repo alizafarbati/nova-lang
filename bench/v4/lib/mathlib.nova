@@ -1,0 +1,52 @@
+// mathlib.nova - small number-theory module imported by b_import.nova.
+// Everything here is pure and deterministic.
+
+let mathlib_version = 1;
+
+fn ml_gcd(a, b) {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+fn ml_is_prime(n) {
+    if n < 2 {
+        return false;
+    }
+    if n % 2 == 0 {
+        return n == 2;
+    }
+    let d = 3;
+    while d * d <= n {
+        if n % d == 0 {
+            return false;
+        }
+        d += 2;
+    }
+    return true;
+}
+
+fn ml_collatz(n) {
+    let steps = 0;
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        steps += 1;
+    }
+    return steps;
+}
+
+fn ml_digit_sum(n) {
+    let s = 0;
+    while n > 0 {
+        s += n % 10;
+        n = n / 10;
+    }
+    return s;
+}

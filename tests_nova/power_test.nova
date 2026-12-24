@@ -1,0 +1,28 @@
+// Power operator ** and pow builtin.
+assert(2 ** 10 == 1024);
+assert(2 ** 0 == 1);
+assert(0 ** 0 == 1);
+assert(5 ** 1 == 5);
+assert(3 ** 4 == 81);
+assert(2 ** 3 ** 2 == 512, "** is right-associative");
+assert((2 ** 3) ** 2 == 64);
+assert(-2 ** 2 == -4, "** binds tighter than unary minus");
+assert((-2) ** 2 == 4);
+assert((-2) ** 3 == -8);
+assert(type(2 ** 10) == "int");
+assert(2 ** -1 == 0.5, "negative exponent promotes to float");
+assert(type(2 ** -1) == "float");
+assert(2.5 ** 2 == 6.25);
+assert(type(2 ** 2.0) == "float");
+assert(9 ** 0.5 == 3);
+assert(pow(2, 10) == 1024);
+assert(type(pow(2, 10)) == "int");
+assert(pow(2, 0) == 1);
+assert(pow(5, 1) == 5);
+assert(pow(2, -1) == 0.5);
+assert(type(pow(2, -1)) == "float");
+assert(pow(2.0, 3) == 8);
+assert(type(pow(2.0, 3)) == "float");
+assert(pow(9, 0.5) == 3);
+assert(abs(pow(2, 0.5) - sqrt(2)) < 0.0000001, "pow and sqrt agree");
+assert(2 ** 3 == pow(2, 3));

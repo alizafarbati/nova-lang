@@ -1,0 +1,10 @@
+totals  = [30, 20, 30, 40, 40, 0]
+big     = [north, north, east, south]
+grand   = 160
+east   = 40
+north  = 60
+south  = 60
+west   = 0
+best    = east (40)
+labels  = north:3x10, south:5x4, north:2x15, east:1x40, south:8x5, west:0x99
+avg     = 32

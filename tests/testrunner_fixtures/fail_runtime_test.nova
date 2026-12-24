@@ -1,0 +1,3 @@
+// Fails at runtime: the assert builtin fires with a distinctive message.
+let value = 40 + 2;
+assert(value == 41, "boom: value is not 41");

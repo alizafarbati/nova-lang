@@ -1,0 +1,130 @@
+// const (v0.7): top-level and function-local constants, visibility inside
+// closures, shadowing rules, duplicate declarations.
+//
+// Reassignment of a const is a COMPILE error, so those cases can only be
+// documented here - they cannot be asserted at runtime:
+//   const C = 1; C = 2;            -> error: line N: cannot assign to constant 'C'
+//   const C = 1; C += 1;           -> error: line N: cannot assign to constant 'C'
+//   const C = 1; { C = 2; }        -> same error: a TOP-LEVEL const is program-wide
+//   fn f() { const Z = 1; Z = 2; } -> same error inside a function
+//   let X = 1; const X = 2; X = 3; -> error: the top-level const name wins
+//   const [a, b] = [1, 2];         -> parse error: expected identifier, found LBracket
+
+const LIMIT = 100;
+const NAME = "nova";
+const PI2 = 3.14;
+assert(LIMIT == 100);
+assert(LIMIT * 2 == 200);
+assert(NAME == "nova");
+assert(PI2 == 3.14);
+assert(type(LIMIT) == "int" && type(NAME) == "string" && type(PI2) == "float");
+
+// const initializers may use earlier consts
+const A = 2;
+const B = A * 3;
+assert(B == 6);
+
+// functions are hoisted; consts are read at call time
+fn reads_later() { return LATER; }
+const LATER = 42;
+assert(reads_later() == 42);
+
+// --- const inside a function is a local
+fn const_local() {
+    const K = 10;
+    return K + 1;
+}
+assert(const_local() == 11);
+fn const_from_const() {
+    const BASE = 3;
+    const POW = BASE ** 2;
+    return POW;
+}
+assert(const_from_const() == 9);
+
+// --- consts are visible inside closures
+const GLOBAL_C = 7;
+let read_global = fn() { GLOBAL_C };
+assert(read_global() == 7);
+fn make_adder() {
+    const STEP = 5;
+    return fn(x) { x + STEP };
+}
+let add5 = make_adder();
+assert(add5(1) == 6);
+assert(add5(10) == 15);
+let lam = fn() { const X = 4; X + 1; };
+assert(lam() == 5);
+
+// Top-level consts are globals, so closures see them late-bound; a duplicate
+// const declaration keeps the LAST value.
+const LIVE = 1;
+let live_reader = fn() { LIVE };
+const LIVE = 2;
+assert(LIVE == 2, "duplicate const keeps the last value");
+assert(live_reader() == 2, "top-level consts are globals: closures see the latest value");
+
+// --- shadowing rules
+// let can shadow a const inside a function; the new binding is assignable
+fn let_over_const() {
+    const C = 1;
+    let C = 2;
+    C = 3;
+    return C;
+}
+assert(let_over_const() == 3);
+// const can shadow a let
+fn const_over_let() {
+    let D = 1;
+    const D = 2;
+    return D;
+}
+assert(const_over_let() == 2);
+// a parameter shadows a global const (and stays assignable)
+const P = 10;
+fn param_beats_const(P) {
+    P = 99;
+    return P;
+}
+assert(param_beats_const(1) == 99);
+assert(P == 10, "global const unchanged");
+// a block-scoped const does not make a later let of the same name constant:
+// local slots are never reused
+fn block_const() {
+    {
+        const E = 5;
+    }
+    let E = 7;
+    E = 9;
+    return E;
+}
+assert(block_const() == 9);
+
+// --- top-level oddity: `let` at top level always writes a global, so a const
+// declared inside a top-level block or loop is visible (and constant)
+// everywhere in the program
+if true {
+    const IF_C = 3;
+}
+assert(IF_C == 3);
+for i in 0..1 {
+    const LOOP_C = 4;
+}
+assert(LOOP_C == 4);
+
+// a const inside a function is NOT visible outside it
+fn local_only() {
+    const PRIVATE = 1;
+    return PRIVATE;
+}
+assert(local_only() == 1);
+
+// --- const binds the NAME, not the value: mutating a container is allowed
+const ARR = [1, 2];
+push(ARR, 3);
+ARR[0] = 9;
+assert(ARR == [9, 2, 3], "const array can be mutated");
+const MAP_C = {"k": 1};
+MAP_C["k"] = 2;
+assert(MAP_C["k"] == 2, "const map can be mutated");
+// ...but rebinding the name stays a compile error (see the header comment)

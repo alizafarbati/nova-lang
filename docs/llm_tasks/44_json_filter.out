@@ -1,0 +1,30 @@
+records = 6
+ok    = [api, cache, worker, db]
+slow  = [db, api, worker]
+eu    = [api, cache, db]
+avg ok latency = 38
+by region = {"eu": 3, "us": 3}
+by status = {"ok": 4, "degraded": 1, "down": 1}
+  batch   [worker]
+  edge    [api]
+  http    [api, api]
+  queue   [worker]
+  redis   [cache]
+  replica [db]
+  sql     [db, db]
+compact = {"total":6,"ok":4,"slow":["db","api","worker"],"by_region":{"eu":3,"us":3},"worst":"api"}
+{
+  "total": 6,
+  "ok": 4,
+  "slow": [
+    "db",
+    "api",
+    "worker"
+  ],
+  "by_region": {
+    "eu": 3,
+    "us": 3
+  },
+  "worst": "api"
+}
+bad payload -> [fallback] (valid? false)

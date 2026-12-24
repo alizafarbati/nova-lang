@@ -1,0 +1,62 @@
+// bit_tricks.nova (v0.7) - bitwise operators and the bits builtins on a
+// small permission model: one int holds a whole permission set, one bit
+// per flag. Exercises & | ^ ~ << >> plus popcount, bit_length, clz, ctz,
+// rotl, rotr, bit_get, bit_set, bit_clear and reverse_bits.
+
+// flag constants: each permission owns one bit
+const READ  = 1 << 0;          // 1
+const WRITE = 1 << 1;          // 2
+const EXEC  = 1 << 2;          // 4
+const ADMIN = 1 << 3;          // 8
+const NAMES = ["read", "write", "exec", "admin"];
+
+// mask -> human readable permission list, using bit_get on each index
+fn describe(mask) {
+    let out = [];
+    for i in 0..len(NAMES) {
+        if bit_get(mask, i) { push(out, NAMES[i]); }
+    }
+    return join(out, "|");
+}
+
+fn has(mask, flag) {
+    // parens matter: & binds looser than ==
+    return (mask & flag) != 0;
+}
+
+let p = READ | EXEC;                       // grant two flags with OR
+print("granted   :", p, describe(p));
+print("has write :", has(p, WRITE));
+print("has read  :", has(p, READ));
+
+p = p | WRITE;                             // OR sets a flag
+print("after set :", p, describe(p));
+p = p ^ WRITE;                             // XOR toggles it back off
+print("after xor :", p, describe(p));
+p = p & ~EXEC;                             // AND-NOT clears
+print("after clr :", p, describe(p));
+
+// bit_set / bit_clear are the functional form of the same edits
+p = bit_set(p, 2, true);                    // exec back on
+p = bit_set(p, 3, true);                    // admin on
+print("bit_set   :", p, describe(p));
+print("bit_get   :", bit_get(p, 3), bit_get(p, 1));
+print("bit_clear :", bit_clear(p, 3), describe(bit_clear(p, 3)));
+
+// popcount = flags held; bit_length = highest bit + 1; clz / ctz = zeros
+print("popcount  :", popcount(p));
+print("bit_length:", bit_length(p));
+print("clz / ctz :", clz(p), ctz(p));
+print("ctz(1<<5) :", ctz(1 << 5));
+
+// rotate around the 64-bit word and reverse it end to end
+print("rotl(1,4) :", rotl(1, 4), rotl(1, 4) == (1 << 4));
+print("rotr  undo :", rotr(rotl(p, 13), 13) == p);
+print("rev   undo :", reverse_bits(reverse_bits(p)) == p);
+print("rev keeps  :", popcount(reverse_bits(p)) == popcount(p));
+
+// flag report over a few sample masks
+let samples = [0, READ, READ | WRITE, ADMIN | READ, READ | WRITE | EXEC | ADMIN];
+for m in samples {
+    print(pad_right(str(m), 2), pad_right(describe(m), 22), popcount(m));
+}

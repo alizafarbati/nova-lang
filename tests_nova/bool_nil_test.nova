@@ -1,0 +1,28 @@
+// bool and nil basics.
+assert(type(true) == "bool");
+assert(type(false) == "bool");
+assert(type(nil) == "nil");
+assert(true == true);
+assert(true != false);
+assert(false == false);
+assert(nil == nil);
+assert(nil != false);
+assert(nil != 0);
+assert(nil != "");
+assert(nil != []);
+assert(!nil == true);
+assert(type(nil) == "nil");
+assert(true && true);
+assert(!false);
+assert(type(false || false) == "bool");
+fn f() { }
+assert(f() == nil, "functions without return give nil");
+fn g() { return; }
+assert(g() == nil, "bare return gives nil");
+let x = nil;
+assert(x == nil);
+assert(str(nil) == "nil");
+assert(str(true) == "true");
+assert(str(false) == "false");
+assert([nil, true, false] == [nil, true, false]);
+assert(type(nil) != "bool");

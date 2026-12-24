@@ -1,0 +1,19 @@
+// bitwise_ops.nova - 1M rounds of mixed & | ^ << >> ~ on ints (v0.7 feature set).
+// Masks a rolling word with every bitwise operator, folding the result into a
+// checksum so no round is dead code.
+// Prints one deterministic checksum line.
+
+let acc = 0;
+let x = 123456789;
+let n = 1000000;
+for i in 0..n {
+    x = (x ^ (i << 3)) & 1073741823;
+    x = x | ((i >> 1) & 255);
+    acc = (acc + (x & 1023)) ^ ((acc << 1) & 1048575);
+    if (i & 7) == 0 {
+        acc = acc + (~(x >> 4) & 65535);
+    }
+}
+acc = acc % 1000000007;
+
+print(f"bitwise_ops n={n} x={x} checksum={acc}");

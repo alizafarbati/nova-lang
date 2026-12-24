@@ -1,0 +1,11 @@
+kinds  = 4
+units  = 22
+plums  = 0 figs = nil
+has kale = true
+dropped kale = true, units = 34
+low (< 5) = [pears, plums]
+  apples   18
+  figs      9
+  pears     3
+  plums     4
+values = [18, 3, 4, 9]

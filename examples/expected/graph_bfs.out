@@ -1,0 +1,3 @@
+shortest A -> G: A -> B -> E -> G
+bfs length: 4
+G -> A reachable: false

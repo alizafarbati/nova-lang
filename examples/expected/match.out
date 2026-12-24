@@ -1,0 +1,27 @@
+fn      keyword / reserved word
+add     identifier / identifier
+(       punctuation / symbol/punctuation
+a       identifier / identifier
+,       punctuation / symbol/punctuation
+b       identifier / identifier
+)       punctuation / symbol/punctuation
+{       punctuation / symbol/punctuation
+return  keyword / reserved word
+a       identifier / identifier
++       operator / symbol/operator
+b       identifier / identifier
+;       punctuation / symbol/punctuation
+}       punctuation / symbol/punctuation
+42      integer / positive
+0       integer / zero
+-7      integer / negative
+@       unknown / unknown
+score 100: perfect
+score 95: A
+score 84: B
+score 70: C
+score 12: F
+1 -> small
+3 -> small
+4 -> medium
+8 -> large

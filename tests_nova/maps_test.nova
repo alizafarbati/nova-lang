@@ -1,0 +1,208 @@
+// Maps, deep: literals and display, keys/values/has/del/get, indexing and
+// compound assignment, insertion-order iteration, nested maps, maps of
+// arrays, aliasing, equality (order-insensitive, deep keys), the map()
+// constructor, empty maps and every error path.
+// Every assert encodes behaviour observed from target\release\nova.exe.
+
+// --- 1. literals and display -------------------------------------------
+let m = {"a": 1, "b": 2};
+assert(len(m) == 2);
+assert(str(m) == "{\"a\": 1, \"b\": 2}", "string keys are quoted");
+assert(str({}) == "{}");
+assert(str({"s": "x"}) == "{\"s\": x}", "string VALUES print unquoted");
+assert(str({1: true}) == "{1: true}", "non-string keys print unquoted");
+assert(str({nil: 1.5}) == "{nil: 1.5}");
+assert(str({"a": [1, {"b": nil}], "c": {"d": "s"}}) == "{\"a\": [1, {\"b\": nil}], \"c\": {\"d\": s}}");
+assert(str([{"a": 1}, {"b": 2}]) == "[{\"a\": 1}, {\"b\": 2}]", "maps display inside arrays");
+let trailing = {"a": 1,};
+assert(trailing == {"a": 1}, "trailing comma allowed");
+let expr_keys = {1 + 1: "two", "x" + "y": 3};
+assert(keys(expr_keys) == [2, "xy"], "keys are arbitrary expressions");
+assert(type(m) == "map");
+
+// --- 2. keys / values / has / del / get ---------------------------------
+let kv = {"x": 10, "y": 20};
+assert(keys(kv) == ["x", "y"]);
+assert(values(kv) == [10, 20]);
+assert(has(kv, "x"));
+assert(!has(kv, "z"));
+assert(get(kv, "y") == 20);
+assert(get(kv, "z") == nil, "get of a missing key is nil");
+assert(get(kv, "z", 99) == 99, "get takes a default");
+assert(get(kv, "x", 99) == 10, "the default is ignored when the key exists");
+assert(del(kv, "x"));
+assert(!del(kv, "x"), "deleting the same key twice is false the second time");
+assert(keys(kv) == ["y"]);
+assert(len(kv) == 1);
+assert(del(kv, "nope") == false, "deleting a missing key returns false, it does NOT error");
+assert(get(kv, "nope") == nil, "get of a missing key does NOT error");
+// values() hands out the stored references
+let valias = {"a": [1]};
+let vs = values(valias);
+push(vs[0], 2);
+assert(valias["a"] == [1, 2], "array values are shared references");
+
+// --- 3. indexing, assignment, compound assignment ----------------------
+let ix = {"n": 1};
+assert(ix["n"] == 1);
+ix["n"] = 5;
+assert(ix["n"] == 5);
+ix["n"] += 2;
+assert(ix["n"] == 7);
+ix["n"] *= 3;
+assert(ix["n"] == 21);
+ix["n"] -= 1;
+assert(ix["n"] == 20);
+ix["n"] /= 4;
+assert(ix["n"] == 5);
+ix["fresh"] = "new";
+assert(ix["fresh"] == "new" && len(ix) == 2, "assignment inserts a missing key");
+let comp_err = "";
+try { ix["missing"] += 1; } catch e { comp_err = e; }
+assert(comp_err == "key not found: missing", "compound assignment does NOT insert: " + comp_err);
+ix["n"] = 0;
+ix["n"] += 1;
+assert(ix["n"] == 1);
+
+// --- 4. iteration order ------------------------------------------------
+let it = {"z": 1, "a": 2, "m": 3};
+let ks = [];
+let vals = [];
+for k in it {
+    push(ks, k);
+    push(vals, it[k]);
+}
+assert(ks == ["z", "a", "m"], "iterates keys in insertion order, not sorted");
+assert(vals == [1, 2, 3]);
+let positions = [];
+for i, k in it { push(positions, str(i) + ":" + k); }
+assert(positions == ["0:z", "1:a", "2:m"], "two-var form: position + key");
+// updating values during iteration is fine
+let inc = {"a": 1, "b": 2};
+for k in inc { inc[k] += 10; }
+assert(inc == {"a": 11, "b": 12});
+// deleting during iteration is not
+let delit = {"a": 1, "b": 2};
+let delit_err = "";
+try {
+    for k in delit { del(delit, k); }
+} catch e { delit_err = e; }
+assert(contains(delit_err, "iteration"), delit_err);
+// update keeps position; delete + re-add moves to the end
+let ord = {"a": 1, "b": 2};
+ord["a"] = 9;
+assert(keys(ord) == ["a", "b"], "updating a key keeps its position");
+del(ord, "a");
+ord["a"] = 10;
+assert(keys(ord) == ["b", "a"], "re-adding a deleted key appends");
+
+// --- 5. nested maps and maps of arrays ---------------------------------
+let nested = {"outer": {"inner": [1]}};
+nested["outer"]["inner"] = push(nested["outer"]["inner"], 2);
+assert(nested == {"outer": {"inner": [1, 2]}});
+assert(nested["outer"]["inner"][1] == 2);
+nested["outer"]["extra"] = true;
+assert(has(nested["outer"], "extra"));
+let arrs = {"xs": [1]};
+push(arrs["xs"], 2);
+assert(arrs["xs"] == [1, 2], "map of arrays: the array is shared");
+let deep = {"a": {"b": {"c": 1}}};
+deep["a"]["b"]["c"] += 1;
+assert(deep["a"]["b"]["c"] == 2);
+
+// --- 6. aliasing -------------------------------------------------------
+let a1 = {"x": 1};
+let a2 = a1;
+a2["x"] = 9;
+a2["y"] = 2;
+assert(a1["x"] == 9, "maps are reference values");
+assert(len(a1) == 2);
+fn add_key(mm) { mm["added"] = true; return len(mm); }
+let shared = {"x": 1};
+assert(add_key(shared) == 2);
+assert(shared["added"] == true, "maps passed to a fn alias");
+assert(add_key({"solo": 1}) == 2, "a map literal is a fresh map");
+
+// --- 7. equality -------------------------------------------------------
+assert({"a": 1, "b": 2} == {"b": 2, "a": 1}, "map equality ignores insertion order");
+assert({"a": 1} == {"a": 1});
+assert({"a": 1} != {"a": 2});
+assert({"a": 1} != {"a": 1, "b": 2});
+assert({} == {});
+assert({"a": {"x": [1, 2]}} == {"a": {"x": [1, 2]}}, "nested deep equality");
+assert({"a": {"x": [1]}} != {"a": {"x": [2]}});
+assert({1: "x"} == {1.0: "x"}, "keys compare with numeric cross-type equality");
+assert({"n": 1} == {"n": 1.0}, "values too");
+assert({"a": 1} != [["a", 1]], "a map never equals an array");
+
+// --- 8. map() constructor ----------------------------------------------
+assert(map() == {});
+assert(map([]) == {});
+assert(map(["a", 1, "b", 2]) == {"a": 1, "b": 2});
+assert(keys(map(["b", 1, "a", 2])) == ["b", "a"], "constructor keeps pair order");
+let dup = map(["k", 1, "k", 2]);
+assert(dup == {"k": 2}, "duplicate pairs: last value wins");
+assert(keys(dup) == ["k"]);
+let odd_err = "";
+try { map([1]); } catch e { odd_err = e; }
+assert(contains(odd_err, "even number of elements"), odd_err);
+let type_err = "";
+try { map("no"); } catch e { type_err = e; }
+assert(type_err == "map expects an array, got string", type_err);
+
+// --- 9. empty maps -----------------------------------------------------
+let em = {};
+assert(len(em) == 0);
+assert(keys(em) == []);
+assert(values(em) == []);
+assert(!has(em, "a"));
+assert(get(em, "a") == nil);
+assert(get(em, "a", 7) == 7);
+assert(del(em, "a") == false);
+assert(map() == em);
+let count = 0;
+for k in em { count += 1; }
+assert(count == 0, "iterating an empty map runs zero times");
+
+// --- 10. mixed and deep keys -------------------------------------------
+let mixed = {1: "int", true: "bool", nil: "nil", "1": "str"};
+assert(len(mixed) == 4, "1, true, nil and \"1\" are four distinct keys");
+assert(mixed[1] == "int");
+assert(mixed[true] == "bool");
+assert(mixed[nil] == "nil");
+assert(mixed["1"] == "str");
+assert(mixed[1.0] == "int", "numeric keys match across int/float");
+let nk = {1: "one"};
+nk[1.0] = "ONE";
+assert(keys(nk) == [1], "updating through 1.0 keeps the int key");
+assert(nk[1] == "ONE");
+assert(has({1.5: "f"}, 1) == false);
+assert(str({1.0: "f"}) == "{1: f}", "float keys display like ints when integral");
+let arr_key = {};
+arr_key[[1, 2]] = "pair";
+assert(arr_key[[1, 2]] == "pair", "array keys compare deeply");
+assert(has(arr_key, [1, 2]));
+arr_key[[1, 2]] = "updated";
+assert(len(arr_key) == 1, "a deep-equal key updates in place");
+
+// --- 11. error paths ---------------------------------------------------
+let idx_err = "";
+try { let q = {"a": 1}["z"]; } catch e { idx_err = e; }
+assert(idx_err == "key not found: z", idx_err);
+let idx_err2 = "";
+try { let q = {"a": 1}[42]; } catch e { idx_err2 = e; }
+assert(idx_err2 == "key not found: 42", idx_err2);
+let keys_err = "";
+try { keys(1); } catch e { keys_err = e; }
+assert(keys_err == "keys expects a map, got int", keys_err);
+let has_err = "";
+try { has({}, "a", 1); } catch e { has_err = e; }
+assert(has_err == "has expects 2 argument(s)", has_err);
+let get_err = "";
+try { get({}); } catch e { get_err = e; }
+assert(get_err == "get expects 2 or 3 argument(s)", get_err);
+let eager_err = "";
+try { get({}, "x", 1 / 0); } catch e { eager_err = e; }
+assert(eager_err == "division by zero", "arguments are eager: the default is evaluated even when unused");
+
+print("maps ok");

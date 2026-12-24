@@ -1,0 +1,12 @@
+inc_then_dbl(5)  = 12
+dbl_then_inc(5)  = 11
+pipeline(3)      = 64
+pipeline(1)      = 16
+curry(1)(2)(3)   = 6
+curry(10)(20)(30) = 60
+sq(4) = 16
+sq(4) = 16
+sq(5) = 25
+sq(4) = 16
+calls = 2
+snapshot         = [10, 99]

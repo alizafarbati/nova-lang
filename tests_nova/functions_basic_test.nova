@@ -1,0 +1,44 @@
+// Functions: definition, arity, return, arguments.
+fn add(a, b) {
+    return a + b;
+}
+assert(add(2, 3) == 5);
+assert(add(-1, 1) == 0);
+assert(add(1.5, 2) == 3.5);
+assert(type(add) == "function");
+
+fn noop() { }
+assert(noop() == nil, "implicit nil return");
+
+fn early(x) {
+    if x > 0 { return "pos"; }
+    if x < 0 { return "neg"; }
+    return "zero";
+}
+assert(early(1) == "pos");
+assert(early(-1) == "neg");
+assert(early(0) == "zero");
+
+fn bare() {
+    return;
+}
+assert(bare() == nil);
+
+fn one(a) { return a; }
+assert(one("x") == "x");
+assert(one([1, 2]) == [1, 2]);
+
+fn three(a, b, c) { return a * 100 + b * 10 + c; }
+assert(three(1, 2, 3) == 123);
+
+fn trailing(a, b,) { return a + b; }
+assert(trailing(1, 2) == 3, "trailing comma in params");
+
+fn many(a, b, c, d) { return a + b + c + d; }
+assert(many(1, 2, 3, 4) == 10);
+
+fn calls_other(x) { return add(x, x); }
+assert(calls_other(5) == 10);
+
+assert(add(add(1, 2), add(3, 4)) == 10, "nested calls");
+assert(add(add(1, 2), 3) == 6);

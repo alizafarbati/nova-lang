@@ -1,0 +1,30 @@
+// Task 51 -- permission bit flags: combine, test, toggle, revoke and decode with bitwise ops.
+const READ = 1;
+const WRITE = 2;
+const EXEC = 4;
+const ADMIN = 8;
+
+let flags = READ | WRITE;
+print("start   = " + str(flags) + " (" + str(popcount(flags)) + " bits)");
+print("read? " + str((flags & READ) != 0) + "  exec? " + str((flags & EXEC) != 0));
+
+flags = flags | EXEC;             // grant exec
+print("grant   = " + str(flags));
+
+flags = flags ^ WRITE;            // toggle write off
+print("toggle  = " + str(flags));
+
+flags = flags & ~READ;            // revoke read
+print("revoke  = " + str(flags));
+
+flags = flags | ADMIN;
+print("admin   = " + str(flags) + " (" + str(popcount(flags)) + " bits)");
+
+let names = [];
+for pair in [["read", READ], ["write", WRITE], ["exec", EXEC], ["admin", ADMIN]] {
+    if (flags & pair[1]) != 0 {
+        push(names, pair[0]);
+    }
+}
+print("active  = " + join(names, ","));
+print("shift   = " + str(8 << 2) + " " + str(40 >> 3) + " " + str(6 ^ 3));

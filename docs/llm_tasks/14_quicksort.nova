@@ -1,0 +1,28 @@
+fn qsort(a) {
+    if len(a) <= 1 {
+        return a;
+    }
+    let pivot = a[0];
+    let less = [];
+    let same = [];
+    let more = [];
+    for x in a {
+        if x < pivot {
+            push(less, x);
+        } elif x == pivot {
+            push(same, x);
+        } else {
+            push(more, x);
+        }
+    }
+    let out = qsort(less);
+    for x in same {
+        push(out, x);
+    }
+    for x in qsort(more) {
+        push(out, x);
+    }
+    return out;
+}
+
+print(qsort([5, 3, 8, 4, 9, 1, 7, 2, 6, 5]));

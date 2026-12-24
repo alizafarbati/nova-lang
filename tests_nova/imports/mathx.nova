@@ -1,0 +1,12 @@
+// Helper module for import_test.nova. Not a test itself: the name has no
+// _test suffix, so `nova test tests_nova` does not pick it up.
+let mathx_name = "mathx";
+let mathx_version = 1;
+
+fn add(a, b) { return a + b; }
+fn sub(a, b) { return a - b; }
+
+fn bump() {
+    mathx_version += 1;
+    return mathx_version;
+}

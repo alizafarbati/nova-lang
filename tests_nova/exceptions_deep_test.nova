@@ -1,0 +1,367 @@
+// Exceptions deep coverage: throw of every value type, catchable runtime
+// errors, control flow through try, returns, nesting/rethrow, catch-variable
+// shadowing, message content, closures, match arms and builtin errors.
+// Every assert below encodes behaviour observed from target\release\nova.exe.
+
+// --- 1. throw of each type is caught as a message string --------------
+let t = "";
+try {
+    throw "plain string";
+} catch e {
+    t = e;
+    assert(type(e) == "string", type(e));
+}
+assert(t == "plain string", t);
+
+try { throw 42; } catch e { assert(e == "42", e); assert(type(e) == "string"); }
+try { throw 3.5; } catch e { assert(e == "3.5", e); }
+try { throw true; } catch e { assert(e == "true", e); }
+try { throw nil; } catch e { assert(e == "nil", e); }
+try { throw [1, 2]; } catch e { assert(e == "[1, 2]", e); }
+try {
+    throw {"code": 7, "msg": "bad"};
+} catch e {
+    // map display quotes string keys but prints string values unquoted
+    assert(e == "{\"code\": 7, \"msg\": bad}", e);
+    assert(contains(e, "\"code\": 7"), e);
+}
+try { throw {1: "x"}; } catch e { assert(e == "{1: x}", e); }
+
+// --- 2. runtime errors are catchable ---------------------------------
+try { let x = 1 / 0; } catch e { assert(e == "division by zero", e); }
+try { let x = 5 % 0; } catch e { assert(e == "modulo by zero", e); }
+try { let a = [1, 2, 3]; let v = a[5]; } catch e {
+    assert(e == "index 5 out of range (length 3)", e);
+}
+try { let a = [1, 2, 3]; let v = a[-5]; } catch e {
+    assert(contains(e, "out of range"), e);
+    assert(contains(e, "length 3"), e);
+}
+try { let a = [1, 2, 3]; a[5] = 1; } catch e {
+    assert(e == "index 5 out of range (length 3)", e);
+}
+try { let s = "abc"; let v = s[10]; } catch e {
+    assert(e == "index 10 out of range (length 3)", e);
+}
+try { let s = "héllo"; let v = s[9]; } catch e {
+    // length counts characters, not bytes
+    assert(e == "index 9 out of range (length 5)", e);
+}
+try { assert(false, "custom msg"); } catch e {
+    assert(e == "assertion failed: custom msg", e);
+}
+try { assert(false); } catch e { assert(e == "assertion failed", e); }
+try { let m = {"a": 1}; let v = m["zzz"]; } catch e {
+    assert(e == "key not found: zzz", e);
+}
+try { let m = {"a": 1}; let v = m[42]; } catch e {
+    assert(e == "key not found: 42", e);
+}
+try { let m = {"a": 1}; let v = m["no such key"]; } catch e {
+    assert(e == "key not found: no such key", e);
+}
+try { let v = undefined_var_xyz; } catch e {
+    assert(e == "undefined variable 'undefined_var_xyz'", e);
+}
+try { undefined_thing(); } catch e {
+    assert(e == "undefined variable 'undefined_thing'", e);
+}
+try { let n = 5; n(); } catch e { assert(e == "int is not callable", e); }
+try { let n = 5; let v = n[0]; } catch e { assert(e == "int is not indexable", e); }
+try { pop([]); } catch e { assert(e == "pop from empty array", e); }
+try { len(5); } catch e { assert(e == "len expects string or array, got int", e); }
+try { range("a", 1); } catch e { assert(e == "range expects two ints", e); }
+try { let s = "a" - 1; } catch e {
+    assert(e == "cannot subtract string and int", e);
+}
+try { let x = match 99 { 1 => "a" }; } catch e {
+    assert(e == "assertion failed: no matching arm in match", e);
+}
+
+// --- 3. builtins that error inside try --------------------------------
+try { int("abc"); } catch e {
+    assert(e == "cannot convert 'abc' to int", e);
+}
+try { json_parse("{"); } catch e {
+    assert(starts_with(e, "json_parse:"), e);
+    assert(contains(e, "unterminated object"), e);
+    assert(contains(e, "at byte"), e);
+}
+try { json_parse("nope"); } catch e {
+    assert(contains(e, "json_parse: invalid literal"), e);
+}
+// the same builtins succeed without entering the handler
+let json_ok = 0;
+try { json_ok = json_parse("[1, 2]")[1]; } catch e { json_ok = -1; }
+assert(json_ok == 2, str(json_ok));
+let int_ok = 0;
+try { int_ok = int(" 42 "); } catch e { int_ok = -1; }
+assert(int_ok == 42, str(int_ok));
+
+// --- 4. try inside loops with break / continue ------------------------
+let seen = [];
+for i in 0..6 {
+    try {
+        if i == 2 { break; }
+        if i == 1 { continue; }
+        push(seen, str(i));
+    } catch e { push(seen, "caught" + str(i)); }
+}
+assert(join(seen, ",") == "0", join(seen, ","));
+
+// a throw abandons the loop but keeps assignments made before it
+let cnt = 0;
+try {
+    for i in 0..10 {
+        cnt += 1;
+        if i == 3 { throw "stop"; }
+    }
+} catch e { assert(e == "stop", e); }
+assert(cnt == 4, str(cnt));
+
+// the loop index is intact after every caught iteration
+let acc = [];
+for i in 0..4 {
+    try {
+        if i == 1 { throw "one"; }
+        push(acc, str(i));
+    } catch e { push(acc, "c" + str(i)); }
+}
+assert(join(acc, ",") == "0,c1,2,3", join(acc, ","));
+
+// while loop: try/catch on every pass
+let wi = 0;
+let wlog = [];
+while wi < 4 {
+    try {
+        wi += 1;
+        if wi % 2 == 0 { throw "even" + str(wi); }
+        push(wlog, "odd" + str(wi));
+    } catch e { push(wlog, e); }
+}
+assert(join(wlog, ",") == "odd1,even2,odd3,even4", join(wlog, ","));
+
+// --- 5. return from try and from catch --------------------------------
+fn from_try() {
+    try { return "try"; } catch e { return "catch"; }
+}
+fn from_catch() {
+    try { throw "x"; } catch e { return "catch:" + e; }
+}
+fn nested_ret(x) {
+    try {
+        try {
+            if x > 0 { return "nested-try"; }
+            throw "neg";
+        } catch e { return "inner-catch:" + e; }
+    } catch e2 { return "outer-catch:" + e2; }
+    return "end";
+}
+assert(from_try() == "try");
+assert(from_catch() == "catch:x");
+assert(nested_ret(1) == "nested-try");
+assert(nested_ret(-1) == "inner-catch:neg");
+// both handlers are gone after those returns
+let after_ret = "";
+try { throw "after-nested-ret"; } catch e { after_ret = e; }
+assert(after_ret == "after-nested-ret", after_ret);
+
+// --- 6. nested try with rethrow ---------------------------------------
+let re = "";
+try {
+    try { throw "orig"; } catch e { throw e; }
+} catch e2 { re = e2; }
+assert(re == "orig", re);
+
+let wrapped = "";
+try {
+    try {
+        throw "deep";
+    } catch e {
+        wrapped = "inner-saw:" + e;
+        throw "wrapped:" + e;
+    }
+} catch e2 {
+    wrapped = wrapped + "|outer-saw:" + e2;
+}
+assert(wrapped == "inner-saw:deep|outer-saw:wrapped:deep", wrapped);
+
+try {
+    try { throw 7; } catch e { throw e + "!"; }
+} catch e2 { assert(e2 == "7!", e2); }
+
+// --- 7. errors cross function frames ---------------------------------
+fn boom(x) {
+    if x > 2 { throw f"too big: {x}"; }
+    return x;
+}
+let across = "";
+try { boom(1); boom(5); } catch e { across = e; }
+assert(across == "too big: 5", across);
+
+fn bad_index() { let a = [1]; return a[3]; }
+try { bad_index(); } catch e { assert(contains(e, "out of range"), e); }
+
+// recursive try: the innermost frame catches first
+fn rec2(n) {
+    try {
+        if n == 0 { throw "deep"; }
+        return rec2(n - 1);
+    } catch e {
+        return "caught-at-" + str(n) + ":" + e;
+    }
+}
+assert(rec2(3) == "caught-at-0:deep", rec2(3));
+
+// return path through recursion cleans deeper handlers
+fn rec3(n) {
+    if n == 0 { return "bottom"; }
+    try {
+        let r = rec3(n - 1);
+        if n == 3 { throw "at3"; }
+        return r;
+    } catch e {
+        return "caught" + str(n) + ":" + e;
+    }
+}
+assert(rec3(3) == "caught3:at3", rec3(3));
+
+// --- 8. catch variable shadowing -------------------------------------
+let e = "outer";
+try { throw "inner"; } catch e { assert(e == "inner", e); }
+assert(e == "outer", e);
+
+let ge = "global";
+fn shadow_global() {
+    try { throw "local"; } catch ge { return ge; }
+}
+assert(shadow_global() == "local");
+assert(ge == "global", ge);
+
+let sh = "";
+try {
+    try { throw "deep"; } catch e { sh = "inner-saw:" + e; throw "wrapped:" + e; }
+} catch e {
+    sh = sh + "|outer-saw:" + e;
+}
+assert(sh == "inner-saw:deep|outer-saw:wrapped:deep", sh);
+
+// --- 9. message content checks ---------------------------------------
+try {
+    throw "prefix: detail here";
+} catch err {
+    assert(contains(err, "detail"));
+    assert(!contains(err, "missing"));
+    assert(starts_with(err, "prefix:"));
+    assert(ends_with(err, "here"));
+    assert(f"err={err}" == "err=prefix: detail here", f"err={err}");
+    assert(str(err) == err);
+    assert(len(err) == 19, str(len(err)));
+}
+
+// --- 10. try/catch in closures ---------------------------------------
+let catcher = fn() {
+    try { throw "inside-closure"; } catch e { return "handled:" + e; }
+};
+assert(catcher() == "handled:inside-closure");
+
+// a closure that throws is caught by the caller's try
+let safe = fn(f) {
+    try { return f(); } catch e { return "wrapper-caught:" + e; }
+};
+assert(safe(fn() { return "fine"; }) == "fine");
+assert(safe(fn() { throw "closure-boom"; }) == "wrapper-caught:closure-boom");
+assert(safe(fn() { return 1 / 0; }) == "wrapper-caught:division by zero");
+
+// try in a closure created inside a loop
+let results = [];
+for i in 0..3 {
+    let f = fn(x) {
+        try {
+            if x == 2 { throw "two"; }
+            return "ok" + str(x);
+        } catch e { return "err" + str(x) + ":" + e; }
+    };
+    push(results, f(i));
+}
+assert(join(results, ",") == "ok0,ok1,err2:two", join(results, ","));
+
+// --- 11. try/catch reached from a match arm --------------------------
+// `try` is a statement, not an expression, so an arm cannot hold one
+// directly; a helper or an IIFE carries it.
+fn arm(x) {
+    try {
+        if x == "k" { return "key"; }
+        throw "no-arm:" + x;
+    } catch e { return "err:" + e; }
+}
+assert(match "k" { "k" => arm("k"), _ => arm("other") } == "key");
+assert(match "z" { "k" => arm("k"), _ => arm("z") } == "err:no-arm:z");
+
+fn pick(n) {
+    return match n {
+        1 => (fn() { try { throw "arm1"; } catch e { return "arm1:" + e; } })(),
+        _ => (fn() { try { return "arm-default"; } catch e { return "arm-catch"; } })(),
+    };
+}
+assert(pick(1) == "arm1:arm1");
+assert(pick(2) == "arm-default");
+
+// --- 12. state assigned before a throw survives the catch -------------
+let kept = 0;
+let arr = [1];
+try {
+    kept = 5;
+    push(arr, 2);
+    throw "after-assign";
+} catch err {
+    assert(kept == 5, str(kept));
+    assert(len(arr) == 2, str(len(arr)));
+    assert(err == "after-assign", err);
+}
+assert(kept == 5);
+assert(len(arr) == 2);
+
+// an error thrown from catch reaches the outer handler
+let fin = "";
+try {
+    try { throw "first"; } catch e { throw "second:" + e; }
+} catch e2 { fin = e2; }
+assert(fin == "second:first", fin);
+
+// --- 13. quirks ------------------------------------------------------
+// float division by zero does NOT raise; it yields inf
+let fdiv = 0.0;
+let raised = false;
+try { fdiv = 1.0 / 0.0; } catch e { raised = true; }
+assert(!raised, "float division by zero should not raise");
+assert(str(fdiv) == "inf", str(fdiv));
+
+// map get() is total, map index is not
+let m = {"a": 1};
+assert(get(m, "zzz") == nil, "get returns nil for a missing key");
+try { let v = m["zzz"]; } catch e { assert(e == "key not found: zzz", e); }
+
+// negative indexes are valid, not errors
+let a3 = [10, 20, 30];
+assert(a3[-1] == 30);
+assert(a3[-3] == 10);
+
+// catch does not run when the body succeeds
+let ran = false;
+try { let x = 1; } catch e { ran = true; }
+assert(!ran);
+
+// --- 14. errors in sub-expressions -----------------------------------
+try {
+    let a = [1, 2, 3];
+    let v = a[0] + a[9] * 2;
+} catch e {
+    assert(contains(e, "out of range"), e);
+    assert(1 + 1 == 2, "arithmetic after unwind");
+}
+try { let mm = {"a": 1}; let v = mm[1 / 0]; } catch e {
+    assert(e == "division by zero", e);
+}
+fn two_args(a, b) { return a + b; }
+try { two_args(1, 1 / 0); } catch e { assert(e == "division by zero", e); }

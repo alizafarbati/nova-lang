@@ -1,0 +1,88 @@
+// report_gen.nova (v0.8) - data maps -> a markdown findings report.
+// Every timestamp is FIXED (no clock), sections follow a fixed severity
+// order, and table columns are padded with pad_left/pad_right so the
+// markdown lines up in a monospace viewer.
+// Exercises: arrays of maps, maps as indexes, time_format on fixed stamps,
+// pad_left, pad_right, repeat, plural, commafy, sort.
+
+let START = 1700000000;   // fixed epoch: 2023-11-14 22:13:20 UTC
+
+let findings = [
+    {"sev": "high", "title": "cache poisoning", "host": "edge-1", "found": START, "lines": 1200},
+    {"sev": "low", "title": "verbose banner", "host": "web-2", "found": START + 90, "lines": 15},
+    {"sev": "medium", "title": "idor on /orders", "host": "api-1", "found": START + 3700, "lines": 340},
+    {"sev": "critical", "title": "auth bypass", "host": "api-1", "found": START + 61, "lines": 21000},
+    {"sev": "info", "title": "hsts missing", "host": "web-2", "found": START + 900, "lines": 3}
+];
+
+let SEVERITY = ["critical", "high", "medium", "low", "info"];   // fixed order
+
+// Group findings by severity and collect totals in one pass.
+let groups = {};
+let hosts = {};
+let total_lines = 0;
+for f in findings {
+    let s = f["sev"];
+    if !has(groups, s) { groups[s] = []; }
+    push(groups[s], f);
+    hosts[f["host"]] = true;
+    total_lines += f["lines"];
+}
+
+// ---- renderers ----------------------------------------------------------
+let widths = [8, 6, 17, 19, 7];
+
+fn table_row(cells) {
+    let out = "|";
+    for i, c in cells {
+        if i == 4 {
+            out += " " + pad_left(c, widths[i]) + " |";    // numbers right-aligned
+        } else {
+            out += " " + pad_right(c, widths[i]) + " |";
+        }
+    }
+    return out;
+}
+
+fn rule() {
+    let out = "|";
+    for w in widths { out += repeat("-", w + 2) + "|"; }
+    return out;
+}
+
+// ---- assemble -----------------------------------------------------------
+let doc = [];
+push(doc, "# Findings Report");
+push(doc, "");
+push(doc, format("{} across {} · {} lines touched",
+    plural(len(findings), "finding"), plural(len(hosts), "host"), commafy(total_lines)));
+push(doc, "");
+push(doc, table_row(["severity", "host", "finding", "found (UTC)", "lines"]));
+push(doc, rule());
+for sev in SEVERITY {
+    if !has(groups, sev) { continue; }
+    for f in groups[sev] {
+        let when = time_format(f["found"], "%Y-%m-%d %H:%M:%S");
+        push(doc, table_row([f["sev"], f["host"], f["title"], when, commafy(f["lines"])]));
+    }
+}
+
+// Timeline: fixed stamps sorted ascending, with the offset from START.
+push(doc, "");
+push(doc, "## Timeline");
+push(doc, "");
+let title_of = {};
+let stamps = [];
+for f in findings {
+    title_of[str(f["found"])] = f["title"];
+    push(stamps, f["found"]);
+}
+for t in sort(stamps) {
+    push(doc, format("- `{}` (+{}s) {}", time_format(t, "%H:%M:%S"), t - START, title_of[str(t)]));
+}
+
+push(doc, "");
+push(doc, format("_window: {} .. {} UTC_",
+    time_format(START, "%H:%M:%S"), time_format(START + 3700, "%H:%M:%S")));
+
+print(join(doc, "\n"));

@@ -1,0 +1,61 @@
+// regex_logs.nova (v0.6) - mine simulated access logs with regex.
+// Exercises: re_match to validate, re_groups for fields, re_find_all to
+// harvest every IP, re_replace to redact, maps to count by level/path.
+
+let log_text = join([
+    "2026-12-23 10:01:22 INFO GET /api/users 10.0.0.5 200 12ms",
+    "2026-12-23 10:01:25 WARN POST /api/orders 10.0.0.7 429 31ms",
+    "2026-12-23 10:01:31 ERROR GET /api/users/42 10.0.0.9 500 87ms",
+    "2026-12-23 10:02:02 INFO GET /api/users 10.0.0.5 200 9ms",
+    "2026-12-23 10:02:14 ERROR POST /api/orders 10.0.0.7 503 120ms",
+    "2026-12-23 10:02:40 INFO GET /assets/app.js 10.0.0.11 200 4ms",
+    "this line does not match the pattern",
+    "2026-12-23 10:03:01 WARN GET /api/reports 10.0.0.13 404 22ms"
+], "\n");
+
+// groups: 1 date, 2 time, 3 level, 4 method, 5 path, 6 ip, 7 status, 8 ms
+let pat = "^(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2}:\\d{2}) (INFO|WARN|ERROR) (\\w+) (\\S+) (\\d+\\.\\d+\\.\\d+\\.\\d+) (\\d+) (\\d+)ms$";
+let ip_pat = "\\d+\\.\\d+\\.\\d+\\.\\d+";
+
+let by_level = {};
+let by_path = {};
+let by_class = {};
+let malformed = 0;
+let log_lines = lines(log_text);
+
+print("== parsed entries ==");
+for line in log_lines {
+    if !re_match(pat, line) {
+        malformed += 1;
+        continue;
+    }
+    let g = re_groups(pat, line);       // [full, date, time, level, ...]
+    let level = g[3];
+    let path = g[5];
+    let status = int(g[7]);
+    by_level[level] = get(by_level, level, 0) + 1;
+    by_path[path] = get(by_path, path, 0) + 1;
+    let cls = str(status / 100) + "xx";
+    by_class[cls] = get(by_class, cls, 0) + 1;
+    print(f"  {level} {pad_right(g[4], 4)} {pad_right(path, 16)} {g[6]} {status}");
+}
+
+print(f"== by level ==  (malformed lines: {malformed})");
+for k in sort(keys(by_level)) { print(f"  {pad_right(k, 6)} {by_level[k]}"); }
+
+print("== by path ==");
+for k in sort(keys(by_path)) { print(f"  {pad_right(k, 18)} {by_path[k]}"); }
+
+print("== status classes ==");
+for k in sort(keys(by_class)) { print(f"  {k}: {by_class[k]}"); }
+
+print("== all IP occurrences ==");
+print("  " + str(re_find_all(ip_pat, log_text)));
+
+print("== unique IPs (sorted) ==");
+let ips = {};
+for ip in re_find_all(ip_pat, log_text) { ips[ip] = true; }
+print("  " + str(sort(keys(ips))));
+
+print("== redacted sample ==");
+print("  " + re_replace(ip_pat, log_lines[0], "<ip>"));

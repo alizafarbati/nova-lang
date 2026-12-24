@@ -1,0 +1,69 @@
+// todo_app.nova (v0.6) - todo list: struct + map store + closures + match.
+//   Task   : record (a map) with a default field
+//   store  : id -> Task, shared by reference between the closures
+//   seq    : {"n": 0} counter - maps are reference values, ints are not
+//   match  : one status marker per task
+//   export : sorted ids -> array of Task maps -> json_stringify
+
+struct Task { id, title, done = false };
+
+let store = {};
+let seq = {"n": 0};
+
+// Closures capture `store` and `seq` (maps: reference values), so their
+// content mutations are visible to every other closure and the caller.
+let add = fn(title) {
+    seq["n"] += 1;
+    let id = "T" + str(seq["n"]);
+    store[id] = Task(id, title, false);
+    return id;
+};
+
+let toggle = fn(id) {
+    if !has(store, id) { throw f"no task with id {id}"; }
+    store[id].done = !store[id].done;
+    return store[id].done;
+};
+
+let remove = fn(id) {
+    return del(store, id);
+};
+
+let status = fn(task) {
+    return match task.done {
+        true => "[x]",
+        false => "[ ]",
+        _ => "[?]"
+    };
+};
+
+// Sorted keys keep the listing deterministic (map iteration is insertion order).
+let list = fn() {
+    let rows = [];
+    for id in sort(keys(store)) {
+        let t = store[id];
+        push(rows, format("{} {} {}", status(t), pad_right(t.id, 3), t.title));
+    }
+    return rows;
+};
+
+let export_json = fn() {
+    let items = [];
+    for id in sort(keys(store)) { push(items, store[id]); }
+    return json_stringify(items);
+};
+
+let ids = [add("write the lexer"), add("add goldens"), add("ship 0.6")];
+toggle(ids[0]);
+toggle(ids[2]);
+toggle(ids[2]);            // toggled back off
+try { toggle("T99"); } catch e { print("  !! " + e); }
+
+print("== todo ==");
+for row in list() { print("  " + row); }
+
+let open = filter(values(store), fn(t) { !t.done; });
+print(format("== {} of {} ==", len(open), plural(len(values(store)), "task")));
+
+print("== export ==");
+print(export_json());

@@ -1,0 +1,44 @@
+// Task 52 -- constants: scalars, computed consts and const containers driving a grade table.
+const TITLE = "score bands";
+const WIDTH = 12;
+const BANDS = [
+    {"name": "fail", "min": 0},
+    {"name": "pass", "min": 50},
+    {"name": "merit", "min": 70},
+    {"name": "distinction", "min": 85}
+];
+const SEP = repeat("-", WIDTH * 2);
+
+fn band(score) {
+    let label = "fail";
+    for b in BANDS {
+        if score >= b["min"] {
+            label = b["name"];
+        }
+    }
+    return label;
+}
+
+fn row(label, value) {
+    return pad_right(label, WIDTH) + pad_left(str(value), WIDTH);
+}
+
+print(TITLE);
+print(SEP);
+for b in BANDS {
+    print(row(b["name"], ">=" + str(b["min"]) + " -> " + band(b["min"] + 7)));
+}
+print(SEP);
+
+let scores = [42, 55, 71, 88, 93];
+let counts = {};
+for s in scores {
+    let b = band(s);
+    counts[b] = has(counts, b) ? counts[b] + 1 : 1;
+}
+for b in BANDS {
+    if has(counts, b["name"]) {
+        print(row(b["name"], counts[b["name"]]));
+    }
+}
+print(row("total", len(scores)));

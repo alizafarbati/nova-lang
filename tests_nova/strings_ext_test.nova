@@ -1,0 +1,165 @@
+// Extended string builtin coverage: split/join, case, trim, replace, search,
+// slicing, char helpers, repetition, line/word splitting, padding, counting,
+// classification and truncation. Edge cases: empty strings, missing needles,
+// indices past the end, negative starts, zero repetition.
+
+// split
+assert(split("a,b,c", ",") == ["a", "b", "c"]);
+assert(split("a,b,,c", ",") == ["a", "b", "", "c"], "empty fields are kept");
+assert(split("", ",") == [""], "empty string splits into one empty field");
+assert(split("abc", ",") == ["abc"], "no separator means one field");
+assert(split("ab", "b") == ["a", ""], "trailing separator leaves an empty tail");
+assert(split(",a", ",") == ["", "a"], "leading separator leaves an empty head");
+assert(split("a::b", "::") == ["a", "b"], "multi-char separator");
+
+// join
+assert(join(["a", "b", "c"], "-") == "a-b-c");
+assert(join([], "-") == "", "joining no elements is empty");
+assert(join(["x"], ",") == "x");
+assert(join([1, 2, 3], ",") == "1,2,3", "elements convert with display()");
+assert(join([true, nil], "|") == "true|nil");
+
+// upper / lower
+assert(upper("abc") == "ABC");
+assert(upper("") == "");
+assert(lower("ABC") == "abc");
+assert(lower("") == "");
+assert(lower(upper("MiXeD 123")) == "mixed 123");
+
+// trim family
+assert(trim("  hi  ") == "hi");
+assert(trim("\t\r\n x \n") == "x");
+assert(trim("   ") == "");
+assert(trim("a b") == "a b");
+assert(trim_start("  x  ") == "x  ");
+assert(trim_start("x  ") == "x  ");
+assert(trim_end("  x  ") == "  x");
+assert(trim_end("  x") == "  x");
+assert(trim("\r\n") == "");
+
+// replace
+assert(replace("banana", "na", "NA") == "baNANA", "every occurrence is replaced");
+assert(replace("abc", "z", "!") == "abc");
+assert(replace("abc", "", "-") == "-a-b-c-", "empty needle inserts around every char");
+assert(replace("hello", "l", "ll") == "hellllo");
+
+// contains / starts_with / ends_with
+assert(contains("hello", "ell"));
+assert(contains("hello", "hello"));
+assert(!contains("hello", "z"));
+assert(contains([1, 2, 3], 2), "array form compares elements");
+assert(!contains([1, 2, 3], 9));
+assert(starts_with("hello", "he"));
+assert(starts_with("hello", "hello"));
+assert(!starts_with("hello", "lo"));
+assert(ends_with("hello", "lo"));
+assert(ends_with("hello", "hello"));
+assert(!ends_with("hello", "he"));
+
+// index_of
+assert(index_of("banana", "na") == 2, "char index of first occurrence");
+assert(index_of("banana", "a") == 1);
+assert(index_of("abc", "z") == -1, "not found is -1");
+assert(index_of([10, 20, 30], 20) == 1, "array form returns element index");
+assert(index_of([10, 20], 99) == -1);
+
+// substr: optional len, negative start, clamping
+assert(substr("hello", 1) == "ello");
+assert(substr("hello", 0) == "hello");
+assert(substr("hello", 1, 3) == "ell");
+assert(substr("hello", -3) == "llo", "negative start counts from the end");
+assert(substr("hello", -3, 2) == "ll", "len applies after the negative start");
+assert(substr("hello", 3, 99) == "lo", "len is clamped to the end");
+assert(substr("hello", 9) == "", "start past the end is empty");
+assert(substr("hello", 0, 0) == "");
+
+// chars / ord / chr
+assert(chars("abc") == ["a", "b", "c"]);
+assert(chars("") == []);
+assert(ord("A") == 65);
+assert(ord("abc") == 97, "ord looks at the first char");
+assert(chr(65) == "A");
+assert(chr(122) == "z");
+assert(chr(ord("q")) == "q");
+
+// repeat
+assert(repeat("ab", 3) == "ababab");
+assert(repeat("x", 1) == "x");
+assert(repeat("x", 0) == "", "zero repetitions is empty");
+assert(repeat("", 5) == "");
+
+// lines
+assert(lines("a\nb") == ["a", "b"]);
+assert(lines("a\nb\n") == ["a", "b"], "a trailing newline is dropped");
+assert(lines("a\r\nb") == ["a", "b"], "carriage returns are stripped");
+assert(lines("a\n\nb") == ["a", "", "b"], "interior empty lines are kept");
+assert(lines("") == []);
+assert(lines("single") == ["single"]);
+
+// split_whitespace
+assert(split_whitespace("  a  b\tc\n ") == ["a", "b", "c"]);
+assert(split_whitespace("") == []);
+assert(split_whitespace("one") == ["one"]);
+assert(split_whitespace(" a ") == ["a"]);
+
+// split_once
+assert(split_once("a=b=c", "=") == ["a", "b=c"], "only the first separator splits");
+assert(split_once("=x", "=") == ["", "x"]);
+assert(split_once("abc", "=") == nil, "nil when the separator is missing");
+assert(split_once("a::b", "::") == ["a", "b"]);
+
+// pad_left / pad_right
+assert(pad_left("42", 5, "0") == "00042");
+assert(pad_left("x", 3) == "  x", "default pad is a space");
+assert(pad_left("x", 5, "ab") == "ababx", "pad is repeated then truncated");
+assert(pad_left("abc", 2) == "abc", "width <= length leaves it unchanged");
+assert(pad_right("x", 3) == "x  ");
+assert(pad_right("x", 5, "ab") == "xabab");
+assert(pad_right("abc", 3) == "abc");
+
+// count
+assert(count("banana", "na") == 2);
+assert(count("aaa", "aa") == 1, "matches are non-overlapping");
+assert(count("abc", "z") == 0);
+assert(count("", "a") == 0);
+
+// find_last
+assert(find_last("banana", "na") == 4);
+assert(find_last("abc", "z") == -1);
+assert(find_last("abc", "") == 3, "empty needle yields the char length");
+
+// character classification
+assert(is_digit("123"));
+assert(!is_digit("12a"));
+assert(!is_digit(""), "empty string is not digits");
+assert(is_alpha("abc"));
+assert(!is_alpha("abc1"));
+assert(!is_alpha(""));
+assert(is_alnum("abc123"));
+assert(!is_alnum("ab-1"));
+assert(!is_alnum(""));
+assert(is_space(" \t\n"));
+assert(!is_space(""));
+assert(!is_space(" a"));
+assert(is_upper("ABC"));
+assert(!is_upper("ABc"));
+assert(!is_upper("A1"), "digits make is_upper false");
+assert(!is_upper(""));
+assert(is_lower("abc"));
+assert(!is_lower("aBc"));
+assert(!is_lower("a1"));
+assert(!is_lower(""));
+
+// capitalize
+assert(capitalize("hello") == "Hello");
+assert(capitalize("a") == "A");
+assert(capitalize("") == "");
+assert(capitalize("hello world") == "Hello world", "only the first char changes");
+assert(capitalize("ABC") == "ABC");
+
+// truncate
+assert(truncate("hello", 5) == "hello", "exactly max chars is unchanged");
+assert(truncate("hello!", 5) == "hello...", "long input keeps max chars then ...");
+assert(truncate("hi", 5) == "hi");
+assert(truncate("", 3) == "");
+assert(truncate("abc", 0) == "...");

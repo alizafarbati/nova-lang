@@ -1,0 +1,47 @@
+// Task 32 -- retry a flaky operation with a bounded loop.
+fn make_flaky(fail_times) {
+    let calls = [0];
+    return fn(n) {
+        calls[0] += 1;
+        if calls[0] <= fail_times {
+            throw f"attempt {calls[0]} failed";
+        }
+        return n * n;
+    };
+}
+
+fn retry(f, n, max_tries) {
+    let last = "";
+    for attempt in 1..=max_tries {
+        try {
+            return [f(n), attempt];
+        } catch e {
+            last = e;
+            print(f"  try {attempt}: {e}");
+        }
+    }
+    throw f"gave up after {max_tries} tries (last: {last})";
+}
+
+let f2 = make_flaky(2);
+let r2 = retry(f2, 6, 4);
+print(f"f2(6) = {r2[0]} on attempt {r2[1]}");
+
+let f9 = make_flaky(9);
+try {
+    retry(f9, 6, 3);
+} catch e {
+    print("outer: " + e);
+}
+
+// retry a plain closure that recovers on its third call
+let total = [0];
+let f = fn(n) {
+    total[0] += 1;
+    if total[0] < 3 {
+        throw "transient";
+    }
+    return n + 100;
+};
+let res = retry(f, 5, 5);
+print(f"res = {res[0]} after {res[1]} attempts, {total[0]} calls");

@@ -1,0 +1,139 @@
+// Destructuring `let` (v0.7): array patterns [a, b] and map patterns {x, y}.
+// Patterns are flat and shallow: no nesting, no rest, no defaults.
+//
+// Parse errors (documented, not assertable at runtime):
+//   let [a, [b, c]] = [1, [2, 3]];  -> error: expected identifier, found LBracket
+//   for [a, b] in pairs { ... }     -> error: expected identifier, found LBracket
+//   const [a, b] = [1, 2];          -> error: expected identifier, found LBracket
+// Shape mismatches are RUNTIME errors, so they are caught and asserted below.
+
+// --- array patterns
+let [a, b] = [10, 20];
+assert(a == 10 && b == 20);
+let [only] = [1, 2, 3];
+assert(only == 1, "extra elements are ignored");
+let [x, y, z] = [1, 2, 3, 4, 5];
+assert(x == 1 && y == 2 && z == 3);
+let [] = [];
+let [] = [1, 2];
+let [t1, t2,] = [7, 8];
+assert(t1 == 7 && t2 == 8, "trailing comma");
+let [solo,] = [9];
+assert(solo == 9);
+let [i1, s1, f1] = [1, "two", 3.5];
+assert(type(i1) == "int" && type(s1) == "string" && type(f1) == "float");
+assert(s1 == "two");
+let [sum_a, sum_b] = [1 + 1, 2 * 3];
+assert(sum_a == 2 && sum_b == 6);
+// destructured names are ordinary variables
+a = 99;
+assert(a == 99);
+
+// --- map patterns (bind by KEY name, pattern order irrelevant)
+let {name, age} = {"name": "ada", "age": 36, "extra": true};
+assert(name == "ada" && age == 36);
+let {yy, xx} = {"xx": 1, "yy": 2};
+assert(xx == 1 && yy == 2, "keys bind by name, not position");
+let {} = {};
+let {} = {"z": 9};
+let {dup, dup} = {"dup": 9};
+assert(dup == 9);
+
+// --- inside function bodies
+fn pair() { return [3, 4]; }
+fn body() {
+    let [p, q] = pair();
+    let m = {"sum": p + q};
+    let {sum} = m;
+    return sum;
+}
+assert(body() == 7);
+
+fn destructure_map_param(m) {
+    let {width, height} = m;
+    return width * height;
+}
+assert(destructure_map_param({"width": 3, "height": 4}) == 12);
+
+fn shadow_existing() {
+    let a = 1;
+    let [a, b] = [5, 6];
+    return a + b;
+}
+assert(shadow_existing() == 11);
+
+fn in_block() {
+    let r = 0;
+    if true {
+        let [p, q] = [2, 3];
+        r = p * q;
+    }
+    return r;
+}
+assert(in_block() == 6);
+
+fn nested_fn_destructure() {
+    fn inner() { return {"k": [7, 8]}; }
+    let {k} = inner();
+    let [u, v] = k;
+    return u + v;
+}
+assert(nested_fn_destructure() == 15);
+
+// --- inside for-loop bodies
+let pairs = [[1, 2], [3, 4], [5, 6]];
+let total = 0;
+for pr in pairs {
+    let [p, q] = pr;
+    total += p + q;
+}
+assert(total == 21);
+let maps = [{"id": 1, "tag": "a"}, {"id": 2, "tag": "b"}];
+let tags = [];
+for m in maps {
+    let {id, tag} = m;
+    push(tags, str(id) + tag);
+}
+assert(join(tags, ",") == "1a,2b");
+let idxs = [];
+for i, pr in pairs {
+    let [p, q] = pr;
+    push(idxs, str(i) + ":" + str(p) + str(q));
+}
+assert(join(idxs, ",") == "0:12,1:34,2:56");
+
+// --- the RHS is evaluated exactly once
+let evals = 0;
+fn make_pair() { evals += 1; return [1, 2]; }
+let [m1, m2] = make_pair();
+assert(evals == 1 && m1 == 1 && m2 == 2);
+let mev = 0;
+fn make_map() { mev += 1; return {"ma": 1, "mb": 2}; }
+let {ma, mb} = make_map();
+assert(mev == 1 && ma == 1 && mb == 2);
+
+// --- runtime error cases (caught)
+let d1 = "";
+try { let [x1, y1] = [1]; } catch e { d1 = e; }
+assert(d1 == "cannot destructure array of length 1 into 2 element(s)", d1);
+let d2 = "";
+try { let {missing} = {"present": 1}; } catch e { d2 = e; }
+assert(d2 == "key not found: missing", d2);
+let d3 = "";
+try { let {w1} = [1]; } catch e { d3 = e; }
+assert(d3 == "cannot destructure array as map", d3);
+let d4 = "";
+try { let [v1] = "ab"; } catch e { d4 = e; }
+assert(d4 == "cannot destructure string as array", d4);
+let d5 = "";
+try { let [u1] = []; } catch e { d5 = e; }
+assert(d5 == "cannot destructure array of length 0 into 1 element(s)", d5);
+let d6 = "";
+try { let [n1] = nil; } catch e { d6 = e; }
+assert(d6 == "cannot destructure nil as array", d6);
+let d7 = "";
+try { let {p1} = 5; } catch e { d7 = e; }
+assert(d7 == "cannot destructure int as map", d7);
+let d8 = "";
+try { let {wrong} = {"right": 1}; } catch e { d8 = e; }
+assert(d8 == "key not found: wrong", "the pattern name IS the key: " + d8);

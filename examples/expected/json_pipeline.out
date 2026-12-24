@@ -1,0 +1,31 @@
+raw json_valid    : true
+problems          : 0
+compact           : {"id":"ORD-7","customer":"Ada Lovelace","tags":["vip","beta"],"lines":[{"sku":"KB-1","qty":2,"line_total":99.0},{"sku":"HD-3","qty":1,"line_total":120}],"total":219.0,"item_count":2}
+pretty            :
+{
+  "id": "ORD-7",
+  "customer": "Ada Lovelace",
+  "tags": [
+    "vip",
+    "beta"
+  ],
+  "lines": [
+    {
+      "sku": "KB-1",
+      "qty": 2,
+      "line_total": 99.0
+    },
+    {
+      "sku": "HD-3",
+      "qty": 1,
+      "line_total": 120
+    }
+  ],
+  "total": 219.0,
+  "item_count": 2
+}
+roundtrip         : true
+
+broken json_valid : false
+broken error      : parse failed: json_parse: expected ',' or ']' in array at byte 30
+broken problems   : [missing id, missing items]

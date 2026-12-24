@@ -1,0 +1,23 @@
+// regex_scan.nova - re_find_all over a generated log blob (v0.6 feature set).
+// Builds 600 log lines through an imported helper, then scans the blob with four
+// patterns for several rounds.
+// Prints one deterministic checksum line.
+
+import "lib/loggen.nova";
+
+let lines = [];
+for i in 0..600 {
+    push(lines, lg_line(i));
+}
+let log = join(lines, "\n");
+
+let hits = 0;
+let rounds = 20;
+for r in 0..rounds {
+    hits += len(re_find_all("[0-9]+", log));
+    hits += len(re_find_all("[A-Z]+", log));
+    hits += len(re_find_all("status=[0-9]{3}", log));
+    hits += len(re_find_all("path=/[a-z0-9/]+", log));
+}
+
+print(f"regex_scan bytes={len(log)} rounds={rounds} hits={hits}");

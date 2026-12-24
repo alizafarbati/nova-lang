@@ -1,0 +1,17 @@
+// Towers of Hanoi — 4 discs, prints every move and the total count.
+
+let moves = 0;
+
+fn hanoi(n, from, to, via) {
+    if n == 0 {
+        return;
+    }
+    hanoi(n - 1, from, via, to);
+    moves += 1;
+    print("move " + str(moves) + ": disk " + str(n) + " " + from + " -> " + to);
+    hanoi(n - 1, via, to, from);
+}
+
+hanoi(4, "A", "C", "B");
+print("total moves:", moves);
+assert(moves == 15, "2^4 - 1 moves");

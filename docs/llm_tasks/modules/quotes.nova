@@ -1,0 +1,45 @@
+// quotes.nova -- quote data and tag queries for task 30.
+let QUOTES_VERSION = "quotes 1.0";
+
+let QUOTES = [
+    {"text": "Simplicity is prerequisite for reliability.", "author": "E. Dijkstra", "tags": ["design", "clarity"]},
+    {"text": "Premature optimization is the root of all evil.", "author": "D. Knuth", "tags": ["performance", "design"]},
+    {"text": "There are two hard things in computer science: cache invalidation and naming things.", "author": "P. Karlton", "tags": ["humor", "design"]},
+    {"text": "Make it work, make it right, make it fast.", "author": "K. Beck", "tags": ["clarity", "performance"]},
+];
+
+fn quote_authors() {
+    return map(QUOTES, fn(q) { q["author"]; });
+}
+
+fn count_tag(tag) {
+    let n = 0;
+    for q in QUOTES {
+        if contains(q["tags"], tag) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn all_tags() {
+    let seen = {};
+    for q in QUOTES {
+        for t in q["tags"] {
+            seen[t] = 1;
+        }
+    }
+    let ts = keys(seen);
+    sort(ts);
+    return ts;
+}
+
+fn longest_text() {
+    let best = "";
+    for q in QUOTES {
+        if len(q["text"]) > len(best) {
+            best = q["text"];
+        }
+    }
+    return best;
+}

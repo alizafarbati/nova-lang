@@ -1,0 +1,37 @@
+// Math builtins: abs, min, max.
+assert(abs(-5) == 5);
+assert(abs(5) == 5);
+assert(abs(0) == 0);
+assert(type(abs(-5)) == "int", "int stays int");
+assert(abs(-5.5) == 5.5);
+assert(type(abs(-5.5)) == "float", "float stays float");
+assert(abs(0.0) == 0.0);
+assert(abs(-0.25) == 0.25);
+assert(type(abs(0)) == "int");
+
+assert(min(3, 5) == 3);
+assert(min(5, 3) == 3);
+assert(min(4, 4) == 4);
+assert(min(-2, -9) == -9);
+assert(type(min(3, 5)) == "int");
+assert(min(3, 2.5) == 2.5, "mixed numeric");
+assert(type(min(3, 2.5)) == "float");
+assert(min(2, 2.0) == 2);
+assert(type(min(2, 2.0)) == "float", "tie yields the float operand");
+assert(max(3, 5) == 5);
+assert(max(5, 3) == 5);
+assert(max(-2, -9) == -2);
+assert(max(1.5, 2) == 2);
+assert(max(2, 1.5) == 2);
+assert(max(2, 2.0) == 2);
+assert(type(max(2, 2.0)) == "float");
+
+assert(min([4, 2, 8]) == 2, "min of an array");
+assert(max([4, 2, 8]) == 8, "max of an array");
+assert(min([7]) == 7);
+assert(max([7]) == 7);
+assert(min([-3, -7, 0]) == -7);
+assert(max([1.5, 0.5, 2.5]) == 2.5);
+assert(min([1, 2.5, 0.5]) == 0.5);
+assert(max([1, 2.5, 0.5]) == 2.5);
+assert(max([-1, -2]) == -1);

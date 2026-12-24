@@ -1,0 +1,63 @@
+// closure_pipeline.nova (v0.5) - closure factories, composition,
+// and a map/filter/reduce pipeline assembled from them.
+
+// ---- factories: every call captures its own constant -------------------
+fn adder(n) { return fn(x) { x + n; }; }
+fn scaler(k) { return fn(x) { x * k; }; }
+fn clamp_lo(lo) { return fn(x) { x < lo ? lo : x; }; }
+
+// ---- composition --------------------------------------------------------
+fn compose(f, g) { return fn(x) { f(g(x)); }; }   // g first, then f
+fn pipe(f, g) { return fn(x) { g(f(x)); }; }      // f first, then g
+
+fn pipeline(fns) {
+    // fold a list of unary fns into one, applied left to right
+    return reduce(fns, fn(x) { x; }, fn(acc, f) { pipe(acc, f); });
+}
+
+let normalize = pipeline([scaler(2), adder(10), clamp_lo(0)]);
+print("normalize(5)   = " + str(normalize(5)));
+print("normalize(-9)  = " + str(normalize(-9)));
+
+let inc = adder(1);
+let dbl = scaler(2);
+let inc_then_dbl = compose(dbl, inc);
+let dbl_then_inc = compose(inc, dbl);
+print("inc_then_dbl(5) = " + str(inc_then_dbl(5)));
+print("dbl_then_inc(5) = " + str(dbl_then_inc(5)));
+
+// ---- map / filter / reduce over data ------------------------------------
+let words = ["  Nova ", "", "vm", "  ", "bytecode", "closure", ""];
+let cleaned = filter(words, fn(w) { len(trim(w)) > 0; });
+let lengths = map(cleaned, fn(w) { len(trim(w)); });
+let total = reduce(lengths, 0, fn(acc, n) { acc + n; });
+print("cleaned = " + str(cleaned));
+print("lengths = " + str(lengths));
+print("total   = " + str(total));
+
+// 2-arg reduce: longest word wins
+let longest = reduce(cleaned, fn(a, b) { len(a) >= len(b) ? a : b; });
+print("longest = " + trim(longest));
+
+// ---- a factory that keeps state in a shared map -------------------------
+fn memoize(f) {
+    let cache = {};
+    let stats = {"hits": 0, "misses": 0};
+    let memo = fn(x) {
+        let key = str(x);
+        if has(cache, key) {
+            stats["hits"] += 1;
+            return cache[key];
+        }
+        stats["misses"] += 1;
+        cache[key] = f(x);
+        return cache[key];
+    };
+    return [memo, stats];
+}
+
+let pair = memoize(fn(x) { x * x; });
+let memo = pair[0];
+let stats = pair[1];
+print("memo = " + str([memo(3), memo(3), memo(4), memo(3)]));
+print("hits=" + str(stats["hits"]) + " misses=" + str(stats["misses"]));

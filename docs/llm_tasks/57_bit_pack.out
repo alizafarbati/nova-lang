@@ -1,0 +1,15 @@
+navy  0x000080  rgb(0, 0, 128)
+gold  0xffc800  rgb(255, 200, 0)
+teal  0x128080  rgb(18, 128, 128)
+
+opts    = 5 [05]
+verbose = true force = true json = false
+opts    = 9 [09]
+named   = true false true
+
+word    = 0xdeadbeef popcount=24 bit_length=32
+leading = 32 trailing = 0
+rotl 8  = 0xadbeef00 rotr 8 = 0x00deadbe
+swap    = 0x0807060504030201
+reverse = 0x8000000000000000
+mask    = 0xffffffffff

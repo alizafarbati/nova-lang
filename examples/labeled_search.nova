@@ -1,0 +1,80 @@
+// labeled_search.nova (v0.7) - labeled loops on a small maze.
+// 'name: labels a while/for/loop; break 'name and continue 'name target
+// that loop even from inside nested loops. Uses break 'outer to leave a
+// double search and continue 'inner to skip neighbours in a DFS.
+
+let maze = [
+    "###########",
+    "#S..#.....#",
+    "#.#.#.###.#",
+    "#.#...#...#",
+    "#.#####.#.#",
+    "#.......#E#",
+    "###########",
+];
+
+// 1) locate start and exit: one labeled break leaves both loops at once
+let start = nil;
+let goal = nil;
+'find: for r in 0..len(maze) {
+    for c in 0..len(maze[r]) {
+        let ch = maze[r][c];
+        if ch == "S" { start = [r, c]; }
+        if ch == "E" { goal = [r, c]; break 'find; }
+    }
+}
+print("start:", start, "goal:", goal);
+
+// 2) continue 'rows jumps to the next row from the inner loop
+'rows: for r in 0..len(maze) {
+    for c in 0..len(maze[r]) {
+        if maze[r][c] == "#" { continue; }
+        print(f"row {r}: first open cell at column {c}");
+        continue 'rows;
+    }
+}
+
+// 3) depth-first escape: 'scan labels the neighbour loop, 'search the walk
+let dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];      // up, down, left, right
+let stack = [start];
+let seen = {str(start[0]) + "," + str(start[1]): true};
+let parent = {};
+let reached = false;
+'search: loop {
+    if len(stack) == 0 { break 'search; }
+    let cur = pop(stack);
+    'scan: for d in dirs {
+        let nr = cur[0] + d[0];
+        let nc = cur[1] + d[1];
+        if nr < 0 || nr >= len(maze) || nc < 0 || nc >= len(maze[nr]) { continue 'scan; }
+        if maze[nr][nc] == "#" { continue 'scan; }
+        let key = str(nr) + "," + str(nc);
+        if has(seen, key) { continue 'scan; }
+        seen[key] = true;
+        parent[key] = cur;
+        if nr == goal[0] && nc == goal[1] { reached = true; break 'search; }
+        push(stack, [nr, nc]);
+    }
+}
+print("reached:", reached);
+// 4) follow the parent chain back from the exit to recover the path
+let path = [];
+if reached {
+    let cur = goal;
+    while true {
+        push(path, cur);
+        if cur[0] == start[0] && cur[1] == start[1] { break; }
+        cur = parent[str(cur[0]) + "," + str(cur[1])];
+    }
+}
+path = reverse(path);
+print("path length:", len(path));
+
+// 5) render the maze with the path drawn as '*'
+for r in 0..len(maze) {
+    let row = chars(maze[r]);
+    for p in path {
+        if p[0] == r && maze[r][p[1]] == "." { row[p[1]] = "*"; }
+    }
+    print(join(row, ""));
+}

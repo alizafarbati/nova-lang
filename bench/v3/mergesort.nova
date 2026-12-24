@@ -1,0 +1,56 @@
+// mergesort.nova — top-down merge sort over LCG-generated ints using slice + merge.
+// Heavy on array allocation, push, len and indexing. Prints one deterministic summary line.
+fn merge(l, r) {
+    let out = [];
+    let i = 0;
+    let j = 0;
+    let nl = len(l);
+    let nr = len(r);
+    while i < nl && j < nr {
+        if l[i] <= r[j] {
+            push(out, l[i]);
+            i += 1;
+        } else {
+            push(out, r[j]);
+            j += 1;
+        }
+    }
+    while i < nl {
+        push(out, l[i]);
+        i += 1;
+    }
+    while j < nr {
+        push(out, r[j]);
+        j += 1;
+    }
+    return out;
+}
+
+fn msort(a) {
+    let n = len(a);
+    if n <= 1 {
+        return a;
+    }
+    let mid = n / 2;
+    let l = msort(slice(a, 0, mid));
+    let r = msort(slice(a, mid, n));
+    return merge(l, r);
+}
+
+let n = 16000;
+let data = [];
+let seed = 987654321;
+for i in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    push(data, seed % 100000);
+}
+let sorted = msort(data);
+let ok = true;
+let chk = 0;
+for i in 0..n {
+    if i > 0 && sorted[i - 1] > sorted[i] {
+        ok = false;
+    }
+    chk = (chk * 31 + sorted[i] % 1000) % 1000000007;
+}
+print(f"mergesort n={n} sorted={ok} checksum={chk} first={sorted[0]} last={sorted[n - 1]}");

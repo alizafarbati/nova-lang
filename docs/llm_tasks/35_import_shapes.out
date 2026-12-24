@@ -1,0 +1,14 @@
+version: shapes 1.0
+rect 3x4         area=     12 peri=14
+circle r=2       area=  12.57 peri=12.57
+tri 3,4,5        area=      6 peri=12
+rect 5x5         area=     25 peri=20
+circle r=1       area=   3.14 peri=6.28
+tri 6,8,10       area=     24 peri=24
+hex?             area=      0 peri=0
+total area = 82.71
+  circle: 2
+  hex: 1
+  rect: 2
+  tri: 2
+rect 8x12 area=96 peri=40

@@ -1,0 +1,24 @@
+// struct_fields.nova - 1M struct field reads and writes (v0.6 feature set).
+// Field access is sugar over map indexing, exercised with plain fields, a defaulted
+// field and a nested write path.
+// Prints one deterministic checksum line.
+
+struct Point { x, y };
+struct Named { name = "anon", age };
+
+let p = Point(1, 2);
+let who = Named(nil, 30);
+let acc = 0;
+let n = 1000000;
+for i in 0..n {
+    p.x += 1;
+    p.y = p.x + (i % 7);
+    acc += p.x + p.y;
+    if i % 1000 == 0 {
+        who.age += 1;
+        acc += len(who.name) + who.age;
+    }
+}
+acc = acc % 1000000007;
+
+print(f"struct_fields n={n} x={p.x} y={p.y} age={who.age} checksum={acc}");

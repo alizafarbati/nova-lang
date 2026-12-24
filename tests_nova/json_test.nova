@@ -1,0 +1,99 @@
+// JSON builtins: json_parse, json_stringify, json_pretty, json_valid.
+// Parse errors abort the program and cannot be caught in Nova; error cases are
+// covered through json_valid here. Verified separately by running a scratch file:
+//   json_parse("{")  ->  runtime error: json_parse: <reason> at byte N (exit 1)
+//   json_parse("1 2") ->  same class of error (trailing content)
+//   json_stringify(fn) -> error: functions cannot be serialized
+
+// json_parse: scalars and types
+assert(json_parse("42") == 42);
+assert(type(json_parse("42")) == "int");
+assert(json_parse("-7") == -7);
+assert(json_parse("0") == 0);
+assert(json_parse("1.5") == 1.5);
+assert(type(json_parse("1.5")) == "float");
+assert(json_parse("1e3") == 1000, "integral exponent form becomes int");
+assert(json_parse("-2E-2") == -0.02);
+assert(json_parse("9223372036854775807") == 9223372036854775807, "i64 max stays int");
+assert(type(json_parse("9223372036854775808")) == "float", "beyond i64 becomes float");
+assert(json_parse("true") == true);
+assert(json_parse("false") == false);
+assert(json_parse("null") == nil);
+assert(json_parse("\"hi\"") == "hi");
+
+// json_parse: strings with escapes
+assert(json_parse("\"a\\nb\"") == "a\nb");
+assert(json_parse("\"a\\tb\"") == "a\tb");
+assert(json_parse("\"q\\\"q\"") == "q\"q");
+assert(json_parse("\"back\\\\slash\"") == "back\\slash");
+assert(json_parse("\"\\u0041\\u00e9\"") == "Aé", "\\uXXXX escapes are decoded");
+
+// json_parse: arrays, objects, nesting
+assert(json_parse("[1, 2, 3]") == [1, 2, 3]);
+assert(json_parse("[]") == []);
+assert(json_parse("{}") == {});
+assert(json_parse("{\"a\": 1}") == {"a": 1});
+let nested = json_parse("{\"k\": [1, {\"n\": null}]}");
+assert(nested["k"][0] == 1);
+assert(nested["k"][1]["n"] == nil);
+assert(nested["k"][1] == {"n": nil});
+assert(get(json_parse("{\"a\":1,\"a\":2}"), "a") == 2, "duplicate keys keep the last value");
+assert(json_parse("1.0") == 1, "cross-type numeric equality");
+
+// json_stringify
+assert(json_stringify(42) == "42");
+assert(json_stringify(-3) == "-3");
+assert(json_stringify(1.0) == "1.0", "floats always carry a decimal point");
+assert(json_stringify(1.5) == "1.5");
+assert(json_stringify(-0.25) == "-0.25");
+assert(json_stringify(true) == "true");
+assert(json_stringify(false) == "false");
+assert(json_stringify(nil) == "null");
+assert(json_stringify("hi") == "\"hi\"");
+assert(json_stringify("a\nb\t\"c\"\\") == "\"a\\nb\\t\\\"c\\\"\\\\\"", "control chars and quotes escape");
+assert(json_stringify([]) == "[]");
+assert(json_stringify({}) == "{}");
+assert(json_stringify([1, 2.5, true, nil, "x"]) == "[1,2.5,true,null,\"x\"]");
+assert(json_stringify({"b": 1, "a": [true, nil]}) == "{\"b\":1,\"a\":[true,null]}", "maps keep insertion order");
+
+// roundtrip
+let original = {"x": [1, 2.5, "s", nil, false], "y": {"z": 0}};
+assert(json_parse(json_stringify(original)) == original, "parse(stringify(v)) == v");
+assert(json_stringify(json_parse("[1,2]")) == "[1,2]");
+
+// json_pretty: exact formatting, 2-space indent, one element per line
+assert(json_pretty(1.5) == "1.5");
+assert(json_pretty("x") == "\"x\"");
+assert(json_pretty(nil) == "null");
+assert(json_pretty([]) == "[]");
+assert(json_pretty({}) == "{}");
+assert(json_pretty({"a": 1}) == "{\n  \"a\": 1\n}");
+assert(json_pretty([1, [2, 3]]) == "[\n  1,\n  [\n    2,\n    3\n  ]\n]");
+assert(json_pretty({"a": 1, "b": [1, 2], "c": {}, "d": []}) == "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ],\n  \"c\": {},\n  \"d\": []\n}");
+assert(json_parse(json_pretty({"k": [1, true]})) == {"k": [1, true]}, "pretty output is valid JSON");
+
+// json_valid: accepted forms
+assert(json_valid("true"));
+assert(json_valid("false"));
+assert(json_valid("null"));
+assert(json_valid("0"));
+assert(json_valid("-12"));
+assert(json_valid("1.5e3"));
+assert(json_valid("\"x\""));
+assert(json_valid("[1,2]"));
+assert(json_valid("{\"a\": 1}"));
+assert(json_valid("{\"a\":1,\"a\":2}"), "duplicate keys are still valid JSON");
+assert(json_valid(" [ 1 , 2 ] "), "surrounding whitespace is allowed");
+assert(json_valid(json_stringify({"a": [1, nil]})));
+
+// json_valid: rejected forms
+assert(!json_valid(""));
+assert(!json_valid("{"));
+assert(!json_valid("}"));
+assert(!json_valid("[1,]"), "trailing comma");
+assert(!json_valid("1 2"), "trailing content");
+assert(!json_valid("'x'"), "single quotes");
+assert(!json_valid("NaN"));
+assert(!json_valid("01"), "leading zero");
+assert(!json_valid("{\"a\":}"));
+assert(!json_valid(json_pretty({"a": 1}) + "x"));

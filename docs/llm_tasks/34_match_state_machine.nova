@@ -1,0 +1,132 @@
+// Task 34 -- a character-level state machine that parses key=value lines.
+fn class_of(ch) {
+    return match ch {
+        " " | "\t" => "space",
+        "#" => "hash",
+        "=" => "eq",
+        "\"" => "quote",
+        "." => "dot",
+        _ if is_digit(ch) => "digit",
+        _ if is_alpha(ch) => "alpha",
+        _ => "other",
+    };
+}
+
+fn step(state, cls) {
+    return match state {
+        "start" => match cls {
+            "space" => "start",
+            "hash" => "comment",
+            "alpha" => "key",
+            _ => "error",
+        },
+        "key" => match cls {
+            "alpha" | "digit" => "key",
+            "space" => "key",
+            "eq" => "before_value",
+            _ => "error",
+        },
+        "before_value" => match cls {
+            "space" => "before_value",
+            "digit" => "number",
+            "alpha" => "word",
+            "quote" => "string",
+            _ => "error",
+        },
+        "number" => match cls {
+            "digit" => "number",
+            "dot" => "float",
+            "space" => "done",
+            _ => "error",
+        },
+        "float" => match cls {
+            "digit" => "float",
+            "space" => "done",
+            _ => "error",
+        },
+        "word" => match cls {
+            "alpha" | "digit" => "word",
+            "space" => "done",
+            _ => "error",
+        },
+        "string" => match cls {
+            "quote" => "done",
+            _ => "string",
+        },
+        "done" => match cls {
+            "space" => "done",
+            _ => "error",
+        },
+        "comment" => "comment",
+        _ => "error",
+    };
+}
+
+fn parse_line(line) {
+    let state = "start";
+    let key = "";
+    let value = "";
+    let path = [state];
+    for ch in line {
+        let cls = class_of(ch);
+        let next = step(state, cls);
+        if next != state {
+            push(path, next);
+        }
+        if next == "key" && cls != "space" {
+            key = key + ch;
+        }
+        if next == "number" || next == "float" || next == "word" || (next == "string" && cls != "quote") {
+            value = value + ch;
+        }
+        state = next;
+        if state == "error" {
+            break;
+        }
+    }
+    if state == "comment" {
+        return ["comment", "", path];
+    }
+    if state == "start" {
+        return ["blank", "", path];
+    }
+    if state == "number" || state == "float" || state == "word" || state == "done" {
+        return ["pair", key + "=" + value, path];
+    }
+    return ["error in " + state, "", path];
+}
+
+let config_lines = [
+    "name = nova",
+    "version=0.5",
+    "  # a comment",
+    "count = 42",
+    "title = \"hi, there\"",
+    "broken",
+    "x = 1 2"
+];
+
+let pairs = {};
+let comments = 0;
+let errors = 0;
+for i, line in config_lines {
+    let r = parse_line(line);
+    let kind = r[0];
+    if kind == "pair" {
+        let kv = split_once(r[1], "=");
+        pairs[kv[0]] = kv[1];
+    } elif kind == "comment" {
+        comments += 1;
+    } else {
+        errors += 1;
+    }
+    let trace = join(r[2], ">");
+    print(f"{i + 1}: {pad_right(kind, 10)} [{r[1]}] {trace}");
+}
+
+print(f"pairs={len(pairs)} comments={comments} errors={errors}");
+let ks = keys(pairs);
+sort(ks);
+for k in ks {
+    print(f"  {k} -> {pairs[k]}");
+}

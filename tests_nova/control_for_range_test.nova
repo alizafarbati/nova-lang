@@ -1,0 +1,73 @@
+// for over ranges.
+let acc = [];
+for i in 0..3 {
+    push(acc, i);
+}
+assert(acc == [0, 1, 2], "end-exclusive");
+
+let s = 0;
+for i in 1..6 {
+    s += i;
+}
+assert(s == 15);
+
+let neg = [];
+for i in -2..2 {
+    push(neg, i);
+}
+assert(neg == [-2, -1, 0, 1]);
+
+let zero = 0;
+for i in 5..2 {
+    zero += 1;
+}
+assert(zero == 0, "empty range runs zero times");
+
+let zero2 = 0;
+for i in 3..3 {
+    zero2 += 1;
+}
+assert(zero2 == 0);
+
+let n = 4;
+let m = 7;
+let bound = [];
+for i in 0..n {
+    push(bound, i);
+}
+assert(bound == [0, 1, 2, 3]);
+let acc2 = [];
+for i in n..m {
+    push(acc2, i);
+}
+assert(acc2 == [4, 5, 6]);
+
+let prod = 1;
+for i in 1..5 {
+    prod *= i;
+}
+assert(prod == 24, "4!");
+
+let sum2 = 0;
+for i in 1..4 {
+    if i == 2 { continue; }
+    sum2 += i;
+}
+assert(sum2 == 4);
+
+let stop = 0;
+for i in 0..100 {
+    if i == 5 { break; }
+    stop = i;
+}
+assert(stop == 4);
+
+for i in 0..0 {
+    assert(false, "empty range body must not run");
+}
+let r = 2..5;
+let got = [];
+for i in r {
+    push(got, i);
+}
+assert(got == [2, 3, 4], "range value as iterable");

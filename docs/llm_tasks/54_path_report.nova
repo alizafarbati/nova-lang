@@ -1,0 +1,45 @@
+// Task 54 -- path report: normalize a mixed manifest and split every path with the path builtins.
+const MANIFEST = [
+    "src/main.nova",
+    "src/lib/parser.nova",
+    "docs/../src/lib/parser.nova",
+    "D:/build/nova.exe",
+    "D:\\build\\..\\build\\nova.exe",
+    "README",
+    ".gitignore",
+    "assets/logo.tar.gz",
+    "/etc/hosts"
+];
+const NO_EXT = "(none)";
+
+fn ext_label(p) {
+    let e = extension(p);
+    return e == nil ? NO_EXT : e;
+}
+
+print(pad_right("file", 14) + pad_right("dir", 18) + "ext");
+print(repeat("-", 40));
+let by_ext = {};
+for raw in MANIFEST {
+    let p = path_normalize(raw);
+    print(pad_right(basename(p), 14) + pad_right(dirname(p), 18) + ext_label(p));
+    let e = ext_label(p);
+    by_ext[e] = has(by_ext, e) ? by_ext[e] + 1 : 1;
+}
+
+print("");
+let kinds = keys(by_ext);
+sort(kinds);
+for k in kinds {
+    print("  " + pad_right(k, 8) + str(by_ext[k]));
+}
+
+print("");
+print("join     = " + path_join("docs/llm_tasks", "54_path_report.nova"));
+print("replace  = " + path_join("C:/root", "sub/file.txt"));
+print("absolute = " + path_join("C:/root", "D:/abs.txt"));
+print("empty    = " + path_join("a", ""));
+print("normal   = " + path_normalize("a//b/./c/../d"));
+print("above    = " + path_normalize("a/../../b"));
+print("abs tail = " + str(ends_with(path_absolute("docs/x.md"), path_join("docs", "x.md"))));
+print("system   = " + type(platform()) + " " + str(cpu_count() >= 1) + " " + type(arch()));

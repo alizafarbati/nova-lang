@@ -1,0 +1,15 @@
+min/max: 1 5
+divmod : 3 2
+person : ada engineer
+stats  : 3 12 4
+before : 1 2
+swapped: 2 1
+read   0 1
+write  1 2
+exec   2 4
+row    : a 10
+row    : b 20
+rect   : 20
+square : 16
+nested : 1 2 9 ops
+caught : key not found: missing

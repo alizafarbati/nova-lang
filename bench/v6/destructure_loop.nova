@@ -1,0 +1,25 @@
+// destructure_loop.nova - destructuring inside a 100k-iteration loop (v0.7 feature set).
+// Each round destructures three array pairs (one 3-element, one 2-element), a
+// map by key, and one array-literal pair.
+// Prints one deterministic checksum line.
+
+let pairs = [];
+for i in 0..256 {
+    push(pairs, [i, (i * 37) % 101, (i * i) % 211]);
+}
+let meta = {"lo": 5, "hi": 11};
+
+let acc = 0;
+let n = 100000;
+for k in 0..n {
+    let [a, b, c] = pairs[k % 256];
+    let [d, e, f] = pairs[(k + 7) % 256];
+    let [g, h] = pairs[(k + 13) % 256];
+    let {lo, hi} = meta;
+    acc += a + b + c + d + e + f + g + h + lo - hi;
+    let [x, y] = [b, c];
+    acc += x - y;
+}
+acc = acc % 1000000007;
+
+print(f"destructure_loop n={n} pairs={len(pairs)} checksum={acc}");

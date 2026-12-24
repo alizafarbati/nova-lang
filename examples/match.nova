@@ -1,0 +1,60 @@
+// Match expressions (v0.5): a hand-rolled token classifier.
+// Demonstrates literal patterns, or-patterns (a | b), guards (if ...),
+// wildcard arms and nested match expressions.
+fn classify(tok) {
+    return match tok {
+        "let" | "fn" | "if" | "else" | "while" | "for" | "return" => "keyword",
+        "+" | "-" | "*" | "/" | "%" => "operator",
+        "(" | ")" | "{" | "}" | "[" | "]" | ";" | "," => "punctuation",
+        _ if re_match("^-?[0-9]+$", tok) => "integer",
+        _ if re_match("^[A-Za-z_][A-Za-z0-9_]*$", tok) => "identifier",
+        _ => "unknown"
+    };
+}
+
+fn describe(tok) {
+    let kind = classify(tok);
+    // Nested match: an arm body is itself a match expression.
+    return match kind {
+        "integer" => match int(tok) {
+            0 => "zero",
+            _ if int(tok) < 0 => "negative",
+            _ => "positive"
+        },
+        "keyword" => "reserved word",
+        _ => match kind {
+            "operator" => "symbol/operator",
+            "punctuation" => "symbol/punctuation",
+            _ => kind
+        }
+    };
+}
+
+fn grade(score) {
+    return match score {
+        100 => "perfect",
+        _ if score >= 90 => "A",
+        _ if score >= 80 => "B",
+        _ if score >= 70 => "C",
+        _ => "F"
+    };
+}
+
+let tokens = ["fn", "add", "(", "a", ",", "b", ")", "{", "return", "a", "+", "b", ";", "}", "42", "0", "-7", "@"];
+for t in tokens {
+    print(pad_right(t, 8, " ") + classify(t) + " / " + describe(t));
+}
+
+for s in [100, 95, 84, 70, 12] {
+    print(f"score {s}: {grade(s)}");
+}
+
+// Or-patterns over ints and a match used as an expression.
+for n in [1, 3, 4, 8] {
+    let size = match n {
+        1 | 2 | 3 => "small",
+        4 | 5 => "medium",
+        _ => "large"
+    };
+    print(f"{n} -> {size}");
+}

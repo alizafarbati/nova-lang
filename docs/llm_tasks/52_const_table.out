@@ -1,0 +1,12 @@
+score bands
+------------------------
+fail         >=0 -> fail
+pass        >=50 -> pass
+merit       >=70 -> merit
+distinction >=85 -> distinction
+------------------------
+fail                   1
+pass                   1
+merit                  1
+distinction            2
+total                  5

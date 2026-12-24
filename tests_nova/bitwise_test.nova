@@ -1,0 +1,231 @@
+// Bitwise operators (v0.7): & | ^ << >> ~ on i64, C-like precedence,
+// mod-64 shift counts, arithmetic >>, and the 11 `bits` builtins.
+// NOTE: Nova has no hex/binary literals (0xFF lexes as 0 then identifier xFF),
+// so every mask below is written in decimal.
+
+let MIN = -9223372036854775807 - 1;   // i64::MIN
+let MAX = 9223372036854775807;        // i64::MAX
+
+// --- truth-table style ops on small values
+assert((6 & 3) == 2);
+assert((6 | 3) == 7);
+assert((6 ^ 3) == 5);
+assert((12 & 10) == 8);
+assert((12 | 10) == 14);
+assert((12 ^ 10) == 6);
+assert((0 & 7) == 0);
+assert((0 | 7) == 7);
+assert((0 ^ 7) == 7);
+assert((7 ^ 7) == 0);
+assert((-1 ^ -1) == 0);
+assert((7 & 7) == 7);
+
+// --- shifts
+assert((1 << 4) == 16);
+assert((256 >> 3) == 32);
+assert((1 << 63) == MIN);
+assert((1 << 0) == 1);
+assert((12345 >> 0) == 12345);
+assert((2 << 63) == 0, "shifted-out bits are discarded");
+assert((-1 << 1) == -2);
+assert((-1 << 63) == MIN);
+assert((MIN >> 63) == -1, ">> is arithmetic");
+assert((MIN >> 1) == -4611686018427387904);
+
+// --- shift counts are taken mod 64 (documented v0.7 behavior)
+assert((1 << 64) == 1);
+assert((1 << 65) == 2);
+assert((1 << 128) == 1);
+assert((1 << -1) == MIN, "-1 mod 64 == 63");
+assert((1 << -64) == 1);
+assert((12345 >> 64) == 12345);
+assert((-12345 >> 64) == -12345);
+assert((-1 >> 64) == -1);
+
+// --- negative operands (two's complement)
+assert((-5 & 3) == 3);
+assert((-5 | 3) == -5);
+assert((-5 ^ 3) == -8);
+assert((-1 & 255) == 255);
+assert((-8 >> 1) == -4);
+assert((-8 >> 2) == -2);
+assert((-8 << 1) == -16);
+assert((-1 >> 1) == -1);
+assert((-256 >> 4) == -16);
+
+// --- unary ~ is bitwise NOT; ! / not stay logical
+assert(~5 == -6);
+assert(~-6 == 5);
+assert(~0 == -1);
+assert(~-1 == 0);
+assert(~~5 == 5);
+assert(!5 == false, "! is logical NOT");
+assert((not 0) == true);
+
+// --- precedence vs arithmetic / comparison (docs/CHEATSHEET.md section 4)
+assert((1 + 2 << 3) == 24, "+ binds tighter than <<");
+assert((8 >> 1 + 1) == 2);
+assert((1 << 3 + 1) == 16);
+assert((1 << 3 > 5), "shifts bind tighter than comparison");
+assert((5 > 1 << 2) == true, "1 << 2 == 4, so 5 > 4");
+assert((1 | 2 & 3) == 3, "& binds tighter than |");
+assert((1 ^ 2 & 3) == 3, "& binds tighter than ^");
+assert((1 ^ 2 | 4) == 7, "^ binds tighter than |");
+assert((2 + 3 & 1) == 1, "arithmetic binds tighter than &");
+assert((~5 & 3) == 2, "~ binds tighter than &");
+assert((~5 + 1) == -5, "~ binds tighter than +");
+assert((~2 ** 2) == -5, "** binds tighter than ~");
+assert((1 << 2 << 3) == 32, "shifts are left-associative");
+assert((64 >> 2 >> 1) == 8);
+
+// --- == binds tighter than & ^ |, so mixing them unparenthesized is an error
+let e1 = "";
+try { let bad = 1 & 1 == 1; } catch e { e1 = e; }
+assert(e1 == "cannot apply '&' to int and bool", e1);
+let e2 = "";
+try { let bad = 1 | 2 == 3; } catch e { e2 = e; }
+assert(e2 == "cannot apply '|' to int and bool", e2);
+let e3 = "";
+try { let bad = 5 & 3 == 3; } catch e { e3 = e; }
+assert(e3 == "cannot apply '&' to int and bool", e3);
+assert(((1 & 1) == 1) == true, "parenthesize before comparing");
+
+// --- combined with floats: bitwise operators are int-only
+let f1 = "";
+try { let bad = 1 & 1.0; } catch e { f1 = e; }
+assert(f1 == "cannot apply '&' to int and float", f1);
+let f2 = "";
+try { let bad = 1.0 | 1; } catch e { f2 = e; }
+assert(f2 == "cannot apply '|' to float and int", f2);
+let f3 = "";
+try { let bad = 1 ^ 1.5; } catch e { f3 = e; }
+assert(f3 == "cannot apply '^' to int and float", f3);
+let f4 = "";
+try { let bad = 1 << 1.0; } catch e { f4 = e; }
+assert(f4 == "cannot apply '<<' to int and float", f4);
+let f5 = "";
+try { let bad = 8 >> 0.5; } catch e { f5 = e; }
+assert(f5 == "cannot apply '>>' to int and float", f5);
+let f6 = "";
+try { let bad = ~1.5; } catch e { f6 = e; }
+assert(f6 == "cannot apply '~' to float", f6);
+let f7 = "";
+try { let bad = true & false; } catch e { f7 = e; }
+assert(f7 == "cannot apply '&' to bool and bool", "& is not logical on bools: " + f7);
+let f8 = "";
+try { let bad = "a" | 1; } catch e { f8 = e; }
+assert(f8 == "cannot apply '|' to string and int", f8);
+let f9 = "";
+try { let bad = nil ^ 1; } catch e { f9 = e; }
+assert(f9 == "cannot apply '^' to nil and int", f9);
+
+// --- bits builtins: popcount / clz / ctz / bit_length
+assert(popcount(0) == 0);
+assert(popcount(1) == 1);
+assert(popcount(255) == 8);
+assert(popcount(-1) == 64);
+assert(popcount(MIN) == 1);
+assert(popcount(MAX) == 63);
+assert(clz(0) == 64);
+assert(clz(1) == 63);
+assert(clz(-1) == 0);
+assert(clz(MIN) == 0);
+assert(clz(240) == 56);
+assert(ctz(0) == 64);
+assert(ctz(1) == 0);
+assert(ctz(8) == 3);
+assert(ctz(-1) == 0);
+assert(ctz(MIN) == 63);
+assert(bit_length(0) == 0);
+assert(bit_length(1) == 1);
+assert(bit_length(-1) == 1);
+assert(bit_length(255) == 8);
+assert(bit_length(256) == 9);
+assert(bit_length(-5) == 3);
+assert(bit_length(MAX) == 63);
+assert(bit_length(MIN) == 64);
+
+// cross-checks: for positive x, clz + bit_length == 64; popcount is symmetric
+assert(clz(255) + bit_length(255) == 64);
+assert(clz(12345) + bit_length(12345) == 64);
+assert(popcount(5) + popcount(~5) == 64);
+assert(popcount(MIN) + popcount(~MIN) == 64);
+assert(type(popcount(1)) == "int");
+
+// --- rotl / rotr (count mod 64, negatives allowed)
+assert(rotl(1, 1) == 2);
+assert(rotl(MIN, 1) == 1);
+assert(rotl(1, 63) == MIN);
+assert(rotl(1, 64) == 1);
+assert(rotl(1, 65) == 2);
+assert(rotl(1, -1) == MIN);
+assert(rotl(1, -65) == MIN);
+assert(rotr(2, 1) == 1);
+assert(rotr(1, 1) == MIN);
+assert(rotr(1, 64) == 1);
+assert(rotr(1, 65) == MIN);
+assert(rotr(1, -1) == 2);
+assert(rotr(MIN, 63) == 1);
+assert(rotl(1, -1) == rotr(1, 1));
+assert(rotr(1, -1) == rotl(1, 1));
+
+// --- bit_get / bit_set / bit_clear
+assert(bit_get(5, 0) == true);
+assert(bit_get(5, 1) == false);
+assert(bit_get(5, 2) == true);
+assert(bit_get(-1, 63) == true);
+assert(bit_get(MIN, 63) == true);
+assert(bit_get(0, 63) == false);
+assert(type(bit_get(5, 0)) == "bool");
+assert(bit_set(0, 3, true) == 8);
+assert(bit_set(15, 3, false) == 7);
+assert(bit_set(-1, 0, false) == -2);
+assert(bit_set(0, 63, true) == MIN);
+assert(bit_set(1, 0, true) == 1);
+assert(bit_clear(15, 3) == 7);
+assert(bit_clear(-1, 63) == MAX);
+assert(bit_clear(0, 0) == 0);
+assert(bit_clear(1, 0) == 0);
+let word = 0;
+word = bit_set(word, 5, true);
+assert(bit_get(word, 5) == true);
+word = bit_clear(word, 5);
+assert(bit_get(word, 5) == false);
+assert(word == 0);
+
+// --- swap_bytes / reverse_bits
+assert(swap_bytes(0) == 0);
+assert(swap_bytes(1) == 72057594037927936);
+assert(swap_bytes(-1) == -1);
+assert(swap_bytes(MIN) == 128);
+assert(swap_bytes(72057594037927936) == 1);
+assert(swap_bytes(swap_bytes(12345)) == 12345);
+assert(reverse_bits(0) == 0);
+assert(reverse_bits(1) == MIN);
+assert(reverse_bits(2) == 4611686018427387904);
+assert(reverse_bits(-1) == -1);
+assert(reverse_bits(MIN) == 1);
+assert(reverse_bits(reverse_bits(12345)) == 12345);
+
+// --- bits builtin error cases
+let b1 = "";
+try { bit_get(5, 64); } catch e { b1 = e; }
+assert(b1 == "bit_get: bit index out of range (expected 0..63, got 64)", b1);
+let b2 = "";
+try { bit_get(5, -1); } catch e { b2 = e; }
+assert(b2 == "bit_get: bit index out of range (expected 0..63, got -1)", b2);
+let b3 = "";
+try { bit_set(0, 64, true); } catch e { b3 = e; }
+assert(contains(b3, "bit_set: bit index out of range"), b3);
+let b4 = "";
+try { bit_clear(0, -1); } catch e { b4 = e; }
+assert(contains(b4, "bit_clear: bit index out of range"), b4);
+let b5 = "";
+try { bit_set(0, 3, 1); } catch e { b5 = e; }
+assert(b5 == "bit_set expects a bool, got int", b5);
+let b6 = "";
+try { popcount(1.5); } catch e { b6 = e; }
+assert(b6 == "popcount expects an int, got float", b6);
+let b7 = "";
+try { rotl(1, nil); } catch e { b7 = e; }
+assert(b7 == "rotl expects an int, got nil", b7);

@@ -1,0 +1,56 @@
+// shapes.nova -- shape values and measurements for the LLM task suite.
+let SHAPES_VERSION = "shapes 1.0";
+let PI = 3.14159;
+
+fn make_rect(w, h) {
+    return {"kind": "rect", "w": w, "h": h};
+}
+
+fn make_circle(r) {
+    return {"kind": "circle", "r": r};
+}
+
+fn make_tri(a, b, c) {
+    return {"kind": "tri", "a": a, "b": b, "c": c};
+}
+
+fn tri_area(a, b, c) {
+    let p = (a + b + c) / 2.0;
+    return sqrt(p * (p - a) * (p - b) * (p - c));
+}
+
+fn shape_area(s) {
+    return match s["kind"] {
+        "rect" => s["w"] * s["h"],
+        "circle" => PI * s["r"] * s["r"],
+        "tri" => tri_area(s["a"], s["b"], s["c"]),
+        _ => 0,
+    };
+}
+
+fn shape_perimeter(s) {
+    return match s["kind"] {
+        "rect" => 2 * (s["w"] + s["h"]),
+        "circle" => 2 * PI * s["r"],
+        "tri" => s["a"] + s["b"] + s["c"],
+        _ => 0,
+    };
+}
+
+fn describe_shape(s) {
+    return match s["kind"] {
+        "rect" => "rect " + str(s["w"]) + "x" + str(s["h"]),
+        "circle" => "circle r=" + str(s["r"]),
+        "tri" => "tri " + str(s["a"]) + "," + str(s["b"]) + "," + str(s["c"]),
+        _ => str(s["kind"]) + "?",
+    };
+}
+
+fn scale_shape(s, k) {
+    return match s["kind"] {
+        "rect" => make_rect(s["w"] * k, s["h"] * k),
+        "circle" => make_circle(s["r"] * k),
+        "tri" => make_tri(s["a"] * k, s["b"] * k, s["c"] * k),
+        _ => s,
+    };
+}

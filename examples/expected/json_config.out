@@ -1,0 +1,30 @@
+raw is valid    : true
+broken is valid : false  (guarded, never parsed)
+name            : nova-api
+has timeout     : false
+timeout default : 30
+limits.rps      : 120
+== json_pretty ==
+{
+  "service": {
+    "name": "nova-api",
+    "port": 8081,
+    "debug": false,
+    "limits": {
+      "rps": 120,
+      "burst": 240
+    }
+  },
+  "hosts": [
+    "edge-a",
+    "edge-b",
+    "edge-c"
+  ],
+  "features": {
+    "regex": true,
+    "cache": true
+  }
+}
+wire is valid   : true
+roundtrip equal : true
+merged          : {"name":"mini","port":8080,"debug":false}

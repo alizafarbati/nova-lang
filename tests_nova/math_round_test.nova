@@ -1,0 +1,34 @@
+// Math builtins: floor, ceil, round (all return float; round halves away from zero).
+assert(floor(2.7) == 2);
+assert(floor(2.0) == 2);
+assert(floor(-2.3) == -3);
+assert(floor(-2.0) == -2);
+assert(type(floor(2.7)) == "float");
+assert(str(floor(2.7)) == "2", "integral float prints without .0");
+
+assert(ceil(2.1) == 3);
+assert(ceil(2.0) == 2);
+assert(ceil(-2.3) == -2);
+assert(ceil(-2.0) == -2);
+assert(type(ceil(2.1)) == "float");
+assert(str(ceil(2.1)) == "3");
+
+assert(round(2.5) == 3, "halves round away from zero");
+assert(round(3.5) == 4);
+assert(round(-2.5) == -3);
+assert(round(-3.5) == -4);
+assert(round(2.4) == 2);
+assert(round(2.6) == 3);
+assert(round(-2.4) == -2);
+assert(round(-2.6) == -3);
+assert(round(0.0) == 0);
+assert(type(round(2.5)) == "float");
+assert(str(round(2.5)) == "3");
+
+assert(floor(0) == 0, "int input accepted, float result");
+assert(ceil(0) == 0);
+assert(round(5) == 5);
+assert(type(round(5)) == "float");
+assert(floor(2.999999) == 2);
+assert(ceil(0.000001) == 1);
+assert(abs(round(1.2345 * 100) / 100 - 1.23) < 0.0000001);

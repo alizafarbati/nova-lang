@@ -1,0 +1,16 @@
+// hof_chain.nova - map + filter + reduce over a 100k array (v0.6 feature set).
+// One main pipeline plus an extra filter/reduce pair, all through closures.
+// Prints one deterministic checksum line.
+
+let data = [];
+let n = 100000;
+for i in 0..n {
+    push(data, (i * 37) % 1009);
+}
+
+let mapped = map(data, fn(x) { x * 2 + 1; });
+let kept = filter(mapped, fn(x) { x % 3 != 0; });
+let total = reduce(kept, 0, fn(a, b) { a + b; });
+let even = reduce(filter(data, fn(x) { x % 2 == 0; }), 0, fn(a, b) { a + b; });
+
+print(f"hof_chain n={n} mapped={len(mapped)} kept={len(kept)} total={total} even={even}");

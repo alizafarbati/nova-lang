@@ -1,0 +1,20 @@
+// Array builtin: slice.
+assert(slice([1, 2, 3, 4], 1, 3) == [2, 3], "end is exclusive");
+assert(slice([1, 2, 3, 4], 1, -1) == [2, 3]);
+assert(slice([1, 2, 3, 4], -2) == [3, 4], "negative start from the end");
+assert(slice([1, 2, 3, 4], 1) == [2, 3, 4], "end defaults to length");
+assert(slice([1, 2, 3], 0, 0) == []);
+assert(slice([1, 2, 3], 3) == []);
+assert(slice([1, 2, 3], 0, 100) == [1, 2, 3], "end clamped");
+assert(slice([], 0, 0) == []);
+assert(slice([1, 2, 3, 4], -4, -1) == [1, 2, 3]);
+assert(slice([1, 2, 3, 4], -3, 4) == [2, 3, 4]);
+assert(type(slice([1], 0)) == "array");
+
+let src = [1, 2, 3];
+let part = slice(src, 0, 2);
+push(part, 99);
+assert(src == [1, 2, 3], "slice returns a new array");
+assert(part == [1, 2, 99]);
+assert(slice([1, 2, 3], 0, 2) == [1, 2]);
+assert(len(slice([1, 2, 3, 4, 5], 1, 4)) == 3);

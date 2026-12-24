@@ -1,0 +1,17 @@
+// bits_builtins.nova - 500k rounds of popcount/rotl/bit_get/ctz (v0.7 feature set).
+// Every round mixes a multiplicative hash, a rotation by a varying count and a
+// bit test, so each builtin is hit 500k times.
+// Prints one deterministic checksum line.
+
+let acc = 0;
+let n = 500000;
+for i in 0..n {
+    let v = (i * 2654435761) & 4294967295;
+    acc += popcount(v);
+    let r = rotl(v, (i & 63) + 1);
+    if bit_get(r, i & 31) { acc += 1; }
+    acc += (r & 255) + ctz(v + 1);
+}
+acc = acc % 1000000007;
+
+print(f"bits_builtins n={n} checksum={acc}");

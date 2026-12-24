@@ -1,0 +1,82 @@
+// Task 39 -- a pipeline runner that catches, records and rethrows stage errors.
+fn stage_trim(s) {
+    return trim(s);
+}
+
+fn stage_upper(s) {
+    if s == "" {
+        throw "empty input";
+    }
+    return upper(s);
+}
+
+fn stage_parse(s) {
+    return int(s);
+}
+
+fn stage_scale(n) {
+    if n < 0 {
+        throw f"negative: {n}";
+    }
+    return n * 3;
+}
+
+let stages = [
+    ["trim", stage_trim],
+    ["upper", stage_upper],
+    ["parse", stage_parse],
+    ["scale", stage_scale]
+];
+
+fn run_pipeline(input, stages, policy, audit) {
+    let value = input;
+    for st in stages {
+        let name = st[0];
+        let f = st[1];
+        try {
+            value = f(value);
+            push(audit, name + ": ok -> " + str(value));
+        } catch e {
+            push(audit, name + ": " + e);
+            if policy == "stop" {
+                throw f"{name} failed on '{input}': {e}";
+            }
+            push(audit, "  (keeping " + str(value) + ")");
+        }
+    }
+    return value;
+}
+
+let runs = [
+    [" 42 ", "stop"],
+    [" -2 ", "stop"],
+    ["abc", "stop"],
+    [" -2 ", "continue"],
+    ["abc", "continue"]
+];
+
+let summary = [];
+for r in runs {
+    let input = r[0];
+    let policy = r[1];
+    let audit = [];
+    print(f"run '{input}' ({policy})");
+    let status = "ok";
+    let value = nil;
+    let abort_msg = "";
+    try {
+        value = run_pipeline(input, stages, policy, audit);
+    } catch e {
+        status = "aborted";
+        abort_msg = e;
+    }
+    for line in audit {
+        print("  " + line);
+    }
+    if abort_msg != "" {
+        print("  abort: " + abort_msg);
+    }
+    print("  => " + status + " value=" + str(value));
+    push(summary, {"input": trim(input), "policy": policy, "status": status, "value": value});
+}
+print("summary = " + json_stringify(summary));

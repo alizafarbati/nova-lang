@@ -1,0 +1,3 @@
+// NOT a test file: the name does not end with "_test.nova", so the runner
+// must skip it even though it is valid Nova code.
+let answer = 42;

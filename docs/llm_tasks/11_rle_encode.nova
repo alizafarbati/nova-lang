@@ -1,0 +1,24 @@
+fn rle(s) {
+    if len(s) == 0 {
+        return "";
+    }
+    let out = "";
+    let cur = s[0];
+    let n = 1;
+    for i, ch in s {
+        if i == 0 {
+            continue;
+        }
+        if ch == cur {
+            n += 1;
+        } else {
+            out = out + cur + str(n);
+            cur = ch;
+            n = 1;
+        }
+    }
+    return out + cur + str(n);
+}
+
+print(rle("aaabbc"));
+print(rle("wwwwaaadexxxxxx"));

@@ -1,0 +1,20 @@
+// b_import.nova - import split across files, hot functions called in a loop (v0.5 feature).
+// Imports lib/mathlib.nova (relative to this file) and hammers its functions.
+// Prints one checksum line.
+
+import "lib/mathlib.nova";
+
+let acc = 0;
+let primes = 0;
+let n = 30000;
+for i in 1..n {
+    if ml_is_prime(i) {
+        primes += 1;
+        acc += i;
+    }
+    acc += ml_gcd(i, 97);
+    acc += ml_collatz(i % 500 + 1);
+    acc += ml_digit_sum(i);
+    acc = acc % 1000000007;
+}
+print(f"import n={n} primes={primes} lib={mathlib_version} checksum={acc}");

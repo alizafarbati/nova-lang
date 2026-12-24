@@ -1,0 +1,16 @@
+// map_build.nova - map insert + lookup workload (v0.6 feature set).
+// 10k string-keyed inserts, then 10k lookups with get().
+// Prints one deterministic checksum line.
+
+let m = {};
+let n = 10000;
+for i in 0..n {
+    m[str(i)] = (i * 3 + 1) % 1000;
+}
+
+let sum = 0;
+for i in 0..n {
+    sum += get(m, str(i), -1);
+}
+
+print(f"map_build n={n} len={len(m)} checksum={sum % 1000000007}");

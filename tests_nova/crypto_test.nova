@@ -1,0 +1,110 @@
+// Crypto, encoding and randomness builtins.
+// Known-answer vectors: SHA-2/SHA-1/MD5 from FIPS 180-4 / RFC 1321 published
+// examples, HMAC-SHA-256 from RFC 4231 test case 2, CRC-32 from the standard
+// "123456789" check value 0xCBF43926, Adler-32 from RFC 1950.
+
+// sha256
+assert(sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+assert(sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+assert(len(sha256("anything")) == 64, "always 64 hex chars");
+
+// sha1
+assert(sha1("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+assert(sha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+assert(len(sha1("anything")) == 40);
+
+// md5
+assert(md5("") == "d41d8cd98f00b204e9800998ecf8427e");
+assert(md5("abc") == "900150983cd24fb0d6963f7d28e17f72");
+assert(len(md5("anything")) == 32);
+
+// crc32 / adler32
+assert(crc32("") == 0);
+assert(crc32("123456789") == 3421780262, "0xCBF43926 as an unsigned int");
+assert(crc32("a") != crc32("b"));
+assert(adler32("") == 1);
+assert(adler32("abc") == 38600999);
+assert(adler32("a") != adler32("b"));
+
+// hmac_sha256 (RFC 4231 test case 2)
+assert(hmac_sha256("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+assert(hmac_sha256("key", "hello") == "9307b3b915efb5171ff14d8cb55fbcc798c6c0ef1456d66ded1a6aa723a58b7b");
+assert(hmac_sha256("key", "hello") != hmac_sha256("key2", "hello"), "key changes the digest");
+assert(hmac_sha256("k", "a") != hmac_sha256("k", "b"), "message changes the digest");
+
+// base64
+assert(base64_encode("") == "");
+assert(base64_encode("abc") == "YWJj");
+assert(base64_encode("a") == "YQ==", "padding for 1 byte");
+assert(base64_encode("ab") == "YWI=", "padding for 2 bytes");
+assert(base64_encode("hello world") == "aGVsbG8gd29ybGQ=");
+assert(base64_decode("YWJj") == "abc");
+assert(base64_decode("aGVsbG8gd29ybGQ=") == "hello world");
+assert(base64_decode(base64_encode("Nova 123!?")) == "Nova 123!?");
+assert(base64_decode("") == "");
+
+// hex
+assert(hex_encode("") == "");
+assert(hex_encode("abc") == "616263");
+assert(hex_encode("A") == "41");
+assert(hex_decode("616263") == "abc");
+assert(hex_decode("414243") == "ABC", "uppercase hex digits are accepted");
+assert(hex_decode(hex_encode("Nova!")) == "Nova!");
+assert(hex_decode("") == "");
+
+// url
+assert(url_encode("a b/c?d=e&f+g") == "a%20b%2Fc%3Fd%3De%26f%2Bg", "space is %20, never +");
+assert(url_encode("abc-_.~XYZ019") == "abc-_.~XYZ019", "RFC 3986 unreserved chars are kept");
+assert(url_decode("a%20b") == "a b");
+assert(url_decode("a+b") == "a+b", "+ stays a literal plus");
+assert(url_decode("a%2fb") == "a/b", "lowercase hex escapes decode");
+assert(url_decode(url_encode("x y&z=1/2")) == "x y&z=1/2");
+
+// rand_seed determinism: the same seed replays the same sequence
+rand_seed(42);
+let a1 = rand_int(1, 1000);
+let a2 = rand_int(1, 1000);
+let a3 = rand_int(1, 1000);
+rand_seed(42);
+assert(rand_int(1, 1000) == a1);
+assert(rand_int(1, 1000) == a2);
+assert(rand_int(1, 1000) == a3);
+
+// different seeds produce a different sequence
+rand_seed(1);
+let d1 = rand_int(0, 1000000);
+let d2 = rand_int(0, 1000000);
+rand_seed(2);
+let e1 = rand_int(0, 1000000);
+let e2 = rand_int(0, 1000000);
+assert(d1 != e1 || d2 != e2, "different seeds produce a different sequence");
+
+// rand_int bounds (inclusive) and degenerate range
+assert(rand_int(5, 5) == 5, "single-value range is exact");
+rand_seed(7);
+for i in 0..500 {
+    let x = rand_int(-3, 4);
+    assert(x >= -3 && x <= 4, "rand_int stays in the inclusive range");
+}
+
+// rand_below bounds (half-open 0..n)
+rand_seed(9);
+for i in 0..500 {
+    let y = rand_below(5);
+    assert(y >= 0 && y < 5, "rand_below stays in 0..n");
+}
+assert(rand_below(1) == 0);
+
+// rand_float stays in [0, 1)
+rand_seed(11);
+for i in 0..500 {
+    let f = rand_float();
+    assert(f >= 0.0 && f < 1.0, "rand_float is in [0, 1)");
+}
+
+// rand_hex: 2n hex chars
+let h = rand_hex(8);
+assert(len(h) == 16);
+for ch in chars(h) {
+    assert(is_digit(ch) || index_of("abcdef", ch) >= 0, "rand_hex output is lowercase hex");
+}

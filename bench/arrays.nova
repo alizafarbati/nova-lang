@@ -1,0 +1,14 @@
+// arrays.nova — array push + for-loop sum benchmark
+// Appends N integers, then sums them by iterating the array. Deterministic.
+let a = [];
+let n = 120000;
+let i = 0;
+while i < n {
+    push(a, i % 97);
+    i += 1;
+}
+let sum = 0;
+for v in a {
+    sum += v;
+}
+print(len(a), sum);

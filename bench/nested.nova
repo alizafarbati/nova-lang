@@ -1,0 +1,9 @@
+// nested.nova — nested for-loop arithmetic benchmark
+// 400 x 400 iterations of cheap arithmetic. Deterministic.
+let total = 0;
+for i in 0..400 {
+    for j in 0..400 {
+        total += (i * j) % 7;
+    }
+}
+print(total);

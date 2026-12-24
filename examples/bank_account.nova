@@ -1,0 +1,73 @@
+// bank_account.nova (v0.6) - records + closures + exceptions.
+//   struct Account : a record (map) with field sugar and a default
+//   make_teller()  : closures that mutate captured maps (reference values)
+//   try / catch    : overdraft and unknown-account failures
+//   accounts map   : id -> Account      log array: every transaction
+
+struct Account { id, owner, balance = 0 };
+struct Txn { seq, account, kind, amount, balance_after };
+
+let accounts = {
+    "A100": Account("A100", "ada", 120),
+    "A200": Account("A200", "bob", 40),
+    "A300": Account("A300", "cy", 0)
+};
+let log = [];
+
+// Closures capture `accounts` and `log` at creation. Maps and arrays are
+// reference values, so mutating their CONTENTS is visible everywhere.
+fn make_teller(accounts, log) {
+    let record = fn(acct, kind, amount) {
+        push(log, Txn(len(log) + 1, acct.id, kind, amount, acct.balance));
+        print(f"  #{len(log)} {pad_right(kind, 8)} {pad_left(str(amount), 4)} {acct.id} -> {acct.balance}");
+    };
+    let deposit = fn(id, amount) {
+        if !has(accounts, id) { throw f"unknown account {id}"; }
+        let acct = accounts[id];
+        acct.balance += amount;
+        record(acct, "deposit", amount);
+        return acct.balance;
+    };
+    let withdraw = fn(id, amount) {
+        if !has(accounts, id) { throw f"unknown account {id}"; }
+        let acct = accounts[id];
+        if amount > acct.balance {
+            throw f"overdraft on {id}: want {amount}, have {acct.balance}";
+        }
+        acct.balance -= amount;
+        record(acct, "withdraw", amount);
+        return acct.balance;
+    };
+    return {"deposit": deposit, "withdraw": withdraw};
+}
+
+let teller = make_teller(accounts, log);
+let ops = [
+    ["deposit", "A100", 30],
+    ["withdraw", "A200", 25],
+    ["withdraw", "A300", 10],     // overdraft: balance is 0
+    ["deposit", "A999", 5],       // unknown account
+    ["withdraw", "A100", 200],    // overdraft
+    ["deposit", "A300", 50]
+];
+
+print("== transactions ==");
+for op in ops {
+    let action = teller[op[0]];
+    try {
+        action(op[1], op[2]);
+    } catch e {
+        print("  !! " + e);
+    }
+}
+
+print("== balances (sorted by id) ==");
+for id in sort(keys(accounts)) {
+    let a = accounts[id];
+    print(f"  {id} {pad_right(a.owner, 4)} {pad_left(str(a.balance), 4)}");
+}
+
+print(f"== log: {len(log)} entries ==");
+for t in log {
+    print(f"  {t.seq}. {t.account} {t.kind} {t.amount} => {t.balance_after}");
+}

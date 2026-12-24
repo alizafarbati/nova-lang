@@ -1,0 +1,98 @@
+// exceptions.nova (v0.5) - try / catch / throw:
+//   1. a validate+parse pipeline that rethrows errors with context
+//   2. a retry loop around a flaky source
+//   3. a top-level catch when the retry budget runs out
+
+// ---- stage 1: one raw value -> a validated port -----------------------
+fn parse_port(raw) {
+    try {
+        let p = int(raw);
+        if p < 1 || p > 65535 {
+            throw f"port out of range: {p}";
+        }
+        return p;
+    } catch e {
+        // rethrow: keep the original message, add context
+        throw f"parse_port({str(raw)}): {e}";
+    }
+}
+
+// ---- stage 2: the pipeline collects good values and errors ------------
+fn load_config(lines) {
+    let cfg = {};
+    let errors = [];
+    for i, line in lines {
+        let t = trim(line);
+        if len(t) == 0 || starts_with(t, "#") {
+            continue;
+        }
+        let parts = split_once(t, "=");
+        if parts == nil {
+            push(errors, f"line {i + 1}: missing '='");
+            continue;
+        }
+        let key = trim(parts[0]);
+        let raw = trim(parts[1]);
+        try {
+            cfg[key] = parse_port(raw);
+        } catch e {
+            push(errors, f"line {i + 1}: {e}");
+        }
+    }
+    return [cfg, errors];
+}
+
+// ---- stage 3: retry loop around a flaky source ------------------------
+fn fetch_attempt(n) {
+    if n < 3 {
+        throw f"timeout (attempt {n})";
+    }
+    return f"payload after {n} attempts";
+}
+
+fn fetch_with_retry(max_attempts) {
+    let attempt = 0;
+    loop {
+        attempt += 1;
+        try {
+            // return from inside try is legal and cleans up the handler
+            return fetch_attempt(attempt);
+        } catch e {
+            print(f"  attempt {attempt} failed: {e}");
+            if attempt >= max_attempts {
+                throw f"giving up after {attempt} attempts";
+            }
+        }
+    }
+}
+
+// ---- main -------------------------------------------------------------
+print("== config pipeline ==");
+let lines = [
+    "# nova service config",
+    "port = 8080",
+    "debug_port = 65536",
+    "metrics_port = not-a-number",
+    "retries = 3",
+    "",
+    "broken line without equals",
+    "port = 9090"
+];
+let loaded = load_config(lines);
+let cfg = loaded[0];
+let errors = loaded[1];
+print("config: " + json_stringify(cfg));
+print(f"errors: {len(errors)}");
+for e in errors {
+    print("  ! " + e);
+}
+
+print("== retry loop ==");
+print("fetched: " + fetch_with_retry(3));
+
+print("== retry budget exhausted ==");
+try {
+    fetch_with_retry(2);
+} catch e {
+    print("fatal: " + e);
+}

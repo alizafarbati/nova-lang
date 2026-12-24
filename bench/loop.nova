@@ -1,0 +1,10 @@
+// loop.nova — tight while-loop accumulation benchmark
+// Sums integers 0..N-1 one at a time. Deterministic.
+let n = 300000;
+let i = 0;
+let sum = 0;
+while i < n {
+    sum += i;
+    i += 1;
+}
+print(sum);

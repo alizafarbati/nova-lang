@@ -1,0 +1,12 @@
+add     ok   5
+add     err  missing arg 'y'
+concat  ok   nova
+upper   ok   NOVA
+repeat  ok   abab
+repeat  ok   abababab
+div     ok   5
+div     err  division by zero
+lower   err  unknown tool 'lower'
+add     err  args must be an object, got array
+add     err  json_parse: invalid literal (expected null) at byte 0
+dispatched 11 calls: 6 ok, 5 errors

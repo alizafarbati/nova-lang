@@ -1,0 +1,32 @@
+// const_loop.nova - const-heavy hot loop, 500k iterations (v0.7 feature set).
+// References five top-level consts in every iteration's arithmetic and calls a
+// helper that declares its own local consts.
+// Prints one deterministic checksum line.
+
+const MUL = 131;
+const MASK = 1048575;
+const SHIFT = 7;
+const BIAS = 17;
+const MOD = 1000003;
+const N = 500000;
+
+fn hot(i) {
+    const A = 31;
+    const B = 9;
+    let v = i * A;
+    v = (v ^ (v >> B)) & 65535;
+    return v;
+}
+
+let acc = 3;
+for i in 0..N {
+    acc = (acc * MUL + i + BIAS) & MASK;
+    acc = acc ^ (acc >> SHIFT);
+    acc = (acc + (i % MOD)) & MASK;
+    if (i & 15) == 0 {
+        acc = acc + hot(i);
+    }
+}
+acc = acc % 1000000007;
+
+print(f"const_loop n={N} checksum={acc}");

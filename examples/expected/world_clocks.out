@@ -1,0 +1,10 @@
+kickoff 09:00 UTC
+city           local  utc-offset  dst  in-window
+Karachi        14:00  UTC+05      no   yes
+Berlin         10:00  UTC+01      no   yes
+New York       04:00  UTC-05      yes  no
+San Francisco  01:00  UTC-08      yes  no
+Tokyo          18:00  UTC+09      no   no
+Sydney         20:00  UTC+11      yes  no
+meeting window: 2/6 cities available at 09:00 UTC
+clock: readable=true, slot in 0..47=true

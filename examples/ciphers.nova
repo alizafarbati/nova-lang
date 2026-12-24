@@ -1,0 +1,63 @@
+// ciphers.nova — Caesar and Vigenere ciphers over ASCII letters.
+fn shift_char(ch, k) {
+    let o = ord(ch);
+    if o < 97 or o > 122 {
+        return ch;
+    }
+    return chr(97 + (o - 97 + k) % 26);
+}
+
+fn unshift_char(ch, k) {
+    return shift_char(ch, 26 - k % 26);
+}
+
+fn caesar(s, k) {
+    let out = "";
+    for ch in lower(s) {
+        out += shift_char(ch, k);
+    }
+    return out;
+}
+
+fn vigenere(s, key) {
+    let out = "";
+    let k = chars(lower(key));
+    let j = 0;
+    for ch in lower(s) {
+        let o = ord(ch);
+        if o < 97 or o > 122 {
+            out += ch;
+        } else {
+            let shift = ord(k[j % len(k)]) - 97;
+            out += shift_char(ch, shift);
+            j += 1;
+        }
+    }
+    return out;
+}
+
+fn unvigenere(s, key) {
+    let out = "";
+    let k = chars(lower(key));
+    let j = 0;
+    for ch in lower(s) {
+        let o = ord(ch);
+        if o < 97 or o > 122 {
+            out += ch;
+        } else {
+            let shift = ord(k[j % len(k)]) - 97;
+            out += unshift_char(ch, shift);
+            j += 1;
+        }
+    }
+    return out;
+}
+
+let msg = "attack at dawn";
+let c1 = caesar(msg, 3);
+print(f"caesar   : {msg} -> {c1} -> {caesar(c1, 23)}");
+assert(caesar(c1, 23) == msg, "caesar roundtrip");
+let c2 = vigenere(msg, "lemon");
+print(f"vigenere : {msg} -> {c2} -> {unvigenere(c2, "lemon")}");
+assert(unvigenere(c2, "lemon") == msg, "vigenere roundtrip");
+print("ciphers ok");

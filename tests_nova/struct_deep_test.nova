@@ -1,0 +1,234 @@
+// Structs, deep: defaults (incl. defaults that read other fields, globals and
+// call results), nil-default interaction, field mutation and compound
+// assignment, nested structs, structs stored in arrays/maps, equality and
+// display of the underlying map, dynamic fields, and shadowing.
+// Every assert encodes behaviour observed from target\release\nova.exe.
+
+// --- 1. defaults apply exactly when the argument is nil -----------------
+struct Config { host = "localhost", port = 8080, debug = false };
+let c_all_nil = Config(nil, nil, nil);
+assert(c_all_nil.host == "localhost");
+assert(c_all_nil.port == 8080);
+assert(c_all_nil.debug == false);
+let c_explicit = Config("example.com", 443, true);
+assert(c_explicit.host == "example.com");
+assert(c_explicit.port == 443);
+assert(c_explicit.debug == true);
+// falsy NON-nil values override the default: only nil triggers it
+let c_zero = Config("", 0, false);
+assert(c_zero.host == "");
+assert(c_zero.port == 0);
+assert(c_zero.debug == false);
+assert(Config("x", nil, nil).port == 8080, "mixed explicit/default");
+
+// a field without a default keeps nil when nil is passed
+struct Named { name, age };
+assert(Named(nil, nil) == {"name": nil, "age": nil});
+assert(Named("ada", 36).name == "ada");
+
+// --- 2. defaults can read earlier parameters and globals ----------------
+struct Chain { a = 1, b = a + 1, c = b * 2 };
+let ch = Chain(nil, nil, nil);
+assert(ch.a == 1);
+assert(ch.b == 2);
+assert(ch.c == 4);
+let ch2 = Chain(10, nil, nil);
+assert(ch2.b == 11);
+assert(ch2.c == 22, "later defaults see earlier resolved values");
+let ch3 = Chain(5, 7, nil);
+assert(ch3.c == 14, "explicit parameters feed later defaults");
+
+let base = 10;
+struct FromGlobal { v = base + 1 };
+assert(FromGlobal(nil).v == 11);
+base = 20;
+assert(FromGlobal(nil).v == 21, "defaults read globals at call time, not declaration time");
+
+struct FromCall { n = len("abc"), m = n * 2 };
+assert(FromCall(nil, nil) == {"n": 3, "m": 6}, "defaults may call builtins");
+
+// --- 3. field mutation and compound assignment --------------------------
+struct Point { x, y };
+let p = Point(3, 4);
+assert(p.x == 3 && p.y == 4);
+p.x = 10;
+assert(p.x == 10 && p["x"] == 10, "dot and bracket are the same cell");
+p.y += 1;
+assert(p.y == 5);
+p.x -= 4;
+assert(p.x == 6);
+p.x *= 2;
+assert(p.x == 12);
+p.x /= 3;
+assert(p.x == 4);
+p.x %= 3;
+assert(p.x == 1);
+p.x **= 3;
+assert(p.x == 1, "1 ** 3 stays 1");
+p.y **= 2;
+assert(p.y == 25);
+p["y"] += 5;
+assert(p.y == 30, "bracket compound assignment");
+p.x = p.x + p.y;
+assert(p.x == 31);
+
+// --- 4. nested structs --------------------------------------------------
+struct Rect { origin, size };
+let r = Rect(Point(0, 0), Point(5, 2));
+assert(r.origin.x == 0 && r.origin.y == 0);
+assert(r.size.x == 5 && r.size.y == 2);
+r.origin.x = 7;
+assert(r.origin.x == 7 && r["origin"]["x"] == 7);
+r.origin.y += 10;
+assert(r.origin.y == 10);
+r.size = Point(9, 9);
+assert(r.size.x == 9);
+// a struct holding a struct holding a struct
+struct Deep { inner, tag };
+let d = Deep(Rect(Point(1, 2), Point(3, 4)), "d");
+assert(d.inner.origin.x == 1);
+assert(d.inner.size.y == 4);
+d.inner.origin.y = 20;
+assert(d.inner.origin.y == 20);
+assert(d.inner == {"origin": {"x": 1, "y": 20}, "size": {"x": 3, "y": 4}});
+
+// --- 5. structs in arrays and maps --------------------------------------
+let pts = [Point(1, 2), Point(3, 4), Point(5, 6)];
+assert(len(pts) == 3);
+assert(pts[1].x == 3);
+pts[0].y = 9;
+assert(pts[0].y == 9, "mutation through an array element");
+pts[2].x += 100;
+assert(pts[2].x == 105);
+let by_name = {"a": Point(1, 1), "b": Point(2, 2)};
+assert(by_name["b"].y == 2);
+assert(by_name.a.x == 1, "dot sugar works on map values too");
+by_name["a"].x = 42;
+assert(by_name["a"].x == 42);
+by_name.c = Point(3, 3);
+assert(keys(by_name) == ["a", "b", "c"], "structs insert into maps in order");
+assert(by_name["c"] == {"x": 3, "y": 3});
+// structs nested in array in map
+let compound = {"corners": [Point(0, 0), Point(1, 1)]};
+compound["corners"][1].y = 11;
+assert(compound["corners"][1] == {"x": 1, "y": 11});
+// map of arrays of structs
+let grouped = {"left": [Point(1, 1)], "right": [Point(2, 2)]};
+push(grouped["left"], Point(3, 3));
+assert(len(grouped["left"]) == 2);
+assert(grouped["left"][1].x == 3);
+
+// --- 6. equality and display of the underlying map ----------------------
+assert(Point(1, 2) == Point(1, 2), "struct instances compare structurally");
+assert(Point(1, 2) == {"x": 1, "y": 2}, "a struct IS its map");
+assert({"y": 2, "x": 1} == Point(1, 2), "map equality ignores insertion order");
+assert(Point(1, 2) != Point(2, 1));
+assert(Point(1, 2) != {"x": 1}, "different field sets differ");
+assert(Point(1, 2) == {"x": 1.0, "y": 2.0}, "numeric cross-type values compare equal");
+assert(type(Point(1, 2)) == "map");
+assert(len(Point(1, 2)) == 2);
+assert(str(Point(1, 2)) == "{\"x\": 1, \"y\": 2}", "display quotes string keys");
+assert(str(Point("a", true)) == "{\"x\": a, \"y\": true}", "string values print unquoted");
+assert(str(Config(nil, nil, nil)) == "{\"host\": localhost, \"port\": 8080, \"debug\": false}");
+assert("p=" + Point(1, 2) == "p={\"x\": 1, \"y\": 2}", "+ renders the map");
+assert(keys(Point(1, 2)) == ["x", "y"], "field order is declaration order");
+assert(values(Point(1, 2)) == [1, 2]);
+assert(has(Point(1, 2), "x") && !has(Point(1, 2), "z"));
+assert(get(Point(1, 2), "y") == 2);
+assert(get(Point(1, 2), "z", 0) == 0);
+
+// --- 7. dynamic fields on the underlying map ---------------------------
+let dyn = Point(1, 2);
+dyn.z = 3;
+assert(dyn.z == 3);
+assert(len(dyn) == 3);
+assert(keys(dyn) == ["x", "y", "z"], "new fields append");
+dyn["w"] = 4;
+assert(dyn.w == 4 && has(dyn, "w"));
+del(dyn, "x");
+assert(!has(dyn, "x") && len(dyn) == 3);
+assert(str(dyn) == "{\"y\": 2, \"z\": 3, \"w\": 4}");
+dyn.x = 9;
+assert(keys(dyn) == ["y", "z", "w", "x"], "a deleted-then-readded field moves to the end");
+// a field added to one instance does not leak to another
+assert(len(Point(1, 2)) == 2);
+
+// --- 8. reference semantics where fields hold heap values --------------
+struct Holder { v, arr };
+let shared = [1];
+let h = Holder(shared, shared);
+push(h.v, 2);
+assert(shared == [1, 2], "array fields alias the same storage");
+assert(h.arr == [1, 2]);
+h.arr[0] = 99;
+assert(shared[0] == 99);
+// scalars are copied
+let n = 5;
+let hs = Holder(n, shared);
+n = 6;
+assert(hs.v == 5, "int fields snapshot the value");
+
+// --- 9. shadowing -------------------------------------------------------
+let x = 100;
+struct Shadow { x, y = x + 1 };
+let sp = Shadow(1, nil);
+assert(sp.x == 1, "field parameter shadows the outer x");
+assert(sp.y == 2, "a default sees the earlier PARAMETER x, not the outer x");
+assert(x == 100, "outer x untouched");
+fn shadow_fn() {
+    let v = Shadow(7, nil);
+    {
+        let v = Shadow(8, nil);
+        assert(v.x == 8, "inner block shadows");
+    }
+    assert(v.x == 7, "shadowing ends with the block");
+    return v.x;
+}
+assert(shadow_fn() == 7);
+// the constructor name is an ordinary global and can be shadowed locally
+fn shadow_ctor() {
+    struct Inner { q };
+    let Inner = 5;
+    return Inner;
+}
+assert(shadow_ctor() == 5, "a local let can shadow a struct constructor");
+assert(Shadow(2, nil).y == 3);
+// field named like a builtin does not break the builtin
+struct Weird { len, type, map };
+let w = Weird(1, "t", 2);
+assert(w.len == 1 && w.type == "t" && w.map == 2);
+assert(len(w) == 3, "the len builtin still works on the struct map");
+assert(type(w) == "map");
+assert(keys(w) == ["len", "type", "map"]);
+
+// --- 10. constructors as values and in higher-order code ---------------
+let mk = Point;
+assert(mk(4, 5).y == 5, "constructors are first-class functions");
+let made = map([1, 2, 3], fn(i) { Point(i, i * i) });
+assert(made[2] == {"x": 3, "y": 9});
+let total = reduce(made, 0, fn(acc, pt) { acc + pt.y });
+assert(total == 14);
+// structs as map keys (deep key equality)
+let registry = {Point(1, 2): "one-two"};
+assert(has(registry, {"x": 1, "y": 2}), "map keys compare deeply");
+assert(get(registry, Point(1, 2)) == "one-two");
+
+// --- 11. empty struct and misc -----------------------------------------
+struct Empty {};
+assert(Empty() == {});
+assert(len(Empty()) == 0);
+assert(keys(Empty()) == []);
+assert(str(Empty()) == "{}");
+// a struct with one field is a one-entry map
+struct Box { item };
+assert(Box(1) == {"item": 1});
+// constructor arity is exact and errors are catchable
+let arity_err = "";
+try { Point(1); } catch e { arity_err = e; }
+assert(contains(arity_err, "expects 2 argument(s), got 1"), arity_err);
+// a missing field is a plain map-key error
+let miss_err = "";
+try { let q = Point(1, 2); q.nope; } catch e { miss_err = e; }
+assert(miss_err == "key not found: nope", miss_err);
+
+print("struct_deep ok");

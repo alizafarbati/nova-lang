@@ -1,0 +1,22 @@
+// b_regex.nova - re_find_all / re_replace scanning over generated text (v0.4 features).
+// Builds one deterministic text blob, then scans and rewrites it repeatedly.
+// Prints one checksum line.
+
+let parts = [];
+for i in 0..1500 {
+    push(parts, f"tok{i % 89}x{i % 17} ");
+}
+let text = join(parts, "");
+
+let hits = 0;
+let replaced = 0;
+let rounds = 60;
+for r in 0..rounds {
+    let nums = re_find_all("[0-9]+", text);
+    hits += len(nums);
+    let words = re_find_all("[a-z]+", text);
+    hits += len(words);
+    let rep = re_replace("[0-9]+", text, "#");
+    replaced += len(rep);
+}
+print(f"regex bytes={len(text)} rounds={rounds} hits={hits} replaced={replaced}");

@@ -1,0 +1,62 @@
+// const_config.nova (v0.7) - const declarations used as configuration.
+// Consts are ordinary bindings that the compiler refuses to reassign:
+// `MAX_ITEMS = 64;` or `MAX_ITEMS += 1;` anywhere is a compile error
+// (`cannot assign to constant 'MAX_ITEMS'`).
+//
+// Literal arithmetic in a const initializer is folded at compile time.
+// `nova disasm const_config.nova` (excerpt, offsets from this exact file):
+//
+//   0006 Const(51) ; 32              <- const MAX_ITEMS = 4 * 8;   (folded)
+//   0007 SetGlobal(8) ; MAX_ITEMS
+//   0008 GetGlobal(8) ; MAX_ITEMS    <- const PAGE_SIZE = MAX_ITEMS / 2;
+//   0009 Const(2) ; 2                  (NOT folded: a global read + Div)
+//   0010 Div
+//   0011 SetGlobal(9) ; PAGE_SIZE
+//   0012 Const(39) ; 3              <- const RETRIES = 1 + 1 + 1;   (folded)
+//   0013 SetGlobal(11) ; RETRIES
+//
+// A const that reads another const is NOT folded - it stays a global read.
+
+const APP_NAME = "NovaBox";
+const VERSION_MAJOR = 2;
+const VERSION_MINOR = 7;
+
+const MAX_ITEMS = 4 * 8;              // folded to one constant
+const PAGE_SIZE = MAX_ITEMS / 2;      // not folded: reads the MAX_ITEMS global
+const RETRIES = 1 + 1 + 1;            // folded to one constant
+const SEP = "-";
+const SECTION = "item";
+const EMPTY_LABEL = "(none)";
+
+fn banner() { return APP_NAME + " v" + str(VERSION_MAJOR) + "." + str(VERSION_MINOR); }
+
+let items = [];
+for i in 0..MAX_ITEMS {
+    push(items, SECTION + SEP + pad_left(str(i), 2, "0"));
+}
+
+print(banner());
+print("items   :", len(items));
+print("pages   :", (len(items) + PAGE_SIZE - 1) / PAGE_SIZE);
+print("retries :", RETRIES);
+print("first   :", items[0]);
+print("last    :", items[-1]);
+print("empty   :", len([]) == 0 ? EMPTY_LABEL : "?");
+
+// constants drive loop bounds and slicing
+for p in 0..(len(items) / PAGE_SIZE) {
+    let page = slice(items, p * PAGE_SIZE, (p + 1) * PAGE_SIZE);
+    print("page", p, "->", page[0], "..", page[-1]);
+}
+
+// constants drive branch thresholds
+let over = [];
+for n in [3, 12, 31, 33] {
+    if n > MAX_ITEMS { push(over, n); }
+}
+print("over limit:", over);
+
+// a const map works as a read-only lookup table
+const LIMITS = {"min": 1, "max": MAX_ITEMS, "page": PAGE_SIZE};
+print("limits  :", LIMITS);
+print("has page:", has(LIMITS, "page"));

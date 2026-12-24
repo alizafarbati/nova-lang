@@ -1,0 +1,20 @@
+// b_try_err.nova - caught errors in a loop (v0.5 feature).
+// Every 3rd iteration throws; the catch arm runs and the loop continues.
+// Prints one checksum line.
+
+let caught = 0;
+let acc = 0;
+let n = 600000;
+for i in 0..n {
+    try {
+        if i % 3 == 0 {
+            throw "boom";
+        }
+        acc += i % 7;
+    } catch e {
+        caught += 1;
+        acc += len(e);
+    }
+    acc = acc % 1000000007;
+}
+print(f"try_err n={n} caught={caught} checksum={acc}");

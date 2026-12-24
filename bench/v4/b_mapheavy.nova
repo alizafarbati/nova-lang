@@ -1,0 +1,33 @@
+// b_mapheavy.nova - map insert/update/iterate workload (v0.3 feature).
+// Builds an insertion-ordered map, updates it, iterates keys and values, deletes.
+// Prints one checksum line.
+
+let m = {};
+let n = 50000;
+for i in 0..n {
+    let k = str(i % 2000);
+    if has(m, k) {
+        m[k] += i % 13;
+    } else {
+        m[k] = i % 13;
+    }
+}
+
+let sum_keys = 0;
+for k in m {
+    sum_keys += len(k);
+}
+let sum_vals = 0;
+for v in values(m) {
+    sum_vals += v;
+}
+let kept = 0;
+for i in 0..1000 {
+    del(m, str(i));
+}
+kept = len(m);
+let probe = 0;
+for i in 0..2000 {
+    probe += get(m, str(i), -1);
+}
+print(f"map n={n} kept={kept} sum_keys={sum_keys} sum_vals={sum_vals} probe={probe}");

@@ -1,0 +1,37 @@
+// Binary search on a sorted int array — returns index or -1.
+
+fn bsearch(a, target) {
+    let lo = 0;
+    let hi = len(a) - 1;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        if a[mid] == target {
+            return mid;
+        }
+        if a[mid] < target {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return -1;
+}
+
+let sorted = [2, 5, 8, 12, 16, 23, 38, 56, 72, 91];
+let targets = [23, 2, 91, 7, 100, 16, 1, 56];
+for t in targets {
+    let idx = bsearch(sorted, t);
+    if idx >= 0 {
+        print("found " + str(t) + " at index " + str(idx));
+    } else {
+        print("not found: " + str(t));
+    }
+}
+
+assert(bsearch(sorted, 23) == 5, "found middle");
+assert(bsearch(sorted, 2) == 0, "found first");
+assert(bsearch(sorted, 91) == 9, "found last");
+assert(bsearch(sorted, 7) == -1, "missing below");
+assert(bsearch(sorted, 100) == -1, "missing above");
+assert(bsearch([], 1) == -1, "empty array");
+assert(bsearch([42], 42) == 0, "single element");

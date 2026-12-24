@@ -1,0 +1,88 @@
+// json_pipeline.nova (v0.8) - parse -> validate -> transform -> serialize.
+// A raw JSON order goes through four stages: parse (guarded), validate
+// (collects every problem instead of dying on the first), transform
+// (normalizes nested data, computes totals) and serialize (compact + pretty).
+// Exercises: json_parse/json_valid/json_stringify/json_pretty, nested map
+// and array walking, get()/has(), try/catch, continue.
+
+let raw = "{\"id\":\"ord-7\",\"customer\":{\"name\":\"  Ada Lovelace \",\"tags\":[\"vip\",\"beta\"]},\"items\":[{\"sku\":\"kb-1\",\"qty\":2,\"price\":49.5},{\"sku\":\"ms-2\",\"qty\":0,\"price\":19.0},{\"sku\":\"hd-3\",\"qty\":1,\"price\":120}],\"note\":null}";
+let broken = "{\"id\": \"ord-8\", \"items\": [1, 2}";
+
+// Stage 1 - parse: json_parse throws on malformed text, so guard it.
+fn parse_doc(text) {
+    try {
+        return json_parse(text);
+    } catch e {
+        return {"error": "parse failed: " + e};
+    }
+}
+
+// Stage 2 - validate: return every problem, not just the first.
+fn validate(doc) {
+    let problems = [];
+    if type(doc) != "map" {
+        return ["document must be an object, got " + type(doc)];
+    }
+    if !has(doc, "id") { push(problems, "missing id"); }
+    if !has(doc, "items") { push(problems, "missing items"); return problems; }
+    if type(doc["items"]) != "array" { push(problems, "items must be an array"); return problems; }
+    for i, item in doc["items"] {
+        let where = format("items[{}]", i);
+        if type(item) != "map" {
+            push(problems, where + " must be an object");
+            continue;
+        }
+        if !has(item, "sku") { push(problems, where + ".sku missing"); }
+        let qty = get(item, "qty", nil);
+        if type(qty) != "int" {
+            push(problems, where + ".qty must be an int");
+        } elif qty < 0 {
+            push(problems, where + ".qty must be >= 0");
+        }
+        let price = get(item, "price", nil);
+        if type(price) != "int" and type(price) != "float" {
+            push(problems, where + ".price must be a number");
+        }
+    }
+    return problems;
+}
+
+// Stage 3 - transform: normalize nested data and fold in computed fields.
+fn transform(doc) {
+    let out = {
+        "id": upper(doc["id"]),
+        "customer": trim(doc["customer"]["name"]),
+        "tags": doc["customer"]["tags"],
+        "lines": [],
+        "total": 0.0
+    };
+    for item in doc["items"] {
+        let qty = get(item, "qty", 0);
+        if qty == 0 { continue; }                 // drop empty lines
+        let line_total = qty * get(item, "price", 0);
+        push(out["lines"], {"sku": upper(item["sku"]), "qty": qty, "line_total": line_total});
+        out["total"] += line_total;
+    }
+    out["item_count"] = len(out["lines"]);
+    return out;
+}
+
+// Stage 4 - serialize: compact for the wire, pretty for humans.
+print("raw json_valid    : " + str(json_valid(raw)));
+let doc = parse_doc(raw);
+let problems = validate(doc);
+print("problems          : " + str(len(problems)));
+for p in problems { print("  ! " + p); }
+if len(problems) == 0 {
+    let clean = transform(doc);
+    print("compact           : " + json_stringify(clean));
+    print("pretty            :");
+    print(json_pretty(clean));
+    print("roundtrip         : " + str(json_parse(json_stringify(clean)) == clean));
+}
+
+print("");
+print("broken json_valid : " + str(json_valid(broken)));
+let bad = parse_doc(broken);
+print("broken error      : " + get(bad, "error", "none"));
+print("broken problems   : " + str(validate(bad)));

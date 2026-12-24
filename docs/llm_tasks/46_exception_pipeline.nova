@@ -1,0 +1,103 @@
+// Task 46 -- settle a batch of orders, collecting typed errors and retrying flaky work.
+struct Order { id, sku, qty, price };
+
+let catalog = {"widget": 250, "gadget": 999, "doohickey": 40};
+
+fn validate(o) {
+    if o.qty <= 0 {
+        throw f"E_QTY|qty must be positive, got {o.qty}";
+    }
+    if !has(catalog, o.sku) {
+        throw f"E_SKU|unknown sku '{o.sku}'";
+    }
+    if o.price < 0 {
+        throw f"E_PRICE|price must be >= 0, got {o.price}";
+    }
+    if o.price > catalog[o.sku] * 2 {
+        throw f"E_PRICE|price {o.price} is over 2x list {catalog[o.sku]}";
+    }
+    return o.qty * o.price;
+}
+
+fn settle(o) {
+    try {
+        let total = validate(o);
+        return {"id": o.id, "status": "ok", "total": total};
+    } catch e {
+        let parts = split_once(e, "|");
+        if parts == nil {
+            return {"id": o.id, "status": "error", "code": "E_OTHER", "msg": e};
+        }
+        return {"id": o.id, "status": "error", "code": parts[0], "msg": parts[1]};
+    }
+}
+
+let orders = [
+    Order(1, "widget", 2, 250),
+    Order(2, "gadget", 0, 999),
+    Order(3, "sprocket", 5, 10),
+    Order(4, "doohickey", 3, -1),
+    Order(5, "widget", 1, 900),
+    Order(6, "doohickey", 10, 40),
+    Order(7, "gadget", 2, 999)
+];
+
+let codes = {};
+let revenue = 0;
+for o in orders {
+    let r = settle(o);
+    if r["status"] == "ok" {
+        revenue += r["total"];
+        print(f"#{r.id} ok     {pad_right(o.sku, 9)} total={r.total}");
+    } else {
+        codes[r["code"]] = has(codes, r["code"]) ? codes[r["code"]] + 1 : 1;
+        print(f"#{r.id} {r.code}  {r.msg}");
+    }
+}
+print("revenue = " + str(revenue));
+let code_names = keys(codes);
+sort(code_names);
+for c in code_names {
+    print("  " + c + ": " + str(codes[c]));
+}
+
+// rethrow with context from an inner catch
+fn strict_settle(o) {
+    try {
+        return validate(o);
+    } catch e {
+        throw "settle #" + str(o.id) + ": " + e;
+    }
+}
+try {
+    strict_settle(Order(9, "ghost", 1, 10));
+} catch e {
+    print("outer caught: " + e);
+}
+
+// retry a stateful closure until it stops throwing
+fn make_flaky(fail_times) {
+    let calls = [0];
+    return fn(n) {
+        calls[0] += 1;
+        if calls[0] <= fail_times {
+            throw "transient failure " + str(calls[0]);
+        }
+        return n * n;
+    };
+}
+
+fn retry(f, n, tries) {
+    for attempt in 1..=tries {
+        try {
+            return [f(n), attempt];
+        } catch e {
+            print("  attempt " + str(attempt) + " failed: " + e);
+        }
+    }
+    throw "gave up after " + str(tries) + " tries";
+}
+
+let flaky = make_flaky(2);
+let res = retry(flaky, 6, 4);
+print("flaky(6) = " + str(res[0]) + " on attempt " + str(res[1]));

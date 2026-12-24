@@ -1,0 +1,12 @@
+1: pair       [name=nova] start>key>before_value>word
+2: pair       [version=0.5] start>key>before_value>number>float
+3: comment    [] start>comment
+4: pair       [count=42] start>key>before_value>number
+5: pair       [title=hi, there] start>key>before_value>string>done
+6: error in key [] start>key
+7: error in error [] start>key>before_value>number>done>error
+pairs=4 comments=1 errors=2
+  count -> 42
+  name -> nova
+  title -> hi, there
+  version -> 0.5

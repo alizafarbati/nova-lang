@@ -1,0 +1,122 @@
+// Structs (records): declaration, constructor, field read/write sugar.
+// A struct desugars to a hoisted constructor fn returning a map.
+
+struct Point { x, y };
+let p = Point(3, 4);
+assert(p.x == 3);
+assert(p.y == 4);
+assert(p["x"] == 3, "field sugar is plain map indexing");
+assert(p == {"x": 3, "y": 4});
+
+// constructors are hoisted like fn: usable before their declaration
+let q = Later(1);
+assert(q.v == 1);
+struct Later { v };
+
+// field write sugar, compound assign, and the long form
+p.x = 10;
+assert(p.x == 10);
+p.y += 1;
+assert(p.y == 5);
+p["x"] = p.x * 2;
+assert(p.x == 20);
+
+// nested records
+struct Rect { origin, size };
+let r = Rect(Point(0, 0), Point(5, 2));
+assert(r.origin.x == 0);
+assert(r.size.y == 2);
+r.origin.x = 7;
+assert(r.origin.x == 7);
+assert(r["origin"]["x"] == 7);
+
+// structs inside arrays and maps
+let pts = [Point(1, 2), Point(3, 4)];
+assert(pts[1].x == 3);
+pts[0].y = 9;
+assert(pts[0].y == 9);
+let by_name = {"a": Point(1, 1), "b": Point(2, 2)};
+assert(by_name["b"].y == 2);
+assert(by_name.a.x == 1);
+
+// constructor results are ordinary maps (reference values)
+let alias = pts[0];
+alias.x = 42;
+assert(pts[0].x == 42);
+
+// empty struct is an empty map
+struct Empty {};
+let e = Empty();
+assert(e == {});
+assert(len(e) == 0);
+
+// defaults apply when the argument is nil (Nova fns have fixed arity)
+struct Config { host = "localhost", port = 8080, name };
+let c1 = Config(nil, nil, "svc");
+assert(c1.host == "localhost");
+assert(c1.port == 8080);
+assert(c1.name == "svc");
+let c2 = Config("example.com", 443, "web");
+assert(c2.host == "example.com");
+assert(c2.port == 443);
+
+// defaults can reference earlier fields
+struct Span { start = 0, end = start + 1 };
+let s = Span(nil, nil);
+assert(s.start == 0);
+assert(s.end == 1);
+let s2 = Span(5, nil);
+assert(s2.end == 6);
+
+// shadowing: field params vs outer locals, struct names vs lets
+struct Vec2 { x, y };
+let x = 100;
+let v = Vec2(1, 2);
+assert(v.x == 1);
+assert(x == 100, "outer x untouched");
+fn shadow_test() {
+    let v = Vec2(1, 2);
+    {
+        let v = Vec2(7, 8);
+        assert(v.x == 7);
+    }
+    assert(v.x == 1, "inner let shadows in its block only");
+    return v.x;
+}
+assert(shadow_test() == 1);
+fn norm_x(vec) { return vec.x; }
+assert(norm_x(Vec2(9, 9)) == 9);
+
+// works inside higher-order callbacks
+let xs = [Point(1, 1), Point(2, 2)];
+let ys = map(xs, fn(pt) { pt.x });
+assert(ys == [1, 2]);
+let total = reduce(xs, 0, fn(acc, pt) { acc + pt.y });
+assert(total == 3);
+
+// the constructor is a first-class function value
+let mk = Point;
+assert(mk(4, 5).y == 5);
+
+// match on a field
+let kind = match p.x { 20 => "twenty", _ => "other" };
+assert(kind == "twenty");
+
+// chaining through call results
+fn make() { return Point(1, 2); }
+assert(make().y == 2);
+
+// struct declared inside a function body is hoisted like fn
+fn inner() {
+    struct Inner { z };
+    return Inner(3);
+}
+assert(inner().z == 3);
+
+// a missing field is a runtime error, catchable like any other
+try {
+    p.nope;
+    assert(false, "unreachable");
+} catch err {
+    assert(true);
+}

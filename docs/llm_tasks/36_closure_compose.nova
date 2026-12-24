@@ -1,0 +1,101 @@
+// Task 36 -- closures as objects, partial application, iterators, capture snapshots.
+fn make_account(balance) {
+    let state = [balance];
+    return {
+        "deposit": fn(n) {
+            state[0] += n;
+            return state[0];
+        },
+        "withdraw": fn(n) {
+            if n > state[0] {
+                throw f"insufficient funds: {n} > {state[0]}";
+            }
+            state[0] -= n;
+            return state[0];
+        },
+        "balance": fn() { state[0]; }
+    };
+}
+
+fn partial(f, a) {
+    return fn(b) { f(a, b); };
+}
+
+fn add(a, b) {
+    return a + b;
+}
+
+fn repeat_fn(f, n) {
+    return fn(x) {
+        let v = x;
+        for i in 0..n {
+            v = f(v);
+        }
+        return v;
+    };
+}
+
+fn make_iter(xs) {
+    let i = [0];
+    return fn() {
+        if i[0] >= len(xs) {
+            return nil;
+        }
+        let v = xs[i[0]];
+        i[0] += 1;
+        return v;
+    };
+}
+
+fn make_tally() {
+    let n = [0];
+    return {
+        "bump": fn() {
+            n[0] += 1;
+            return n[0];
+        },
+        "reset": fn() {
+            n[0] = 0;
+            return 0;
+        }
+    };
+}
+
+let acct = make_account(20);
+print("deposit 5   = " + str(acct["deposit"](5)));
+print("withdraw 8  = " + str(acct["withdraw"](8)));
+try {
+    acct["withdraw"](50);
+} catch e {
+    print("caught      = " + e);
+}
+print("balance     = " + str(acct["balance"]()));
+let other = make_account(100);
+print("other +1    = " + str(other["deposit"](1)));
+print("acct bal    = " + str(acct["balance"]()));
+
+let add10 = partial(add, 10);
+print("add10(5)    = " + str(add10(5)));
+print("add10(-3)   = " + str(add10(-3)));
+
+let inc = fn(x) { x + 1; };
+print("inc x3 (5)  = " + str(repeat_fn(inc, 3)(5)));
+
+let it = make_iter(["a", "b", "c"]);
+let drained = [];
+let v = it();
+while v != nil {
+    push(drained, v);
+    v = it();
+}
+print("drained     = " + str(drained));
+print("after end   = " + str(it()));
+
+let adders = [];
+for base in [1, 10, 100] {
+    push(adders, fn(x) { x + base; });
+}
+print("adders(5)   = " + str(map(adders, fn(f) { f(5); })));
+
+let t = make_tally();
+print("tally       = " + str([t["bump"](), t["bump"](), t["reset"](), t["bump"]()]));

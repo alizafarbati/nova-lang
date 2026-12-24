@@ -1,0 +1,21 @@
+fn shift_char(ch, k) {
+    let a = ord("a");
+    if is_lower(ch) {
+        return chr(a + (ord(ch) - a + k) % 26);
+    }
+    return ch;
+}
+
+fn caesar(s, k) {
+    let out = "";
+    for ch in s {
+        out = out + shift_char(ch, k);
+    }
+    return out;
+}
+
+let msg = "attack at dawn";
+let enc = caesar(msg, 3);
+let dec = caesar(enc, 23);
+print(enc);
+print(dec);

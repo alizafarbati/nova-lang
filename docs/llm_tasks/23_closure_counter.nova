@@ -1,0 +1,37 @@
+// Task 23 -- closures that keep state between calls.
+fn make_counter(start) {
+    let state = [start];
+    return fn(step) {
+        state[0] += step;
+        return state[0];
+    };
+}
+
+let a = make_counter(0);
+let b = make_counter(100);
+print("a+1  = " + str(a(1)));
+print("a+2  = " + str(a(2)));
+print("b+10 = " + str(b(10)));
+print("a+10 = " + str(a(10)));
+print("b-5  = " + str(b(-5)));
+
+// a fresh counter starts from its own captured state
+let c = make_counter(0);
+print("c+1  = " + str(c(1)));
+
+// a closure as a callback, capturing a local threshold
+let limit = 3;
+let words = ["vm", "bytecode", "rust", "is", "fast"];
+let long_words = filter(words, fn(w) { len(w) > limit; });
+print("long = " + str(long_words));
+
+// a closure that appends to a captured array on every call
+fn make_logger() {
+    let entries = [];
+    return fn(msg) {
+        push(entries, msg);
+        return len(entries);
+    };
+}
+let log = make_logger();
+print("log  = " + str([log("boot"), log("run"), log("halt")]));

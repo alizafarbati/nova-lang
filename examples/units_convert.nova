@@ -1,0 +1,63 @@
+// units_convert.nova (v0.6) - unit conversion through factor maps.
+//   every unit maps to its factor in the category's base unit (m, kg, m/s)
+//   convert = value * factor(from) / factor(to): one formula for every pair
+//   fixed() formats with str/repeat/pad_right because round() takes no digits
+//   temperature is affine (scale AND offset), so it cannot live in a factor map
+
+let length = {"m": 1.0, "km": 1000.0, "cm": 0.01, "mm": 0.001, "in": 0.0254, "ft": 0.3048, "yd": 0.9144, "mi": 1609.344};
+let mass = {"kg": 1.0, "g": 0.001, "mg": 0.000001, "t": 1000.0, "lb": 0.45359237, "oz": 0.028349523125};
+let speed = {"m/s": 1.0, "km/h": 0.2777777777777778, "mph": 0.44704, "kn": 0.5144444444444445};
+
+fn factor(table, unit) {
+    if !has(table, unit) { throw f"unknown unit {unit}"; }
+    return table[unit];
+}
+
+fn convert(table, value, from, to) {
+    return value * factor(table, from) / factor(table, to);
+}
+
+// Round to `digits` decimals, then pad so the display always has that many.
+fn fixed(x, digits) {
+    let scale = 10 ** digits;
+    let s = str(round(x * scale) / scale);
+    if !contains(s, ".") { return s + "." + repeat("0", digits); }
+    let parts = split(s, ".");
+    return parts[0] + "." + pad_right(parts[1], digits, "0");
+}
+
+fn show_units(name, base, table) {
+    print(format("== {} (base unit: {}) ==", name, base));
+    for u in sort(keys(table)) {
+        print("  1 " + pad_right(u, 4) + " = " + pad_right(fixed(table[u], 6), 12) + base);
+    }
+}
+
+fn demo(table, value, from, to, digits) {
+    let out = convert(table, value, from, to);
+    print("  " + pad_right(format("{} {}", str(value), from), 12) + "=> " + format("{} {}", fixed(out, digits), to));
+}
+
+show_units("length", "m", length);
+show_units("mass", "kg", mass);
+show_units("speed", "m/s", speed);
+
+print("== conversions ==");
+demo(length, 5, "km", "mi", 3);
+demo(length, 1, "mi", "km", 3);
+demo(length, 6, "ft", "cm", 2);
+demo(length, 42.195, "km", "mi", 3);      // marathon distance
+demo(mass, 70, "kg", "lb", 2);
+demo(mass, 1, "lb", "g", 2);
+demo(speed, 100, "km/h", "mph", 2);
+demo(speed, 60, "mph", "km/h", 2);
+
+print("== affine: temperature ==");
+let c_to_f = fn(c) { c * 9.0 / 5.0 + 32.0; };
+let f_to_c = fn(f) { (f - 32.0) * 5.0 / 9.0; };
+print(format("  {} C => {} F", str(100), fixed(c_to_f(100), 1)));
+print(format("  {} F => {} C", str(32), fixed(f_to_c(32), 1)));
+
+print("== errors ==");
+try { convert(length, 1, "km", "furlong"); } catch e { print("  !! " + e); }
+try { convert(mass, 1, "stone", "kg"); } catch e { print("  !! " + e); }

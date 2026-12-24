@@ -1,0 +1,44 @@
+// Task 47 -- import an expression engine and drive it over a batch of inputs.
+import "modules/calc.nova";
+
+print(CALC_VERSION);
+
+let exprs = [
+    "2 + 3 * 4",
+    "(2 + 3) * 4",
+    "4 * (3 + 2) - 6 / 2",
+    "10 / 3",
+    "10 % 3",
+    "7 / 0",
+    "1 +",
+    "(1 + 2",
+    "1 + 2)",
+    "2 @ 3"
+];
+
+let ok = 0;
+let failed = 0;
+let errors = {};
+for e in exprs {
+    try {
+        let v = calc_eval(e);
+        ok += 1;
+        print(pad_right(e, 20) + " = " + str(v));
+    } catch err {
+        failed += 1;
+        errors[err] = has(errors, err) ? errors[err] + 1 : 1;
+        print(pad_right(e, 20) + " ! " + err);
+    }
+}
+print("ok = " + str(ok) + ", failed = " + str(failed));
+
+let msgs = keys(errors);
+sort(msgs);
+for m in msgs {
+    print("  " + plural(errors[m], "error") + ": " + m);
+}
+
+// token-level introspection from the module
+print("tokens = " + str(calc_tokenize("12 * (3 + 4)")));
+print("rpn    = " + str(calc_to_rpn(calc_tokenize("12 * (3 + 4)"))));
+print("prec   = " + str([calc_prec("+"), calc_prec("*"), calc_prec("(")]));

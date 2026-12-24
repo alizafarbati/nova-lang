@@ -1,0 +1,89 @@
+// Task 40 -- import + match + try/catch + closures working together.
+import "modules/shapes.nova";
+
+fn fmt_num(x) {
+    let r = round(x * 100) / 100;
+    return r == int(r) ? str(int(r)) : str(r);
+}
+
+fn make_ledger() {
+    let state = {"ok": 0, "bad": 0, "area": [0.0], "kinds": {}, "errors": []};
+    return {
+        "add_ok": fn(kind, area) {
+            state["ok"] += 1;
+            state["area"][0] += area;
+            if has(state["kinds"], kind) {
+                state["kinds"][kind] += 1;
+            } else {
+                state["kinds"][kind] = 1;
+            }
+        },
+        "add_bad": fn(msg) {
+            state["bad"] += 1;
+            push(state["errors"], msg);
+        },
+        "ok": fn() { state["ok"]; },
+        "bad": fn() { state["bad"]; },
+        "area": fn() { state["area"][0]; },
+        "kinds": fn() { state["kinds"]; },
+        "errors": fn() { state["errors"]; }
+    };
+}
+
+fn bad_kind(k) {
+    throw "unknown shape: " + k;
+}
+
+fn triangle_class(a, b, c) {
+    if a + b <= c || a + c <= b || b + c <= a {
+        throw f"invalid triangle {a},{b},{c}";
+    }
+    return match true {
+        _ if a == b && b == c => "equilateral",
+        _ if a == b || b == c || a == c => "isosceles",
+        _ => "scalene",
+    };
+}
+
+fn classify(s) {
+    return match s["kind"] {
+        "rect" => s["w"] == s["h"] ? "square" : "rectangle",
+        "circle" => "circle",
+        "tri" => triangle_class(s["a"], s["b"], s["c"]),
+        _ => bad_kind(s["kind"]),
+    };
+}
+
+let shapes = [
+    make_rect(3, 4),
+    make_rect(4, 4),
+    make_circle(2),
+    make_tri(3, 4, 5),
+    make_tri(5, 5, 5),
+    make_tri(1, 2, 9),
+    {"kind": "hex", "r": 1},
+    make_tri(5, 5, 8)
+];
+
+let ledger = make_ledger();
+for s in shapes {
+    try {
+        let label = classify(s);
+        let area = shape_area(s);
+        ledger["add_ok"](label, area);
+        print(pad_right(label, 12) + " area=" + fmt_num(area));
+    } catch e {
+        ledger["add_bad"](e);
+        print(pad_right("ERROR", 12) + " " + e);
+    }
+}
+
+print("ok=" + str(ledger["ok"]()) + " bad=" + str(ledger["bad"]()) + " area=" + fmt_num(ledger["area"]()));
+let kinds = keys(ledger["kinds"]());
+sort(kinds);
+for k in kinds {
+    print("  " + k + ": " + str(ledger["kinds"]()[k]));
+}
+for e in ledger["errors"]() {
+    print("  error: " + e);
+}

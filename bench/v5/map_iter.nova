@@ -1,0 +1,32 @@
+// map_iter.nova - iterate a 5000-entry map (v0.6 feature set).
+// Builds the map once, then walks keys, values and key/position pairs for several
+// rounds, folding everything into a checksum.
+// Prints one deterministic checksum line.
+
+let m = {};
+let size = 5000;
+for i in 0..size {
+    m[str(i)] = (i * 31) % 997;
+}
+
+let acc = 0;
+let rounds = 40;
+for r in 0..rounds {
+    let klen = 0;
+    for k in m {
+        acc += len(k);
+        klen += len(k);
+    }
+    for v in values(m) {
+        acc += v % 17;
+    }
+    let pos = 0;
+    for i, k in m {
+        acc += i % 3;
+        pos += 1;
+    }
+    acc += klen % 1000 + pos;
+    acc = acc % 1000000007;
+}
+
+print(f"map_iter size={len(m)} rounds={rounds} checksum={acc}");

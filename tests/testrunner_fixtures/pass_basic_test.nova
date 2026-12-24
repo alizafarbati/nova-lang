@@ -1,0 +1,16 @@
+// Basic values, operators and arrays — this test must pass.
+assert(1 + 2 * 3 == 7, "operator precedence");
+assert((1 + 2) * 3 == 9, "parentheses");
+
+let x = 5;
+x += 2;
+assert(x == 7, "compound assignment");
+
+let s = "hello" + " " + "world";
+assert(len(s) == 11, "string concat + len");
+
+let a = [1, 2, 3];
+push(a, 4);
+assert(len(a) == 4, "push + len");
+assert(a[-1] == 4, "negative index");
+assert(a[0] + a[1] + a[2] + a[3] == 10, "array element sum");

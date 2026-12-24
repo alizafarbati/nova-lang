@@ -1,0 +1,26 @@
+// Builtins are first-class globals: aliasable, passable, overridable.
+let f = len;
+assert(f("abcd") == 4);
+assert(f([1, 2]) == 2);
+let g = upper;
+assert(g("abc") == "ABC");
+let h = sqrt;
+assert(h(25) == 5);
+assert(len == len);
+assert(print == print);
+assert(len != upper, "different builtins are not equal");
+
+fn apply(fn_ref, x) {
+    return fn_ref(x);
+}
+assert(apply(len, "hello") == 5);
+assert(apply(upper, "hi") == "HI");
+assert(apply(reverse, "abc") == "cba");
+
+// A user function can shadow a builtin name; hoisting means the user fn wins
+// everywhere in the file (lower is not used before this point).
+fn lower(x) {
+    return 99;
+}
+assert(lower("ABC") == 99);
+assert(lower([1, 2, 3, 4]) == 99);

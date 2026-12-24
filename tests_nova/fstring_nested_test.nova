@@ -1,0 +1,31 @@
+// f-strings: nested f-strings, quoted strings and braces inside expressions.
+let x = 10;
+assert(f"outer {f"inner {x}"}" == "outer inner 10");
+assert(f"a{f"b{f"c{x}"}"}" == "abc10", "triple nesting");
+assert(f"{f"{x + 1}"}" == "11");
+assert(f"{f"\{x\}"}" == "{x}", "escaped braces inside nested f-string");
+
+// quoted strings inside interpolation (including braces inside the string)
+assert(f"len={len("ab")}" == "len=2");
+assert(f"{upper("abc")}" == "ABC");
+assert(f"{"{"}" == "{", "a brace inside a quoted string inside interpolation");
+assert(f"{"}"}" == "}");
+assert(f"{"a}b"}" == "a}b");
+assert(f"{join(["a", "b"], "-")}" == "a-b");
+assert(f"{substr("hello", 1, 3)}" == "ell");
+assert(f"{split("a,b", ",")[1]}" == "b");
+
+// function calls returning values, nested parens and arrays
+fn wrap(s) { return "[" + s + "]"; }
+assert(f"{wrap("ok")}" == "[ok]");
+assert(f"{wrap(f"{x * 2}")}" == "[20]");
+assert(f"{len(chars("hé"))}" == "2");
+assert(f"{[1, [2, 3]]}" == "[1, [2, 3]]");
+assert(f"{f"a" + f"b"}" == "ab");
+
+// interpolation next to literal text and multiple interpolations
+assert(f"x={x}, y={x + 1}, z={f"{x * x}"}" == "x=10, y=11, z=100");
+assert(f"{1}{2}{3}" == "123");
+assert(f"[{x}][{x}]" == "[10][10]");
+assert(f"{[x, x + 1]}" == "[10, 11]");
+assert(f"empty string interpolation {""}!" == "empty string interpolation !");

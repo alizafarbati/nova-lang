@@ -1,0 +1,70 @@
+// set_ops.nova (v0.6) - sets as maps (element -> true).
+// Implements union / intersection / difference / subset, then demos them on
+// word sets from two sentences. Exercises: maps, has(), closures stored in a
+// dispatch map, and sorted output (map iteration is insertion order).
+
+fn set_from(items) {
+    let s = {};
+    for x in items { s[x] = true; }
+    return s;
+}
+
+fn to_list(s) {
+    return sort(keys(s));                  // sorted => deterministic output
+}
+
+fn union(a, b) {
+    let out = set_from(keys(a));
+    for x in keys(b) { out[x] = true; }     // assigning twice is idempotent
+    return out;
+}
+
+fn intersection(a, b) {
+    let out = {};
+    for x in keys(a) { if has(b, x) { out[x] = true; } }
+    return out;
+}
+
+fn difference(a, b) {
+    let out = {};
+    for x in keys(a) { if !has(b, x) { out[x] = true; } }
+    return out;
+}
+
+fn subset(a, b) {
+    for x in keys(a) {
+        if !has(b, x) { return false; }
+    }
+    return true;
+}
+
+fn set_eq(a, b) {
+    return subset(a, b) && subset(b, a);
+}
+
+let text_a = "the quick brown fox jumps over the lazy dog";
+let text_b = "the lazy dog naps while the fox runs";
+let A = set_from(split_whitespace(lower(text_a)));
+let B = set_from(split_whitespace(lower(text_b)));
+
+print("A (" + str(len(A)) + "): " + str(to_list(A)));
+print("B (" + str(len(B)) + "): " + str(to_list(B)));
+
+// function values in a map: one dispatch table for all set operations
+let ops = {"union": union, "intersection": intersection, "difference": difference};
+for name in ["union", "intersection", "difference"] {
+    let f = ops[name];
+    print(pad_right(name, 13) + str(to_list(f(A, B))));
+}
+print(pad_right("B - A", 13) + str(to_list(difference(B, A))));
+
+print("A == B         : " + str(set_eq(A, B)));
+print("A == A         : " + str(set_eq(A, A)));
+print("{fox} in A     : " + str(subset(set_from(["fox"]), A)));
+print("{cat} in A     : " + str(subset(set_from(["cat"]), A)));
+
+// a vowel set from characters, then the consonants of "hello"
+let vowels = set_from(chars("aeiou"));
+let letters = set_from(chars("hello"));
+print("vowels in hello: " + str(to_list(intersection(letters, vowels))));
+print("consonants     : " + str(to_list(difference(letters, vowels))));

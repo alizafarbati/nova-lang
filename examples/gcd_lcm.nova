@@ -1,0 +1,42 @@
+// Greatest common divisor (Euclid) and least common multiple — table of pairs.
+
+fn gcd(a, b) {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+fn lcm(a, b) {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    return a / gcd(a, b) * b;
+}
+
+let pairs = [
+    [12, 18],
+    [48, 180],
+    [1071, 462],
+    [17, 13],
+    [100, 75],
+    [0, 5]
+];
+
+print("a b gcd lcm");
+for p in pairs {
+    let a = p[0];
+    let b = p[1];
+    let g = gcd(a, b);
+    let l = lcm(a, b);
+    print(a, b, g, l);
+    assert(g * l == a * b, "gcd * lcm == a * b");
+}
+assert(gcd(12, 18) == 6, "gcd(12, 18)");
+assert(lcm(12, 18) == 36, "lcm(12, 18)");
+assert(gcd(1071, 462) == 21, "gcd(1071, 462)");
+assert(lcm(1071, 462) == 23562, "lcm(1071, 462)");
+assert(gcd(0, 5) == 5 && lcm(0, 5) == 0, "zero handling");
+print("gcd/lcm ok");

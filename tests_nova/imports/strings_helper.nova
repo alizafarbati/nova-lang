@@ -1,0 +1,12 @@
+// Helper module for import_test.nova that itself imports mathx.nova.
+// The import path is relative to THIS file's directory (tests_nova/imports),
+// exercising nested relative resolution.
+import "mathx.nova";
+
+let strings_helper_name = "strings_helper";
+
+fn shout(s) { return upper(s) + "!"; }
+
+fn add_then_shout(a, b) {
+    return shout(str(add(a, b)));
+}

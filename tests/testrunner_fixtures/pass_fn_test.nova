@@ -1,0 +1,32 @@
+// Functions, recursion and loops — this test must pass.
+fn fib(n) {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+assert(fib(10) == 55, "recursive fibonacci");
+
+fn sum_to(n) {
+    let total = 0;
+    let limit = n + 1;
+    for i in 1..limit {
+        total += i;
+    }
+    return total;
+}
+assert(sum_to(10) == 55, "loop summation");
+
+let total = 0;
+let i = 0;
+while i < 5 {
+    i += 1;
+    if i == 2 {
+        continue;
+    }
+    if i == 5 {
+        break;
+    }
+    total += i;
+}
+assert(total == 8, "while with continue and break");

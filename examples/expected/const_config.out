@@ -1,0 +1,12 @@
+NovaBox v2.7
+items   : 32
+pages   : 2
+retries : 3
+first   : item-00
+last    : item-31
+empty   : (none)
+page 0 -> item-00 .. item-15
+page 1 -> item-16 .. item-31
+over limit: [33]
+limits  : {"min": 1, "max": 32, "page": 16}
+has page: true

@@ -1,0 +1,187 @@
+// Exceptions, more: throw/catch with non-string values (they arrive as
+// display strings), nested try, rethrow, errors raised inside closures,
+// return/break/continue out of try (handler cleanup), errors in a catch
+// body, catch-variable scoping and shadowing, and repeated handler reuse.
+// Uncaught propagation is not testable from inside a test file (it aborts
+// the run), so it is out of scope here.
+// Every assert encodes behaviour observed from target\release\nova.exe.
+
+struct Err { code, msg };
+
+// --- 1. throw of every value type arrives as a display string ----------
+let got = "";
+try { throw 42; } catch e { got = e; assert(type(e) == "string"); }
+assert(got == "42");
+try { throw 3.5; } catch e { assert(e == "3.5"); }
+try { throw true; } catch e { assert(e == "true"); }
+try { throw false; } catch e { assert(e == "false"); }
+try { throw nil; } catch e { assert(e == "nil"); }
+try { throw [1, 2]; } catch e { assert(e == "[1, 2]"); }
+try { throw {"a": 1}; } catch e { assert(e == "{\"a\": 1}"); }
+try { throw (1..3); } catch e { assert(e == "1..3"); }
+try { throw fn(x) { x }; } catch e { assert(e == "<function>"); }
+try { throw Err(500, "boom"); } catch e {
+    assert(e == "{\"code\": 500, \"msg\": boom}", "a struct is displayed as its map");
+}
+try { throw f"code={1 + 1}"; } catch e { assert(e == "code=2", "throw accepts an expression"); }
+try { throw 1 + 2; } catch e { assert(e == "3"); }
+
+// --- 2. runtime errors are catchable like throws -----------------------
+try { let x = 1 / 0; } catch e { assert(e == "division by zero"); }
+try { let m = {"a": 1}; m["z"]; } catch e { assert(e == "key not found: z"); }
+try { if 1 / 0 == 0 { } } catch e { assert(e == "division by zero", "errors in a condition are caught"); }
+try { undefined_var_zzz; } catch e { assert(contains(e, "undefined variable 'undefined_var_zzz'")); }
+try { assert(false); } catch e { assert(e == "assertion failed"); }
+try { assert(false, "custom"); } catch e { assert(e == "assertion failed: custom"); }
+
+// --- 3. nested try -----------------------------------------------------
+let order = [];
+try {
+    try {
+        push(order, "a");
+        throw "inner";
+    } catch e {
+        push(order, "b:" + e);
+        throw e + "!";
+    }
+} catch e2 {
+    push(order, "c:" + e2);
+}
+assert(order == ["a", "b:inner", "c:inner!"], "an inner throw after catch reaches the outer handler");
+// a nested try fully handled inside
+let no_escape = "";
+try {
+    try { throw "x"; } catch e { no_escape = "handled:" + e; }
+} catch e { no_escape = "outer:" + e; }
+assert(no_escape == "handled:x", "the outer handler is skipped when the inner one handles it");
+// try inside a catch
+try { throw "a"; } catch e {
+    try { throw "b"; } catch e2 { assert(e2 == "b"); }
+    assert(e == "a", "the outer catch variable survives the inner try");
+}
+// three levels
+let three = "";
+try {
+    try {
+        try { throw "deep"; } catch e { throw e + "+1"; }
+    } catch e { throw e + "+2"; }
+} catch e { three = e; }
+assert(three == "deep+1+2");
+
+// --- 4. rethrow --------------------------------------------------------
+let original = "";
+try {
+    try { throw "boom"; } catch e { original = e; throw e; }
+} catch e { assert(e == original, "rethrow preserves the message"); }
+let wrapped = "";
+try {
+    try { throw "x"; } catch e { throw "wrapped(" + e + ")"; }
+} catch e { wrapped = e; }
+assert(wrapped == "wrapped(x)");
+// rethrowing a runtime error keeps its exact text
+let re_div = "";
+try {
+    try { let z = 1 / 0; } catch e { throw e; }
+} catch e { re_div = e; }
+assert(re_div == "division by zero");
+
+// --- 5. errors inside closures called within try -----------------------
+let cl_err = "";
+try { let f = fn() { throw "from closure"; }; f(); } catch e { cl_err = e; }
+assert(cl_err == "from closure");
+try { let f = fn() { return 1 / 0; }; f(); } catch e { assert(e == "division by zero"); }
+try {
+    for_each([1, 2], fn(x) { if x == 2 { throw "cb"; } });
+} catch e { assert(e == "cb", "a throw in a callback unwinds the builtin"); }
+try { let f = fn() { int("nope"); }; f(); } catch e { assert(contains(e, "cannot convert 'nope' to int")); }
+
+// --- 6. return / break / continue out of try ---------------------------
+fn ret_from_try() { try { return "try"; } catch e { return "catch"; } }
+assert(ret_from_try() == "try");
+fn ret_from_catch() { try { throw "x"; } catch e { return "catch:" + e; } return "after"; }
+assert(ret_from_catch() == "catch:x");
+fn ret_loop() {
+    for i in 0..5 {
+        try {
+            if i == 2 { return "ret" + str(i); }
+        } catch e { return "catch"; }
+    }
+    return "end";
+}
+assert(ret_loop() == "ret2", "return out of try inside a loop");
+let brk = [];
+for i in 0..5 {
+    try {
+        if i == 1 { continue; }
+        if i == 3 { break; }
+        push(brk, i);
+    } catch e { push(brk, "caught"); }
+}
+assert(brk == [0, 2], "continue and break from try clean up the handler");
+let wh = 0;
+let wh_trace = [];
+while wh < 5 {
+    wh += 1;
+    try {
+        if wh == 2 { continue; }
+        if wh == 4 { break; }
+        push(wh_trace, wh);
+    } catch e { push(wh_trace, "c"); }
+}
+assert(wh_trace == [1, 3], "same in a while loop");
+// a throw abandons the loop but keeps earlier assignments
+let cnt = 0;
+try {
+    for i in 0..10 {
+        cnt += 1;
+        if i == 3 { throw "stop"; }
+    }
+} catch e { assert(e == "stop"); }
+assert(cnt == 4);
+
+// --- 7. errors raised inside a catch body ------------------------------
+let chain = [];
+try {
+    try { throw "first"; } catch e { push(chain, "caught:" + e); throw "second"; }
+} catch e { push(chain, "outer:" + e); }
+assert(chain == ["caught:first", "outer:second"], "a throw in a catch body propagates outward");
+let catch_rt = "";
+try {
+    try { throw "x"; } catch e { let q = 1 / 0; }
+} catch e { catch_rt = e; }
+assert(catch_rt == "division by zero", "runtime errors in a catch body propagate too");
+
+// --- 8. catch-variable scope and shadowing ----------------------------
+let e = "outer";
+try { throw "inner"; } catch e { assert(e == "inner"); }
+assert(e == "outer", "the catch variable shadows and restores");
+fn shadow_param(e) { try { throw "inner"; } catch e { return e; } }
+assert(shadow_param("outer") == "inner");
+try { throw "gone"; } catch tmp_e { assert(tmp_e == "gone"); }
+let scope_err = "";
+try { tmp_e; } catch e { scope_err = e; }
+assert(contains(scope_err, "undefined variable 'tmp_e'"), "the catch variable is gone afterwards: " + scope_err);
+
+// --- 9. handler reuse, sequencing and no-catch paths ------------------
+let ok_count = 0;
+try { ok_count += 1; } catch e { ok_count = -100; }
+try { throw "t"; } catch e { ok_count += 10; }
+try { ok_count += 100; } catch e { ok_count = -1; }
+assert(ok_count == 111, "handlers do not leak between try statements");
+let ran = "";
+try { ran = "try"; } catch e { ran = "catch"; }
+assert(ran == "try", "the catch block is skipped on success");
+let after = false;
+try { throw "e"; } catch e { after = true; }
+assert(after, "execution continues after a caught error");
+let caught = 0;
+for i in 0..100 {
+    try { if i % 2 == 0 { throw "even"; } } catch e { caught += 1; }
+}
+assert(caught == 50, "the handler is reusable across iterations");
+try { } catch e { }
+assert(true, "empty try and catch blocks are legal");
+try { throw "x"; } catch e { }
+assert(true, "an empty catch body swallows the error");
+
+print("exceptions_more ok");

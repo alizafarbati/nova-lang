@@ -1,0 +1,19 @@
+// Arrays and string iteration
+let a = [1, 2, 3];
+push(a, 4);
+print("array:", a, "len:", len(a));
+
+a[0] = 10;
+a[1] += 5;
+print("mutated:", a);
+print("last item (negative index):", a[-1]);
+
+for x in a {
+    print("item:", x);
+}
+
+let s = "hello";
+for ch in s {
+    print("char:", ch);
+}
+print("reversed-ish:", s[4] + s[3] + s[2] + s[1] + s[0]);

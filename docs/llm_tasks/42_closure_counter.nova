@@ -1,0 +1,56 @@
+// Task 42 -- closures that remember state: counters, adders and a running average.
+fn make_counter() {
+    let hits = [0];
+    return fn() {
+        hits[0] += 1;
+        return hits[0];
+    };
+}
+
+fn make_adder(n) {
+    return fn(x) { x + n; };
+}
+
+fn make_running_avg() {
+    let state = {"n": 0, "sum": 0.0};
+    return fn(x) {
+        state["n"] += 1;
+        state["sum"] += x;
+        return state["sum"] / state["n"];
+    };
+}
+
+let hit = make_counter();
+let add5 = make_adder(5);
+let add10 = make_adder(10);
+let avg = make_running_avg();
+
+print("hit 1  = " + str(hit()));
+print("hit 2  = " + str(hit()));
+print("hit 3  = " + str(hit()));
+print("add5(10)  = " + str(add5(10)));
+print("add10(10) = " + str(add10(10)));
+for v in [5, 7, 13] {
+    let a = round(avg(v) * 100) / 100;
+    print("avg after " + pad_right(str(v), 3) + " = " + str(a));
+}
+
+// inside a function a closure snapshots the captured scalar by value
+fn snapshot_demo() {
+    let base = 1;
+    let snap = fn(x) { x + base; };
+    base = 100;
+    return [snap(1), base];
+}
+print("snapshot = " + str(snapshot_demo()) + " (call result, then the live local)");
+
+// an array capture is shared, so both closures see the same storage
+fn shared_demo() {
+    let cell = [0];
+    let inc = fn() { cell[0] += 1; };
+    let read = fn() { cell[0]; };
+    inc();
+    inc();
+    return read();
+}
+print("shared = " + str(shared_demo()));

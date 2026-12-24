@@ -1,0 +1,66 @@
+// Task 27 -- route JSON requests with nested match expressions.
+fn role_of(method) {
+    return match method {
+        "GET" | "HEAD" => "read",
+        "POST" | "PUT" | "PATCH" => "write",
+        "DELETE" => "admin",
+        _ => "unknown",
+    };
+}
+
+fn target_of(path) {
+    let segs = split(path, "/");
+    let last = segs[len(segs) - 1];
+    return match path {
+        "/" => "root",
+        "/health" => "health",
+        _ if starts_with(path, "/users/") => "user#" + str(int(last)),
+        _ if starts_with(path, "/items/") => "item#" + last,
+        _ => "not-found",
+    };
+}
+
+fn route(req) {
+    let method = req["method"];
+    let path = req["path"];
+    let role = role_of(method);
+    let target = target_of(path);
+    let status = match role {
+        "read" => 200,
+        "write" => 201,
+        "admin" => 204,
+        _ => 405,
+    };
+    return f"{pad_right(method, 6)} {pad_right(path, 14)} -> {status} {role}/{target}";
+}
+
+let raw = [
+    "{\"method\": \"GET\", \"path\": \"/\"}",
+    "{\"method\": \"GET\", \"path\": \"/users/42\"}",
+    "{\"method\": \"POST\", \"path\": \"/items/ab-7\"}",
+    "{\"method\": \"PATCH\", \"path\": \"/users/7\"}",
+    "{\"method\": \"DELETE\", \"path\": \"/items/x\"}",
+    "{\"method\": \"BREW\", \"path\": \"/coffee\"}",
+    "{\"method\": \"GET\", \"path\": \"/health\"}"
+];
+for r in raw {
+    print(route(json_parse(r)));
+}
+
+fn describe(v) {
+    return match type(v) {
+        "int" => "int " + str(v),
+        "float" => "float " + str(v),
+        "string" => "string(" + str(len(v)) + ")",
+        "bool" => v ? "bool true" : "bool false",
+        "nil" => "null",
+        "array" => "array[" + str(len(v)) + "]",
+        "map" => "map{" + join(keys(v), ",") + "}",
+        _ => "other",
+    };
+}
+
+let doc = json_parse("{\"n\": 7, \"pi\": 2.5, \"s\": \"nova\", \"ok\": true, \"none\": null, \"xs\": [1, 2], \"o\": {\"a\": 1}}");
+for k in keys(doc) {
+    print(pad_right(k, 5) + " : " + describe(doc[k]));
+}

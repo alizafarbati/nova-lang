@@ -1,0 +1,16 @@
+0: IDENT let
+1: IDENT total
+2: OP =
+3: FLOAT 3.14
+4: OP *
+5: OP (
+6: IDENT radius
+7: OP +
+8: INT 2
+9: OP )
+10: OP -
+11: IDENT offset_1
+12: OP /
+13: INT 2
+14: OP ;
+15 tokens

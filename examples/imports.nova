@@ -1,0 +1,23 @@
+// Import resolution (v0.5): import paths are relative to the importing file.
+//   imports.nova      imports "modules/stats.nova" -> examples/modules/stats.nova
+//   modules/geom.nova imports "stats.nova"         -> examples/modules/stats.nova
+// stats.nova is inlined once even though both files ask for it.
+import "modules/stats.nova";
+import "modules/geom.nova";
+
+print(STATS_VERSION);
+
+let xs = [2, 4, 4, 4, 5, 5, 7, 9];
+print("data:     " + str(xs));
+print("mean:     " + str(mean(xs)));
+print("variance: " + str(variance(xs)));
+print("stdev:    " + str(stdev(xs)));
+
+let a = [0, 0];
+let b = [3, 4];
+print("dist:     " + str(dist(a, b)));
+print("midpoint: " + str(midpoint(a, b)));
+
+let tri = [[0, 0], [10, 0], [5, 3]];
+print("centroid: " + str(centroid(tri)));
+print("bbox:     " + str(bbox(tri)));

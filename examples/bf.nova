@@ -1,0 +1,78 @@
+// Brainfuck interpreter — runs the classic Hello World program.
+// Memory: 300 cells (ints); output decoded via printable ASCII table.
+
+let bf_src = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.";
+
+fn bf_run(prog) {
+    let n = len(prog);
+    // Precompute bracket jumps.
+    let jump = [];
+    for i in 0..n {
+        push(jump, 0);
+    }
+    let bstack = [];
+    for i in 0..n {
+        let ch = prog[i];
+        if ch == "[" {
+            push(bstack, i);
+        } else if ch == "]" {
+            let open = pop(bstack);
+            jump[i] = open;
+            jump[open] = i;
+        }
+    }
+    assert(len(bstack) == 0, "brackets balanced");
+
+    let mem = [];
+    for i in 0..300 {
+        push(mem, 0);
+    }
+    let ptr = 0;
+    let ip = 0;
+    let steps = 0;
+    let out = "";
+    let alphabet = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    assert(len(alphabet) == 95, "printable ASCII table");
+
+    while ip < n {
+        let op = prog[ip];
+        if op == ">" {
+            ptr += 1;
+            assert(ptr < 300, "memory bounds");
+        } else if op == "<" {
+            ptr -= 1;
+            assert(ptr >= 0, "memory bounds");
+        } else if op == "+" {
+            mem[ptr] += 1;
+        } else if op == "-" {
+            mem[ptr] -= 1;
+        } else if op == "." {
+            let c = mem[ptr];
+            if c == 10 {
+                print(out);
+                out = "";
+            } else if c >= 32 && c <= 126 {
+                out = out + alphabet[c - 32];
+            } else {
+                out = out + "?";
+            }
+        } else if op == "[" {
+            if mem[ptr] == 0 {
+                ip = jump[ip];
+            }
+        } else if op == "]" {
+            if mem[ptr] != 0 {
+                ip = jump[ip];
+            }
+        }
+        ip += 1;
+        steps += 1;
+    }
+    if len(out) > 0 {
+        print(out);
+    }
+    return steps;
+}
+
+let steps = bf_run(bf_src);
+assert(steps > 0, "program executed");

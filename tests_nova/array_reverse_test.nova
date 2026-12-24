@@ -1,0 +1,22 @@
+// Builtin: reverse — arrays and strings, returns a new value.
+assert(reverse([1, 2, 3]) == [3, 2, 1]);
+assert(reverse([]) == []);
+assert(reverse([1]) == [1]);
+assert(reverse([1, 2, 3, 4]) == [4, 3, 2, 1]);
+assert(reverse([[1], [2]]) == [[2], [1]]);
+let a = [1, 2, 3];
+let r = reverse(a);
+assert(a == [1, 2, 3], "reverse does not mutate the input");
+assert(r == [3, 2, 1]);
+push(r, 7);
+assert(a == [1, 2, 3], "result is a distinct array");
+assert(reverse(reverse(a)) == a, "double reverse is identity");
+assert(reverse("abc") == "cba");
+assert(reverse("") == "");
+assert(reverse("a") == "a");
+assert(reverse("hé") == "éh", "char-based reverse");
+assert(len(reverse("hello")) == 5);
+assert(reverse("ab" + "cd") == "dcba");
+assert(join(reverse(chars("xyz")), "") == "zyx");
+assert(type(reverse("ab")) == "string");
+assert(type(reverse([1])) == "array");

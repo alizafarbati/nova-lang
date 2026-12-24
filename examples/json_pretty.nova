@@ -1,0 +1,15 @@
+// json_pretty.nova — parse JSON into Nova maps with json_parse, inspect, pretty-print.
+let raw = "{\"user\":{\"name\":\"nova\",\"tags\":[\"fast\",\"small\",\"zero-dep\"],\"active\":true},\"scores\":[10,20.5,30],\"meta\":null}";
+
+let doc = json_parse(raw);
+print("valid json: " + str(json_valid(raw)));
+print("user name: " + doc["user"]["name"]);
+print("tag count: " + str(len(doc["user"]["tags"])));
+print("top-level keys: " + str(keys(doc)));
+print("pretty:");
+print(json_pretty(doc));
+
+let scores = doc["scores"];
+scores[0] = 99;
+print("after mutation: " + json_stringify(scores));
+print("roundtrip ok: " + str(json_valid(json_stringify(doc))));

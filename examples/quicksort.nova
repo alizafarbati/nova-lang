@@ -1,0 +1,41 @@
+// Quicksort — in-place recursive quicksort on an array of ints.
+// Uses Lomuto partition; arrays are reference values so swaps mutate in place.
+
+fn swap(a, i, j) {
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+}
+
+fn partition(a, lo, hi) {
+    let pivot = a[hi];
+    let i = lo;
+    for j in lo..hi {
+        if a[j] <= pivot {
+            swap(a, i, j);
+            i += 1;
+        }
+    }
+    swap(a, i, hi);
+    return i;
+}
+
+fn quicksort(a, lo, hi) {
+    if lo < hi {
+        let p = partition(a, lo, hi);
+        quicksort(a, lo, p - 1);
+        quicksort(a, p + 1, hi);
+    }
+}
+
+let data = [42, 7, 19, 3, 88, 1, 23, 55, 12, 7, 64, 31, 0, 99, 17];
+print("before:", data);
+quicksort(data, 0, len(data) - 1);
+print("after: ", data);
+
+assert(len(data) == 15, "length preserved");
+for i in 1..len(data) {
+    assert(data[i - 1] <= data[i], "array is sorted");
+}
+assert(data[0] == 0 && data[len(data) - 1] == 99, "min and max in place");
+print("sorted ok");

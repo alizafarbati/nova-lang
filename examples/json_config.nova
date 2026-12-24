@@ -1,0 +1,43 @@
+// json_config.nova (v0.6) - JSON config: validate, parse, walk with
+// has/get defaults, mutate, pretty-print and roundtrip.
+// Exercises: json_valid/json_parse/json_pretty/json_stringify, nested map
+// access, get() defaults, del() and push() into a nested array.
+
+let raw = "{\"service\":{\"name\":\"nova-api\",\"port\":8080,\"debug\":false,\"limits\":{\"rps\":120}},\"hosts\":[\"edge-a\",\"edge-b\"],\"features\":{\"json\":true,\"regex\":true,\"cache\":false}}";
+let broken = "{\"service\": {\"port\": 8080,}";
+
+print("raw is valid    : " + str(json_valid(raw)));
+print("broken is valid : " + str(json_valid(broken)) + "  (guarded, never parsed)");
+
+let cfg = json_parse(raw);
+let svc = cfg["service"];
+
+// nested access + defaults for keys that may be absent
+print("name            : " + svc["name"]);
+print("has timeout     : " + str(has(svc, "timeout")));
+print("timeout default : " + str(get(svc, "timeout", 30)));
+print("limits.rps      : " + str(get(svc["limits"], "rps", 60)));
+
+// mutate the tree in place
+svc["port"] = get(svc, "port", 80) + 1;
+svc["limits"]["burst"] = svc["limits"]["rps"] * 2;
+cfg["features"]["cache"] = true;
+push(cfg["hosts"], "edge-c");
+del(cfg["features"], "json");
+
+print("== json_pretty ==");
+print(json_pretty(cfg));
+
+// roundtrip: stringify -> valid -> parse -> equal
+let wire = json_stringify(cfg);
+print("wire is valid   : " + str(json_valid(wire)));
+print("roundtrip equal : " + str(json_parse(wire) == cfg));
+
+// merge a sparse document over a defaults map
+let sparse = json_parse("{\"name\":\"mini\"}");
+let merged = {
+    "name": get(sparse, "name", "?"),
+    "port": get(sparse, "port", 8080),
+    "debug": get(sparse, "debug", false)
+};
+print("merged          : " + json_stringify(merged));

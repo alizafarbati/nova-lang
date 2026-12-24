@@ -1,0 +1,80 @@
+// priority_queue.nova (v0.6) - binary min-heap via closures over an array.
+// Exercises: structs, comparators, push/pop/index-assign, captured arrays,
+// loop/while/break and a drain cycle.
+
+struct Task { priority, name };
+fn less(a, b) {                       // min-heap order, stable tie-break
+    if a.priority != b.priority { return a.priority < b.priority; }
+    return a.name < b.name;
+}
+
+fn sift_up(h, i) {
+    while i > 0 {
+        let parent = (i - 1) / 2;
+        if !less(h[i], h[parent]) { break; }
+        let tmp = h[parent]; h[parent] = h[i]; h[i] = tmp;
+        i = parent;
+    }
+}
+
+fn sift_down(h, i) {
+    let n = len(h);
+    loop {
+        let best = i;
+        let l = 2 * i + 1;
+        if l < n && less(h[l], h[best]) { best = l; }
+        if l + 1 < n && less(h[l + 1], h[best]) { best = l + 1; }
+        if best == i { break; }
+        let tmp = h[best]; h[best] = h[i]; h[i] = tmp;
+        i = best;
+    }
+}
+
+// One array, many closures: arrays are reference values, so every closure
+// sees the same contents even though `heap` is captured by value.
+fn make_pq() {
+    let heap = [];
+    return {
+        "push": fn(t) { push(heap, t); sift_up(heap, len(heap) - 1); return len(heap); },
+        "pop": fn() {
+            if len(heap) == 0 { throw "pop from an empty priority queue"; }
+            let top = heap[0];
+            let last = pop(heap);
+            if len(heap) > 0 { heap[0] = last; sift_down(heap, 0); }
+            return top;
+        },
+        "peek": fn() { return len(heap) == 0 ? nil : heap[0]; },
+        "size": fn() { len(heap); }
+    };
+}
+
+let pq = make_pq();
+let tasks = [
+    Task(3, "write docs"),
+    Task(1, "fix crash"),
+    Task(2, "review PR"),
+    Task(1, "answer page"),
+    Task(3, "clean up"),
+    Task(2, "ship build")
+];
+for t in tasks {
+    let enqueue = pq["push"];
+    enqueue(t);
+}
+
+let size = pq["size"]; let peek = pq["peek"]; let dequeue = pq["pop"];
+print("queued: " + str(size()));
+let next = peek();
+print("next  : " + next.name + " (priority " + str(next.priority) + ")");
+
+print("== drain (priority, then name) ==");
+while size() > 0 {
+    let t = dequeue();
+    print(f"  {t.priority} {t.name}");
+}
+try {
+    dequeue();
+} catch e {
+    print("expected: " + e);
+}
+print("empty peek: " + str(peek()));

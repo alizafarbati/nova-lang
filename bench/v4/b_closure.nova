@@ -1,0 +1,29 @@
+// b_closure.nova - closure creation plus a map/filter/reduce pipeline (v0.4 features).
+// Each round builds fresh capturing closures, then pipes a fixed array through them.
+// Prints one checksum line.
+
+fn make_pipeline(k) {
+    let mul = k * 2 + 1;
+    let off = k + 3;
+    let scale = fn(x) { x * mul + off; };
+    let keep = fn(x) { x % 3 != 0; };
+    let add = fn(a, b) { a + b; };
+    return [scale, keep, add];
+}
+
+let data = [];
+let size = 4000;
+for i in 0..size {
+    push(data, i % 251);
+}
+
+let total = 0;
+let rounds = 120;
+for r in 0..rounds {
+    let p = make_pipeline(r % 5);
+    let scaled = map(data, p[0]);
+    let kept = filter(scaled, p[1]);
+    total += reduce(kept, p[2]);
+    total = total % 1000000007;
+}
+print(f"closure size={size} rounds={rounds} checksum={total}");

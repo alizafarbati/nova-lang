@@ -1,0 +1,8 @@
+  !! no task with id T99
+== todo ==
+  [x] T1  write the lexer
+  [ ] T2  add goldens
+  [ ] T3  ship 0.6
+== 2 of 3 tasks ==
+== export ==
+[{"id":"T1","title":"write the lexer","done":true},{"id":"T2","title":"add goldens","done":false},{"id":"T3","title":"ship 0.6","done":false}]

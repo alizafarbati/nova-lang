@@ -1,0 +1,32 @@
+// geom.nova -- 2D geometry helpers for the LLM task suite.
+// Imported from a sibling directory with: import "modules/geom.nova";
+let GEOM_VERSION = "geom 1.0";
+let PI = 3.14159;
+
+fn rect_area(w, h) {
+    return w * h;
+}
+
+fn rect_perimeter(w, h) {
+    return 2 * (w + h);
+}
+
+fn circle_area(r) {
+    return PI * r * r;
+}
+
+fn triangle_kind(a, b, c) {
+    if a + b <= c || a + c <= b || b + c <= a {
+        return "invalid";
+    }
+    return match true {
+        _ if a == b && b == c => "equilateral",
+        _ if a == b || b == c || a == c => "isosceles",
+        _ => "scalene",
+    };
+}
+
+fn is_right(a, b, c) {
+    let sides = sort([a, b, c]);
+    return sides[0] * sides[0] + sides[1] * sides[1] == sides[2] * sides[2];
+}

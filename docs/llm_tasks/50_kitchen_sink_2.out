@@ -1,0 +1,75 @@
+PKG 1   Domestic      standard billable=   2.5  total=   $12.00
+PKG 2   Europe        heavy    billable=    12  total=  $141.00
+PKG 3   United States light    billable=   0.4  total=   $12.80
+PKG 4   ERROR  weight must be positive, got -1
+PKG 5   ERROR  unknown zone 'mars'
+PKG 6   Asia-Pacific  freight  billable=    60  total=  $977.00
+PKG 7   ERROR  declared value must be >= 0, got -5
+quoted = 4, revenue = $1142.80
+  Asia-Pacific  1
+  Domestic      1
+  Europe        1
+  United States 1
+  error: weight must be positive, got -1
+  error: unknown zone 'mars'
+  error: declared value must be >= 0, got -5
++--------------------------------------------+
+| SHIPPING DESK format 1.0 -- 4 quotes       |
+| priced, 3 packages rejected                |
+| #1 Domestic standard $12.00                |
+| #2 Europe heavy $141.00                    |
+| #3 United States light $12.80              |
+| #6 Asia-Pacific freight $977.00            |
++--------------------------------------------+
+{
+  "version": "format 1.0",
+  "quotes": [
+    {
+      "id": 1,
+      "zone": "dom",
+      "size_class": "standard",
+      "billable": 2.5,
+      "base": 10.0,
+      "surcharge": 2,
+      "insurance": 0.0,
+      "total": 12.0
+    },
+    {
+      "id": 2,
+      "zone": "eu",
+      "size_class": "heavy",
+      "billable": 12.0,
+      "base": 108.0,
+      "surcharge": 15,
+      "insurance": 18.0,
+      "total": 141.0
+    },
+    {
+      "id": 3,
+      "zone": "us",
+      "size_class": "light",
+      "billable": 0.4,
+      "base": 4.8,
+      "surcharge": 8,
+      "insurance": 0.0,
+      "total": 12.8
+    },
+    {
+      "id": 6,
+      "zone": "asia",
+      "size_class": "freight",
+      "billable": 60.0,
+      "base": 900.0,
+      "surcharge": 37,
+      "insurance": 40.0,
+      "total": 977.0
+    }
+  ],
+  "quoted": 4,
+  "revenue": 1142.8,
+  "errors": [
+    "weight must be positive, got -1",
+    "unknown zone 'mars'",
+    "declared value must be >= 0, got -5"
+  ]
+}

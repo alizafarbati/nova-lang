@@ -1,0 +1,96 @@
+let src = "18 / (3 + 6) * 2 ** 3 - 5";
+let pos = 0;
+
+fn skip_ws() {
+    while pos < len(src) && src[pos] == " " {
+        pos += 1;
+    }
+}
+
+fn peek() {
+    skip_ws();
+    if pos >= len(src) {
+        return "";
+    }
+    return src[pos];
+}
+
+fn number() {
+    skip_ws();
+    let start = pos;
+    while pos < len(src) && is_digit(src[pos]) {
+        pos += 1;
+    }
+    if pos < len(src) && src[pos] == "." {
+        pos += 1;
+        while pos < len(src) && is_digit(src[pos]) {
+            pos += 1;
+        }
+    }
+    let text = substr(src, start, pos - start);
+    if contains(text, ".") {
+        return float(text);
+    }
+    return int(text);
+}
+
+fn factor() {
+    let ch = peek();
+    if ch == "(" {
+        pos += 1;
+        let v = expr();
+        skip_ws();
+        pos += 1;
+        return v;
+    }
+    if ch == "-" {
+        pos += 1;
+        return -factor();
+    }
+    return power();
+}
+
+fn power() {
+    let base = number();
+    if peek() == "*" && pos + 1 < len(src) && src[pos + 1] == "*" {
+        pos += 2;
+        return base ** factor();
+    }
+    return base;
+}
+
+fn term() {
+    let v = factor();
+    loop {
+        let ch = peek();
+        if ch == "*" {
+            pos += 1;
+            v = v * factor();
+        } elif ch == "/" {
+            pos += 1;
+            v = v / factor();
+        } else {
+            break;
+        }
+    }
+    return v;
+}
+
+fn expr() {
+    let v = term();
+    loop {
+        let ch = peek();
+        if ch == "+" {
+            pos += 1;
+            v = v + term();
+        } elif ch == "-" {
+            pos += 1;
+            v = v - term();
+        } else {
+            break;
+        }
+    }
+    return v;
+}
+
+print(f"{src} = {expr()}");

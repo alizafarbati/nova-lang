@@ -1,0 +1,31 @@
+// Higher-order pipelines (v0.4): map -> filter -> reduce over data,
+// for_each for side effects, reduce with and without an explicit seed.
+let words = ["nova", "vm", "bytecode", "is", "fast", "interpreted", "rust"];
+
+// Stage by stage: word lengths, keep the long ones, sum them.
+let lengths = map(words, len);
+print("lengths = " + str(lengths));
+
+let long = filter(lengths, fn(n) { n >= 4; });
+print("long    = " + str(long));
+
+let total = reduce(long, fn(a, b) { a + b; });
+print("total   = " + str(total));
+
+// Same pipeline in one expression, with an explicit seed.
+let seeded = reduce(filter(map(words, len), fn(n) { n >= 4; }), 0, fn(a, b) { a + b; });
+print("seeded  = " + str(seeded));
+
+// reduce with an init builds a string.
+let csv = reduce(words, "", fn(acc, w) { acc == "" ? w : acc + "," + w; });
+print("csv     = " + csv);
+
+// for_each for side effects.
+for_each(words, fn(w) { print("  " + pad_right(w, 12, ".") + str(len(w))); });
+
+// map works on ranges and strings too; builtins are valid callbacks.
+print("squares = " + str(map(0..6, fn(x) { x * x; })));
+print("upper   = " + str(map("abc", upper)));
+
+// filter keeps the elements for which the callback is truthy.
+print("odds    = " + str(filter(0..10, fn(x) { x % 2 == 1; })));

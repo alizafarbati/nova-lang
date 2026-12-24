@@ -1,0 +1,18 @@
+fn to_roman(n) {
+    let vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    let syms = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"];
+    let out = "";
+    let i = 0;
+    while i < len(vals) {
+        while n >= vals[i] {
+            out = out + syms[i];
+            n -= vals[i];
+        }
+        i += 1;
+    }
+    return out;
+}
+
+print(to_roman(1994));
+print(to_roman(2024));
+print(to_roman(3888));

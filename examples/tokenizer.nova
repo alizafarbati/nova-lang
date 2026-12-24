@@ -1,0 +1,48 @@
+// tokenizer.nova — split an expression string into typed tokens.
+fn is_num(ch) {
+    let o = ord(ch);
+    return o >= 48 and o <= 57;
+}
+
+fn tokenize(src) {
+    let tokens = [];
+    let i = 0;
+    while i < len(src) {
+        let c = src[i];
+        if c == " " or c == "\t" {
+            i += 1;
+        } elif is_num(c) or c == "." {
+            let start = i;
+            let dots = 0;
+            while i < len(src) and (is_num(src[i]) or src[i] == ".") {
+                if src[i] == "." {
+                    dots += 1;
+                }
+                i += 1;
+            }
+            let text = substr(src, start, i - start);
+            if dots == 0 {
+                push(tokens, ["INT", text]);
+            } else {
+                push(tokens, ["FLOAT", text]);
+            }
+        } elif is_alpha(c) {
+            let start = i;
+            while i < len(src) and (is_alpha(src[i]) or is_num(src[i]) or src[i] == "_") {
+                i += 1;
+            }
+            push(tokens, ["IDENT", substr(src, start, i - start)]);
+        } else {
+            push(tokens, ["OP", c]);
+            i += 1;
+        }
+    }
+    return tokens;
+}
+
+let src = "let total = 3.14 * (radius + 2) - offset_1 / 2;";
+let toks = tokenize(src);
+for i, t in toks {
+    print(f"{i}: {t[0]} {t[1]}");
+}
+print(f"{len(toks)} tokens");

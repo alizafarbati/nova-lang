@@ -1,0 +1,35 @@
+// base_convert.nova — convert non-negative ints between bases 2..36.
+let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+fn to_base(n, base) {
+    if n == 0 {
+        return "0";
+    }
+    let out = "";
+    while n > 0 {
+        let d = n % base;
+        out = digits[d] + out;
+        n = n / base;
+    }
+    return out;
+}
+
+fn from_base(s, base) {
+    let total = 0;
+    for ch in lower(s) {
+        let idx = index_of(digits, ch);
+        assert(idx >= 0 and idx < base, f"bad digit '{ch}' for base {base}");
+        total = total * base + idx;
+    }
+    return total;
+}
+
+let n = 3735928559;
+for b in [2, 8, 16, 36] {
+    let enc = to_base(n, b);
+    let dec = from_base(enc, b);
+    print(f"base {b}: {enc} -> {dec}");
+    assert(dec == n, "roundtrip");
+}
+print(f"0b1010 = {from_base("1010", 2)}, 0xff = {from_base("ff", 16)}");
+print("base_convert ok");

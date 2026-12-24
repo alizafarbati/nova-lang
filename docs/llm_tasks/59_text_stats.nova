@@ -1,0 +1,105 @@
+// Task 59 -- text stats: lines, words, frequency ranking, letters, regex cleanup and wrapping.
+const TEXT = "the quick brown fox jumps over the lazy dog\nthe dog barks and the fox runs\nquick quick slow";
+const VOWELS = "aeiou";
+const TOP = 5;
+
+// Rank [key, count] pairs: count descending, then key ascending.
+fn rank(m) {
+    let pairs = [];
+    for k in m {
+        push(pairs, [k, m[k]]);
+    }
+    for i in 1..len(pairs) {
+        let j = i;
+        while j > 0 {
+            let prev = pairs[j - 1];
+            let cur = pairs[j];
+            if prev[1] < cur[1] || (prev[1] == cur[1] && prev[0] > cur[0]) {
+                pairs[j - 1] = cur;
+                pairs[j] = prev;
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    return pairs;
+}
+
+let ls = lines(TEXT);
+let words = split_whitespace(TEXT);
+let freq = {};
+for w in words {
+    freq[w] = has(freq, w) ? freq[w] + 1 : 1;
+}
+print("lines = " + str(len(ls)) + " words = " + str(len(words)) + " unique = " + str(len(freq)));
+
+print("");
+print("top words");
+let ranked = rank(freq);
+for i in 0..min(TOP, len(ranked)) {
+    let [w, n] = ranked[i];
+    print("  " + pad_right(w, 8) + str(n) + " " + repeat("*", n));
+}
+
+let longest = "";
+let total_len = 0;
+for w in words {
+    total_len += len(w);
+    if len(w) > len(longest) {
+        longest = w;
+    }
+}
+let avg = round(float(total_len) / float(len(words)) * 100.0) / 100.0;
+print("");
+print("longest = " + pad_right(longest, 6) + "avg len = " + str(avg));
+
+let vcount = 0;
+for ch in TEXT {
+    if contains(VOWELS, ch) {
+        vcount += 1;
+    }
+}
+print("vowels = " + str(vcount));
+
+let letters = {};
+for ch in lower(TEXT) {
+    if is_alpha(ch) {
+        letters[ch] = has(letters, ch) ? letters[ch] + 1 : 1;
+    }
+}
+let lk = keys(letters);
+sort(lk);
+let hist = [];
+for k in lk {
+    push(hist, k + str(letters[k]));
+}
+print("letters = " + join(hist, " "));
+print("top letters = " + str(rank(letters)[0]));
+
+print("");
+print("per line");
+for i, ln in ls {
+    print("  " + str(i + 1) + ": " + pad_right(str(len(split_whitespace(ln))), 3) + " words, " + pad_right(str(len(ln)), 3) + " chars, starts 'the' = " + str(starts_with(trim(ln), "the")));
+}
+
+print("");
+let hits = re_find_all("[a-z]+", TEXT);
+let three = 0;
+for w in hits {
+    if len(w) == 3 {
+        three += 1;
+    }
+}
+print("regex words = " + str(len(hits)) + " 3-letter = " + str(three));
+
+let [k, v] = split_once("key = value", "=");
+print("split_once = " + trim(k) + " -> " + trim(v));
+print("collapsed  = " + re_replace("\\s+", TEXT, " "));
+print("title      = " + title_case("the quick brown fox"));
+print("snake      = " + snake_case("Text Stats Demo"));
+
+print("");
+for line in lines(wrap(TEXT, 24)) {
+    print("| " + line);
+}

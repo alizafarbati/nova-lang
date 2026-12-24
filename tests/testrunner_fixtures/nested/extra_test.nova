@@ -1,0 +1,11 @@
+// Discovered only through the recursive scan of nested/ — must pass.
+fn double(n) {
+    return n * 2;
+}
+assert(double(21) == 42, "nested test: double");
+
+let squares = 0;
+for i in 1..4 {
+    squares += i * i;
+}
+assert(squares == 14, "nested test: sum of squares 1..3");

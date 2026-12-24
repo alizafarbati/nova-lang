@@ -1,0 +1,43 @@
+// World clocks (v0.4): a tiny scheduling table built from manual UTC offsets.
+// There is no timezone database here -- every offset is a hand-written number
+// of minutes. time_ms() anchors the live clock, but only deterministic values
+// are ever printed, so the golden output never changes between runs.
+fn hhmm(total_minutes) {
+    let m = ((total_minutes % 1440) + 1440) % 1440;
+    return pad_left(str(m / 60), 2, "0") + ":" + pad_left(str(m % 60), 2, "0");
+}
+
+let zones = {
+    "Karachi":       {"offset":  300, "dst": false},
+    "Berlin":        {"offset":   60, "dst": false},
+    "New York":      {"offset": -300, "dst": true},
+    "San Francisco": {"offset": -480, "dst": true},
+    "Tokyo":         {"offset":  540, "dst": false},
+    "Sydney":        {"offset":  660, "dst": true}
+};
+
+let kickoff_utc = 9 * 60; // 09:00 UTC
+
+print("kickoff " + hhmm(kickoff_utc) + " UTC");
+print(pad_right("city", 15, " ") + pad_right("local", 7, " ") + "utc-offset  dst  in-window");
+
+let in_window = 0;
+for city in zones {
+    let z = zones[city];
+    let local = kickoff_utc + z["offset"];
+    let hour = (((local % 1440) + 1440) % 1440) / 60;
+    let open = hour >= 9 && hour < 17;
+    if open { in_window += 1; }
+    let sign = z["offset"] >= 0 ? "+" : "-";
+    let off = "UTC" + sign + pad_left(str(abs(z["offset"]) / 60), 2, "0");
+    let dst = z["dst"] ? "yes" : "no ";
+    print(pad_right(city, 15, " ") + pad_right(hhmm(local), 7, " ") + pad_right(off, 12, " ") + dst + "  " + (open ? "yes" : "no"));
+}
+print(f"meeting window: {in_window}/{len(zones)} cities available at 09:00 UTC");
+
+// The live clock is read and used in arithmetic, but never printed as a value.
+let now_ms = time_ms();
+let now_min = now_ms / 60000;
+let minute_of_day = now_min % 1440;
+let half_hour_slot = minute_of_day / 30;
+print("clock: readable=" + str(now_ms > 0) + ", slot in 0..47=" + str(half_hour_slot >= 0 && half_hour_slot < 48));

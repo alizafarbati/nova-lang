@@ -1,0 +1,30 @@
+// Task 31 -- parse integers defensively with try/catch.
+fn parse_or(s, fallback) {
+    try {
+        return int(s);
+    } catch e {
+        return fallback;
+    }
+}
+
+let inputs = ["42", "abc", "7", "", "  -12 ", "3.5"];
+for s in inputs {
+    print(f"'{s}' -> {parse_or(s, 0)}");
+}
+
+// a strict parser that rethrows with context
+fn parse_strict(s) {
+    try {
+        return int(s);
+    } catch e {
+        throw f"not an int: '{s}' ({e})";
+    }
+}
+
+for s in ["10", "oops"] {
+    try {
+        print("strict '" + s + "' = " + str(parse_strict(s)));
+    } catch e {
+        print("caught: " + e);
+    }
+}

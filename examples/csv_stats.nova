@@ -1,0 +1,67 @@
+// csv_stats.nova (v0.6) - parse an embedded CSV and summarize each column.
+// Exercises: join/lines/split/trim, float() inside try/catch, maps as
+// accumulators, slice ranges and a padded text table.
+
+let raw_csv = join([
+    "station,temp_c,rain_mm,wind_kmh",
+    "karachi,32.5,0.0,18",
+    "lahore,28.0,12.5,9",
+    "islamabad,22.5,40.0,14",
+    "quetta,15.0,5.5,22",
+    "gwadar,30.5,0.0,31",
+    "broken,hot,3.0,5"
+], "\n") + "\n";
+
+let rows = lines(raw_csv);                     // trailing newline is dropped
+let header = map(split(rows[0], ","), fn(h) { trim(h); });
+let numeric = slice(header, 1, len(header));    // every column but the label
+
+// column -> {min, max, sum, n}; nil min/max means "nothing seen yet"
+let stats = {};
+for col in numeric {
+    stats[col] = {"min": nil, "max": nil, "sum": 0.0, "n": 0};
+}
+
+let kept = [];
+let skipped = [];
+for row in slice(rows, 1, len(rows)) {
+    let cells = split(row, ",");
+    let ok = true;
+    for i in 1..len(cells) {
+        let col = header[i];
+        try {
+            let v = float(trim(cells[i]));     // float() validates the text
+            let st = stats[col];
+            if st.min == nil || v < st.min { st.min = v; }
+            if st.max == nil || v > st.max { st.max = v; }
+            st.sum += v;
+            st.n += 1;
+        } catch e {
+            ok = false;
+            push(skipped, trim(cells[0]) + ": " + e);
+        }
+    }
+    if ok { push(kept, trim(cells[0])); }
+}
+
+// Two fixed decimals without printf: integer cents, then pad the remainder.
+fn fmt2(x) {
+    let cents = int(round(x * 100));
+    return str(cents / 100) + "." + pad_left(str(abs(cents % 100)), 2, "0");
+}
+
+let kept_names = join(kept, ", ");
+print(f"rows kept: {len(kept)} ({kept_names})");
+print(f"rows skipped: {len(skipped)}");
+for s in skipped { print("  ! " + s); }
+
+print("");
+print(pad_right("column", 10) + pad_left("min", 8) + pad_left("max", 8) + pad_left("mean", 8));
+print(repeat("-", 34));
+for col in numeric {
+    let st = stats[col];
+    let mean = st.n == 0 ? 0.0 : st.sum / st.n;
+    let mn = st.min == nil ? 0.0 : st.min;
+    let mx = st.max == nil ? 0.0 : st.max;
+    print(pad_right(col, 10) + pad_left(fmt2(mn), 8) + pad_left(fmt2(mx), 8) + pad_left(fmt2(mean), 8));
+}

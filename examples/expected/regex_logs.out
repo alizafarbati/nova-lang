@@ -1,0 +1,28 @@
+== parsed entries ==
+  INFO GET  /api/users       10.0.0.5 200
+  WARN POST /api/orders      10.0.0.7 429
+  ERROR GET  /api/users/42    10.0.0.9 500
+  INFO GET  /api/users       10.0.0.5 200
+  ERROR POST /api/orders      10.0.0.7 503
+  INFO GET  /assets/app.js   10.0.0.11 200
+  WARN GET  /api/reports     10.0.0.13 404
+== by level ==  (malformed lines: 1)
+  ERROR  2
+  INFO   3
+  WARN   2
+== by path ==
+  /api/orders        2
+  /api/reports       1
+  /api/users         2
+  /api/users/42      1
+  /assets/app.js     1
+== status classes ==
+  2xx: 3
+  4xx: 2
+  5xx: 2
+== all IP occurrences ==
+  [10.0.0.5, 10.0.0.7, 10.0.0.9, 10.0.0.5, 10.0.0.7, 10.0.0.11, 10.0.0.13]
+== unique IPs (sorted) ==
+  [10.0.0.11, 10.0.0.13, 10.0.0.5, 10.0.0.7, 10.0.0.9]
+== redacted sample ==
+  2026-12-23 10:01:22 INFO GET /api/users <ip> 200 12ms

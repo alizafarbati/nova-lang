@@ -1,0 +1,17 @@
++----------------------------------------------+
+|             NOVA STATS REPORT              |
+| stats 1.0 / format 1.0                     |
++----------------------------------------------+
+| latency n=7 mean=16.57                     |
+| median=15 spread=22 mode=9 counts=9x2 12x1 |
+| 15x1 18x1 22x1 31x1                        |
+| payload n=9 mean=4                         |
+| median=4 spread=8 mode=1 counts=1x2 2x1    |
+| 3x1 4x1 5x2 6x1 9x1                        |
+| errors n=7 mean=2                          |
+| median=2 spread=7 mode=2 counts=0x2 1x1    |
+| 2x3 7x1                                    |
++----------------------------------------------+
+overall n=23 mean=7.22 median=5 spread=31
+mode=2 counts={12: 1, 9: 3, 15: 1, 22: 1, 31: 1, 18: 1, 3: 1, 1: 3, 4: 1, 5: 2, 2: 4, 6: 1, 0: 2, 7: 1}
+sorted=[0, 0, 1, 1, 1, 2, 2, 2, 2, 3, 4, 5, 5, 6, 7, 9, 9, 9, 12, 15, 18, 22, 31]

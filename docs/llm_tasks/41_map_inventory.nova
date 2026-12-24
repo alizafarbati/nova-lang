@@ -1,0 +1,40 @@
+// Task 41 -- a tiny warehouse inventory: totals, lookups, restock, prune, report.
+let stock = {"apples": 12, "pears": 3, "plums": 0, "kale": 7};
+
+fn total_units(m) {
+    let total = 0;
+    for name in m {
+        total += m[name];
+    }
+    return total;
+}
+
+fn below(m, limit) {
+    let out = [];
+    for name in m {
+        if m[name] < limit {
+            push(out, name);
+        }
+    }
+    sort(out);
+    return out;
+}
+
+print("kinds  = " + str(len(stock)));
+print("units  = " + str(total_units(stock)));
+print("plums  = " + str(get(stock, "plums")) + " figs = " + str(get(stock, "figs")));
+print("has kale = " + str(has(stock, "kale")));
+
+stock["apples"] += 6;      // restock an existing kind
+stock["plums"] += 4;
+stock["figs"] = 9;         // a brand new kind
+let dropped = del(stock, "kale");
+print("dropped kale = " + str(dropped) + ", units = " + str(total_units(stock)));
+print("low (< 5) = " + str(below(stock, 5)));
+
+let names = keys(stock);
+sort(names);
+for name in names {
+    print("  " + pad_right(name, 8) + pad_left(str(stock[name]), 3));
+}
+print("values = " + str(values(stock)));

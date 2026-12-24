@@ -1,0 +1,16 @@
+// time_format_ops.nova - 200k time_format calls on fixed timestamps (v0.7 feature set).
+// Cycles seven fixed timestamps through five strftime-lite patterns.
+// Prints one deterministic checksum line.
+
+let stamps = [0, 86400, 1234567890, 1700000000, 2000000000, 951782400, 4102444800];
+let fmts = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%j", "%w"];
+
+let acc = 0;
+let n = 200000;
+for i in 0..n {
+    let s = time_format(stamps[i % 7], fmts[i % 5]);
+    acc += len(s) + (i % 9);
+}
+acc = acc % 1000000007;
+
+print(f"time_format_ops n={n} stamps={len(stamps)} checksum={acc}");

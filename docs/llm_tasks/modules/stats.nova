@@ -1,0 +1,58 @@
+// stats.nova -- descriptive statistics helpers for the LLM task suite.
+let STATS_VERSION = "stats 1.0";
+
+fn total(xs) {
+    let t = 0;
+    for x in xs {
+        t += x;
+    }
+    return t;
+}
+
+fn mean(xs) {
+    return float(total(xs)) / float(len(xs));
+}
+
+fn sorted_copy(xs) {
+    let ys = slice(xs, 0);
+    sort(ys);
+    return ys;
+}
+
+fn median(xs) {
+    let ys = sorted_copy(xs);
+    let n = len(ys);
+    if n % 2 == 1 {
+        return ys[n / 2];
+    }
+    return (float(ys[n / 2 - 1]) + float(ys[n / 2])) / 2.0;
+}
+
+fn spread(xs) {
+    return max(xs) - min(xs);
+}
+
+fn counts(xs) {
+    let m = {};
+    for x in xs {
+        if has(m, x) {
+            m[x] += 1;
+        } else {
+            m[x] = 1;
+        }
+    }
+    return m;
+}
+
+fn mode(xs) {
+    let m = counts(xs);
+    let best = nil;
+    let best_n = 0;
+    for k in m {
+        if m[k] > best_n {
+            best = k;
+            best_n = m[k];
+        }
+    }
+    return best;
+}

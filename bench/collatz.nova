@@ -1,0 +1,24 @@
+// collatz.nova — longest Collatz chain below LIMIT
+// Uses while loops and integer arithmetic. Deterministic.
+let limit = 4000;
+let best_n = 0;
+let best_len = 0;
+let n = 1;
+while n < limit {
+    let x = n;
+    let steps = 0;
+    while x != 1 {
+        if x % 2 == 0 {
+            x = x / 2;
+        } else {
+            x = x * 3 + 1;
+        }
+        steps += 1;
+    }
+    if steps > best_len {
+        best_len = steps;
+        best_n = n;
+    }
+    n += 1;
+}
+print(best_n, best_len);

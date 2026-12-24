@@ -1,0 +1,23 @@
+// closure_calls.nova - 1M closure invocations (v0.6 feature set).
+// Builds a family of capturing closures, then calls them a million times.
+// Prints one deterministic checksum line.
+
+fn make_closure(k) {
+    let mul = k * 2 + 1;
+    let off = k + 3;
+    return fn(x) { x * mul + off; };
+}
+
+let fns = [];
+for k in 0..8 {
+    push(fns, make_closure(k));
+}
+
+let acc = 0;
+let n = 1000000;
+for i in 0..n {
+    acc += fns[i % 8](i % 1000);
+}
+acc = acc % 1000000007;
+
+print(f"closure_calls n={n} closures={len(fns)} checksum={acc}");

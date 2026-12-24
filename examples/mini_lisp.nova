@@ -1,0 +1,90 @@
+// mini_lisp.nova (v0.8) - tokenizer + recursive-descent evaluator for a tiny
+// Lisp: integers, symbols and the forms (+ - * if let). tokenize -> tokens,
+// parse -> nested arrays (the AST), eval -> int with an environment map.
+// Errors are caught per expression so one bad form does not stop the batch.
+fn is_digit(ch) { let o = ord(ch); return o >= 48 and o <= 57; }
+
+fn tokenize(src) {
+    let toks = [];
+    let i = 0;
+    while i < len(src) {
+        let c = src[i];
+        if c == " " or c == "\t" or c == "\n" {
+            i += 1;
+        } elif c == "(" {
+            push(toks, ["lparen"]); i += 1;
+        } elif c == ")" {
+            push(toks, ["rparen"]); i += 1;
+        } elif is_digit(c) or (c == "-" and i + 1 < len(src) and is_digit(src[i + 1])) {
+            let start = i;
+            if src[i] == "-" { i += 1; }
+            while i < len(src) and is_digit(src[i]) { i += 1; }
+            push(toks, ["num", substr(src, start, i - start)]);
+        } else {
+            let start = i;
+            while i < len(src) and src[i] != " " and src[i] != "(" and src[i] != ")" { i += 1; }
+            push(toks, ["sym", substr(src, start, i - start)]);
+        }
+    }
+    return toks;
+}
+
+// Recursive descent: one token in, one AST node out (arrays for forms).
+fn parse_expr(st) {
+    let tok = st["toks"][st["pos"]];
+    st["pos"] += 1;
+    let kind = tok[0];
+    if kind != "lparen" {
+        return kind == "num" ? int(tok[1]) : tok[1];     // number or symbol
+    }
+    let items = [];
+    while st["pos"] < len(st["toks"]) and st["toks"][st["pos"]][0] != "rparen" {
+        push(items, parse_expr(st));
+    }
+    if st["pos"] >= len(st["toks"]) { throw "unbalanced '('"; }
+    st["pos"] += 1;                     // consume ")"
+    return items;
+}
+
+fn parse(src) {
+    let st = {"toks": tokenize(src), "pos": 0};
+    let expr = parse_expr(st);
+    if st["pos"] < len(st["toks"]) { throw "trailing tokens"; }
+    return expr;
+}
+fn eval(node, env) {
+    let t = type(node);
+    if t == "int" { return node; }
+    if t == "string" {
+        if !has(env, node) { throw f"unbound symbol '{node}'"; }
+        return env[node];
+    }
+    if t != "array" { throw f"cannot evaluate {t}"; }
+    if len(node) == 0 { throw "empty expression"; }
+    let op = node[0];
+    if op == "if" {
+        if len(node) != 4 { throw "if expects (if cond then else)"; }
+        return eval(node[1], env) != 0 ? eval(node[2], env) : eval(node[3], env);
+    }
+    if op == "let" {
+        if len(node) != 4 { throw "let expects (let name value body)"; }
+        if type(node[1]) != "string" { throw "let name must be a symbol"; }
+        env[node[1]] = eval(node[2], env);
+        return eval(node[3], env);
+    }
+    if op != "+" and op != "-" and op != "*" { throw f"unknown operator '{op}'"; }
+    if len(node) != 3 { throw f"operator '{op}' expects 2 operands"; }
+    let a = eval(node[1], env);
+    let b = eval(node[2], env);
+    return op == "+" ? a + b : op == "-" ? a - b : a * b;
+}
+// Drive it: each expression is parsed + evaluated in a fresh environment.
+let exprs = ["42", "(+ 1 2)", "(* (+ 2 3) 4)", "(let x 5 (+ x (* x 2)))", "(if 0 111 222)",
+    "(if 7 111 222)", "(+ 1)", "(foo 1 2)", "(+ 1 x)", "(+ 1 2"];
+for src in exprs {
+    try {
+        print(pad_right(src, 38) + " => " + str(eval(parse(src), {})));
+    } catch e {
+        print(pad_right(src, 38) + " !! " + e);
+    }
+}

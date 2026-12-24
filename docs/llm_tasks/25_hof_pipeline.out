@@ -1,0 +1,15 @@
+lengths = [4, 2, 8, 4, 2, 4, 7]
+long    = [4, 8, 4, 4, 7]
+total   = 27
+shouted = [RUST, BYTECODE, NOVA, FAST, CONCISE]
+joined  = rust|vm|bytecode|nova|is|fast|concise
+squares = [0, 1, 4, 9, 16, 25]
+1. rust
+2. vm
+3. bytecode
+4. nova
+5. is
+6. fast
+7. concise
+ints    = [1, 2, 3]
+seeded  = 600

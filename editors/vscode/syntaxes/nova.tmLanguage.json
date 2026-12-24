@@ -1,0 +1,206 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Nova",
+  "scopeName": "source.nova",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#f-string" },
+    { "include": "#string" },
+    { "include": "#declarations" },
+    { "include": "#numbers" },
+    { "include": "#field-access" },
+    { "include": "#calls" },
+    { "include": "#keywords" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.nova",
+          "match": "//.*"
+        },
+        {
+          "name": "comment.block.nova",
+          "begin": "/\\*",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.comment.begin.nova" }
+          },
+          "end": "\\*/",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.comment.end.nova" }
+          }
+        }
+      ]
+    },
+    "string-escape": {
+      "name": "constant.character.escape.nova",
+      "match": "\\\\(?:[ntr\\\\\"0'{}])"
+    },
+    "f-string": {
+      "name": "string.interpolated.nova",
+      "begin": "\\b(f)(\")",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.nova" },
+        "2": { "name": "punctuation.definition.string.begin.nova" }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.nova" }
+      },
+      "patterns": [
+        { "include": "#string-escape" },
+        { "include": "#fstring-interpolation" }
+      ]
+    },
+    "fstring-interpolation": {
+      "name": "meta.embedded.expression.nova",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.begin.nova" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.end.nova" }
+      },
+      "patterns": [
+        { "include": "#interpolation-braces" },
+        { "include": "source.nova" }
+      ]
+    },
+    "interpolation-braces": {
+      "name": "meta.braces.nova",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.block.begin.nova" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.section.block.end.nova" }
+      },
+      "patterns": [
+        { "include": "source.nova" }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.nova",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.nova" }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.nova" }
+      },
+      "patterns": [
+        { "include": "#string-escape" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.nova" },
+            "2": { "name": "entity.name.function.nova" }
+          }
+        },
+        {
+          "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.struct.nova" },
+            "2": { "name": "entity.name.type.nova" }
+          }
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.nova",
+          "match": "\\b(?:\\d+\\.\\d+(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+)"
+        },
+        {
+          "name": "constant.numeric.integer.nova",
+          "match": "\\b\\d+"
+        }
+      ]
+    },
+    "field-access": {
+      "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "punctuation.accessor.nova" },
+        "2": { "name": "variable.other.property.nova" }
+      }
+    },
+    "calls": {
+      "patterns": [
+        { "include": "#builtin-call" },
+        { "include": "#native-call" },
+        { "include": "#constructor-call" }
+      ]
+    },
+    "builtin-call": {
+      "name": "support.function.builtin.nova",
+      "match": "\\b(?:split_whitespace|json_stringify|path_normalize|base64_decode|base64_encode|days_in_month|path_absolute|center_block|append_file|file_exists|hmac_sha256|json_pretty|re_find_all|remove_file|starts_with|time_format|camel_case|capitalize|date_parts|hex_decode|hex_encode|json_parse|json_valid|kebab_case|pad_center|rand_below|rand_float|re_replace|snake_case|split_once|title_case|trim_start|url_decode|url_encode|write_file|ends_with|extension|find_last|pad_right|path_join|rand_seed|re_groups|read_file|read_line|basename|contains|index_of|is_alnum|is_alpha|is_digit|is_lower|is_space|is_upper|list_dir|pad_left|rand_hex|rand_int|re_match|re_split|read_all|temp_dir|trim_end|truncate|adler32|commafy|dirname|is_leap|re_find|replace|reverse|time_ms|eprint|format|indent|now_ms|plural|repeat|sha256|substr|values|atan2|bytes|chars|clamp|count|crc32|floor|hypot|lines|log10|lower|mkdir|round|slice|split|trunc|upper|acos|args|asin|atan|ceil|exit|find|join|keys|lerp|log2|sha1|sign|sort|sqrt|trim|wrap|abs|chr|cos|cwd|deg|del|env|exp|get|has|map|max|md5|min|ord|pow|rad|sin|sum|tan|ln)(?=\\s*\\()"
+    },
+    "native-call": {
+      "name": "support.function.native.nova",
+      "match": "\\b(?:assert|float|print|range|push|type|len|pop|str|int)(?=\\s*\\()"
+    },
+    "constructor-call": {
+      "name": "entity.name.type.constructor.nova",
+      "match": "\\b([A-Z][A-Za-z0-9_]*)\\s*(?=\\()"
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.nova",
+          "match": "\\b(?:elif|else|if|while|loop|for|in|return|break|continue|match|try|catch|throw)\\b"
+        },
+        {
+          "name": "keyword.declaration.nova",
+          "match": "\\b(?:let|fn|struct|import)\\b"
+        },
+        {
+          "name": "keyword.operator.word.nova",
+          "match": "\\b(?:and|or|not)\\b"
+        },
+        {
+          "name": "constant.language.nova",
+          "match": "\\b(?:true|false|nil)\\b"
+        },
+        {
+          "name": "variable.language.wildcard.nova",
+          "match": "\\b_\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.range.nova", "match": "\\.\\.=" },
+        { "name": "keyword.operator.range.nova", "match": "\\.\\." },
+        { "name": "keyword.operator.assignment.compound.nova", "match": "\\*\\*=" },
+        { "name": "keyword.operator.exponent.nova", "match": "\\*\\*" },
+        { "name": "keyword.operator.assignment.compound.nova", "match": "\\+=|-=|\\*=|/=|%=" },
+        { "name": "keyword.operator.arrow.nova", "match": "=>" },
+        { "name": "keyword.operator.bitwise.nova", "match": "<<|>>" },
+        { "name": "keyword.operator.comparison.nova", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.logical.nova", "match": "&&|\\|\\|" },
+        { "name": "keyword.operator.bitwise.nova", "match": "[&|^~]" },
+        { "name": "keyword.operator.arithmetic.nova", "match": "[+\\-*/%]" },
+        { "name": "keyword.operator.assignment.nova", "match": "=" },
+        { "name": "keyword.operator.logical.nova", "match": "!" },
+        { "name": "keyword.operator.ternary.nova", "match": "\\?" },
+        { "name": "punctuation.separator.nova", "match": "[,;:]" },
+        { "name": "punctuation.accessor.nova", "match": "\\." },
+        { "name": "punctuation.section.parens.begin.nova", "match": "\\(" },
+        { "name": "punctuation.section.parens.end.nova", "match": "\\)" },
+        { "name": "punctuation.section.braces.begin.nova", "match": "\\{" },
+        { "name": "punctuation.section.braces.end.nova", "match": "\\}" },
+        { "name": "punctuation.section.brackets.begin.nova", "match": "\\[" },
+        { "name": "punctuation.section.brackets.end.nova", "match": "\\]" }
+      ]
+    }
+  }
+}

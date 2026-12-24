@@ -1,0 +1,15 @@
+lengths = [4, 2, 8, 2, 4, 11, 4]
+long    = [4, 8, 4, 11, 4]
+total   = 31
+seeded  = 31
+csv     = nova,vm,bytecode,is,fast,interpreted,rust
+  nova........4
+  vm..........2
+  bytecode....8
+  is..........2
+  fast........4
+  interpreted.11
+  rust........4
+squares = [0, 1, 4, 9, 16, 25]
+upper   = [A, B, C]
+odds    = [1, 3, 5, 7, 9]

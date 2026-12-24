@@ -1,0 +1,1508 @@
+//! `nova mcp` — a Model Context Protocol (MCP) server over stdio.
+//!
+//! Speaks JSON-RPC 2.0 with `Content-Length` framing (the same framing as the
+//! language server, see `src/lsp.rs`): each message is
+//! `Content-Length: <bytes>\r\n\r\n<json>`. On input, plain newline-delimited
+//! JSON lines are also accepted (the framing MCP clients commonly use on
+//! stdio); responses are always Content-Length framed. stdout carries only
+//! protocol messages — diagnostics go to stderr.
+//!
+//! Protocol surface:
+//!
+//! | method | behavior |
+//! |---|---|
+//! | `initialize` | protocol version negotiation, `serverInfo {name:"nova"}`, `capabilities {tools:{}}` |
+//! | `notifications/initialized` | notification, never answered |
+//! | `tools/list` | the four tools below |
+//! | `tools/call` | dispatch a tool by name |
+//! | `ping` | empty result |
+//! | `shutdown` | `null` result |
+//! | `exit` | notification; the server exits |
+//!
+//! Requests for any other method get a `-32601` error; notifications never get
+//! a response. Malformed messages are skipped, and a panic in a handler is
+//! caught and answered with `-32603`.
+//!
+//! Tools:
+//!
+//! | tool | arguments | result |
+//! |---|---|---|
+//! | `nova_run` | `source?` / `path?` | program stdout plus any error |
+//! | `nova_check` | `path` | compile-only chunk/function/instruction counts or the error |
+//! | `nova_test` | `target?` | exit code of [`crate::testrunner::run`] |
+//! | `nova_doc` | – | [`crate::docgen::builtins_json`] |
+//!
+//! `nova_test` caveat: the test runner prints its report to the process
+//! stdout itself, so that report does not appear in the tool result (only
+//! the exit code does).
+//!
+//! Limits: 16 MiB message body, 8 KiB header line, 100 header lines per
+//! message, 128 levels of JSON nesting, 60 s per spawned Nova program.
+
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Protocol versions this server understands, newest first. The first entry
+/// is returned when the client requests an unknown version.
+const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const LATEST_PROTOCOL_VERSION: &str = PROTOCOL_VERSIONS[0];
+
+/// Largest message body accepted from the client.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+/// Largest single header line accepted.
+const MAX_HEADER_LINE: usize = 8 * 1024;
+/// Largest number of header lines before a message is skipped.
+const MAX_HEADERS: usize = 100;
+/// Largest JSON nesting depth accepted (guards the recursive parser).
+const MAX_JSON_DEPTH: usize = 128;
+/// Wall-clock budget for one spawned Nova program.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Poll interval while waiting for a spawned program.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+// ---------------------------------------------------------------------------
+// Minimal JSON (zero-dependency; the language server keeps its own private
+// copy, so this module carries a self-contained one as well)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+fn jstr(value: &str) -> Json {
+    Json::Str(value.to_string())
+}
+
+fn jobj(pairs: Vec<(&str, Json)>) -> Json {
+    Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn json_type_name(value: &Json) -> &'static str {
+    match value {
+        Json::Null => "null",
+        Json::Bool(_) => "bool",
+        Json::Num(_) => "number",
+        Json::Str(_) => "string",
+        Json::Arr(_) => "array",
+        Json::Obj(_) => "object",
+    }
+}
+
+fn parse_json(text: &str) -> Result<Json, String> {
+    let mut parser = JsonParser {
+        bytes: text.as_bytes(),
+        pos: 0,
+        depth: 0,
+    };
+    parser.skip_ws();
+    let value = parser.value()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!("trailing characters at byte {}", parser.pos));
+    }
+    Ok(value)
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        if self.depth > MAX_JSON_DEPTH {
+            return Err("JSON nests too deeply".to_string());
+        }
+        match self.peek() {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => self.string().map(Json::Str),
+            Some(b't') => {
+                self.literal("true")?;
+                Ok(Json::Bool(true))
+            }
+            Some(b'f') => {
+                self.literal("false")?;
+                Ok(Json::Bool(false))
+            }
+            Some(b'n') => {
+                self.literal("null")?;
+                Ok(Json::Null)
+            }
+            Some(b'-') | Some(b'0'..=b'9') => self.number().map(Json::Num),
+            Some(c) => Err(format!("unexpected byte '{}' at {}", c as char, self.pos)),
+            None => Err("unexpected end of input".to_string()),
+        }
+    }
+
+    fn literal(&mut self, word: &str) -> Result<(), String> {
+        let end = self.pos + word.len();
+        if end <= self.bytes.len() && &self.bytes[self.pos..end] == word.as_bytes() {
+            self.pos = end;
+            Ok(())
+        } else {
+            Err(format!("invalid literal at byte {}", self.pos))
+        }
+    }
+
+    fn object(&mut self) -> Result<Json, String> {
+        self.pos += 1; // '{'
+        self.depth += 1;
+        let mut pairs = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            self.depth -= 1;
+            return Ok(Json::Obj(pairs));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return Err(format!("expected object key at byte {}", self.pos));
+            }
+            let key = self.string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at byte {}", self.pos));
+            }
+            self.pos += 1;
+            self.skip_ws();
+            let value = self.value()?;
+            pairs.push((key, value));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(Json::Obj(pairs));
+                }
+                _ => return Err(format!("expected ',' or '}}' at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn array(&mut self) -> Result<Json, String> {
+        self.pos += 1; // '['
+        self.depth += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            self.depth -= 1;
+            return Ok(Json::Arr(items));
+        }
+        loop {
+            self.skip_ws();
+            items.push(self.value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(Json::Arr(items));
+                }
+                _ => return Err(format!("expected ',' or ']' at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        // Caller guarantees bytes[pos] == '"'.
+        self.pos += 1;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let byte = match self.peek() {
+                Some(b) => b,
+                None => return Err("unterminated string".to_string()),
+            };
+            self.pos += 1;
+            match byte {
+                b'"' => {
+                    return String::from_utf8(out)
+                        .map_err(|_| "invalid UTF-8 in string".to_string())
+                }
+                b'\\' => {
+                    let escape = match self.peek() {
+                        Some(e) => e,
+                        None => return Err("unterminated escape".to_string()),
+                    };
+                    self.pos += 1;
+                    match escape {
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        b'/' => out.push(b'/'),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0C),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            let cp = self.unicode_escape()?;
+                            let mut buf = [0u8; 4];
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                            }
+                        }
+                        other => {
+                            return Err(format!("invalid escape '\\{}'", other as char))
+                        }
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+    }
+
+    /// Decode the part of a `\uXXXX` escape after `\u`, joining surrogate pairs.
+    fn unicode_escape(&mut self) -> Result<u32, String> {
+        let hi = self.hex4()?;
+        if (0xD800..0xDC00).contains(&hi) {
+            if self.peek() == Some(b'\\') && self.bytes.get(self.pos + 1) == Some(&b'u') {
+                self.pos += 2;
+                let lo = self.hex4()?;
+                if (0xDC00..0xE000).contains(&lo) {
+                    return Ok(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00));
+                }
+            }
+            return Ok(0xFFFD);
+        }
+        if (0xDC00..0xE000).contains(&hi) {
+            return Ok(0xFFFD);
+        }
+        Ok(hi)
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let byte = match self.peek() {
+                Some(b) => b,
+                None => return Err("truncated \\u escape".to_string()),
+            };
+            let digit = match byte {
+                b'0'..=b'9' => (byte - b'0') as u32,
+                b'a'..=b'f' => (byte - b'a' + 10) as u32,
+                b'A'..=b'F' => (byte - b'A' + 10) as u32,
+                _ => return Err("invalid \\u escape".to_string()),
+            };
+            value = value * 16 + digit;
+            self.pos += 1;
+        }
+        Ok(value)
+    }
+
+    fn number(&mut self) -> Result<f64, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+') | Some(b'-')) {
+                self.pos += 1;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid number".to_string())?;
+        text.parse::<f64>()
+            .map_err(|_| format!("invalid number '{}'", text))
+    }
+}
+
+fn json_to_string(value: &Json) -> String {
+    let mut out = String::new();
+    write_json(value, &mut out);
+    out
+}
+
+fn write_json(value: &Json, out: &mut String) {
+    match value {
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Num(n) => {
+            if !n.is_finite() {
+                out.push_str("null");
+            } else if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
+                out.push_str(&(*n as i64).to_string());
+            } else {
+                out.push_str(&n.to_string());
+            }
+        }
+        Json::Str(text) => escape_into(out, text),
+        Json::Arr(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(item, out);
+            }
+            out.push(']');
+        }
+        Json::Obj(pairs) => {
+            out.push('{');
+            for (i, (key, value)) in pairs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                escape_into(out, key);
+                out.push(':');
+                write_json(value, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn escape_into(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+// ---------------------------------------------------------------------------
+// Framing (Content-Length over stdin/stdout)
+// ---------------------------------------------------------------------------
+
+enum Frame {
+    Body(String),
+    Skip,
+    Eof,
+}
+
+/// Read one line, at most `cap` bytes plus the line terminator.
+///
+/// Returns `None` at end of input. A line longer than `cap` is returned
+/// truncated (the caller treats over-long header lines as garbage).
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    cap: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(if line.is_empty() { None } else { Some(line) });
+        }
+        let newline = available.iter().position(|&b| b == b'\n');
+        if let Some(i) = newline {
+            line.extend_from_slice(&available[..=i]);
+            reader.consume(i + 1);
+            return Ok(Some(line));
+        }
+        line.extend_from_slice(available);
+        let n = available.len();
+        reader.consume(n);
+        if line.len() > cap {
+            return Ok(Some(line));
+        }
+    }
+}
+
+/// Read one framed message.
+///
+/// Header lines are `Name: value` pairs terminated by a blank line, followed
+/// by `Content-Length` raw bytes. A line that starts with `{` before any
+/// `Content-Length` header is treated as a newline-delimited JSON message.
+/// Junk lines (e.g. a program's stray output) are skipped, and the reader
+/// stays in sync afterwards.
+fn read_frame<R: BufRead>(reader: &mut R) -> Frame {
+    let mut content_length: Option<usize> = None;
+    let mut saw_content_length = false;
+    let mut header_count = 0usize;
+
+    loop {
+        let mut line = match read_line_capped(reader, MAX_HEADER_LINE) {
+            Ok(Some(line)) => line,
+            Ok(None) => return Frame::Eof,
+            Err(_) => return Frame::Eof,
+        };
+        while matches!(line.last(), Some(b'\n') | Some(b'\r')) {
+            line.pop();
+        }
+        if line.is_empty() {
+            if content_length.is_some() {
+                break;
+            }
+            if saw_content_length {
+                // Header block announced a body we cannot size: skip it.
+                return Frame::Skip;
+            }
+            // Stray blank line between messages: keep reading.
+            continue;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADERS {
+            return Frame::Skip;
+        }
+        if content_length.is_none() && line[0] == b'{' {
+            // Newline-delimited JSON (non-framed client): the line is the body.
+            return match String::from_utf8(line) {
+                Ok(body) => Frame::Body(body),
+                Err(_) => Frame::Skip,
+            };
+        }
+        let text = String::from_utf8_lossy(&line);
+        if let Some((name, value)) = text.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                saw_content_length = true;
+                content_length = value.trim().parse::<usize>().ok();
+            }
+        }
+    }
+
+    let n = match content_length {
+        Some(n) => n,
+        None => return Frame::Skip,
+    };
+    if n > MAX_BODY {
+        // Discard the oversized body so the stream stays in sync.
+        let mut remaining = n;
+        let mut scratch = [0u8; 8192];
+        while remaining > 0 {
+            let want = remaining.min(scratch.len());
+            match reader.read(&mut scratch[..want]) {
+                Ok(0) => return Frame::Eof,
+                Ok(k) => remaining -= k,
+                Err(_) => return Frame::Eof,
+            }
+        }
+        return Frame::Skip;
+    }
+    let mut buf = vec![0u8; n];
+    if reader.read_exact(&mut buf).is_err() {
+        return Frame::Eof;
+    }
+    match String::from_utf8(buf) {
+        Ok(body) => Frame::Body(body),
+        Err(_) => Frame::Skip,
+    }
+}
+
+fn write_message<W: Write>(out: &mut W, body: &str) -> std::io::Result<()> {
+    write!(out, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
+    out.flush()
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC responses
+// ---------------------------------------------------------------------------
+
+fn ok_response(id: &Json, result: Json) -> String {
+    json_to_string(&jobj(vec![
+        ("jsonrpc", jstr("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ]))
+}
+
+fn error_response(id: &Json, code: i64, message: &str) -> String {
+    json_to_string(&jobj(vec![
+        ("jsonrpc", jstr("2.0")),
+        ("id", id.clone()),
+        (
+            "error",
+            jobj(vec![
+                ("code", Json::Num(code as f64)),
+                ("message", jstr(message)),
+            ]),
+        ),
+    ]))
+}
+
+// ---------------------------------------------------------------------------
+// Router (pure: request JSON string -> response JSON string)
+// ---------------------------------------------------------------------------
+
+/// Route one JSON-RPC message.
+///
+/// Returns the serialized response, or `None` for notifications (no id) and
+/// unparseable messages. The response always carries the request's id.
+pub fn route(request: &str) -> Option<String> {
+    let message = parse_json(request).ok()?;
+    let fields = match &message {
+        Json::Obj(pairs) => pairs,
+        _ => return None,
+    };
+    let id = fields.iter().find(|(k, _)| k == "id").map(|(_, v)| v);
+    let params = fields.iter().find(|(k, _)| k == "params").map(|(_, v)| v);
+    let method = match fields.iter().find(|(k, _)| k == "method").and_then(|(_, v)| v.as_str()) {
+        Some(method) => method,
+        None => return id.map(|id| error_response(id, -32600, "Invalid request: missing 'method'")),
+    };
+
+    match method {
+        "initialize" => id.map(|id| ok_response(id, initialize_result(params))),
+        "notifications/initialized" | "initialized" => {
+            id.map(|id| ok_response(id, Json::Obj(Vec::new())))
+        }
+        "ping" => id.map(|id| ok_response(id, Json::Obj(Vec::new()))),
+        "tools/list" => id.map(|id| ok_response(id, tools_list_result())),
+        "tools/call" => {
+            let id = id?;
+            Some(match call_tool(params) {
+                Ok(result) => ok_response(id, result),
+                Err(err) => error_response(id, err.code, &err.message),
+            })
+        }
+        "shutdown" => id.map(|id| ok_response(id, Json::Null)),
+        "exit" => id.map(|id| ok_response(id, Json::Obj(Vec::new()))),
+        other => id.map(|id| error_response(id, -32601, &format!("Method not found: {}", other))),
+    }
+}
+
+/// Whether a message is the `exit` notification/request (the server stops).
+fn wants_exit(request: &str) -> bool {
+    match parse_json(request) {
+        Ok(Json::Obj(pairs)) => pairs
+            .iter()
+            .any(|(k, v)| k == "method" && v.as_str() == Some("exit")),
+        _ => false,
+    }
+}
+
+/// Best-effort id extraction for the panic path (the message may be the
+/// reason routing panicked in the first place).
+fn extract_id(request: &str) -> Option<Json> {
+    match parse_json(request) {
+        Ok(Json::Obj(pairs)) => pairs
+            .into_iter()
+            .find(|(k, _)| k == "id")
+            .map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn initialize_result(params: Option<&Json>) -> Json {
+    let requested = params
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(Json::as_str);
+    let version = match requested {
+        Some(v) if PROTOCOL_VERSIONS.contains(&v) => v,
+        _ => LATEST_PROTOCOL_VERSION,
+    };
+    jobj(vec![
+        ("protocolVersion", jstr(version)),
+        (
+            "serverInfo",
+            jobj(vec![
+                ("name", jstr("nova")),
+                ("version", jstr(env!("CARGO_PKG_VERSION"))),
+            ]),
+        ),
+        ("capabilities", jobj(vec![("tools", Json::Obj(Vec::new()))])),
+    ])
+}
+
+fn tools_list_result() -> Json {
+    let schema = |properties: Vec<(&str, Json)>, required: Option<&str>| {
+        let mut pairs = vec![
+            ("type", jstr("object")),
+            ("properties", Json::Obj(properties.into_iter().map(|(k, v)| (k.to_string(), v)).collect())),
+        ];
+        if let Some(name) = required {
+            pairs.push(("required", Json::Arr(vec![jstr(name)])));
+        }
+        jobj(pairs)
+    };
+    let string_prop = |description: &str| {
+        jobj(vec![
+            ("type", jstr("string")),
+            ("description", jstr(description)),
+        ])
+    };
+    jobj(vec![(
+        "tools",
+        Json::Arr(vec![
+            jobj(vec![
+                ("name", jstr("nova_run")),
+                (
+                    "description",
+                    jstr(
+                        "Run a Nova program and return its output. Pass either 'source' \
+                         (inline code) or 'path' (a .nova file), not both. Imports resolve \
+                         relative to the program file's directory, or the server's working \
+                         directory for inline source.",
+                    ),
+                ),
+                (
+                    "inputSchema",
+                    schema(
+                        vec![
+                            ("source", string_prop("Nova source code to execute.")),
+                            ("path", string_prop("Path to a .nova program file.")),
+                        ],
+                        None,
+                    ),
+                ),
+            ]),
+            jobj(vec![
+                ("name", jstr("nova_check")),
+                (
+                    "description",
+                    jstr(
+                        "Compile a .nova file without running it. Returns chunk/function/\
+                         instruction counts on success, or the compile error.",
+                    ),
+                ),
+                (
+                    "inputSchema",
+                    schema(vec![("path", string_prop("Path to the .nova file to check."))], Some("path")),
+                ),
+            ]),
+            jobj(vec![
+                ("name", jstr("nova_test")),
+                (
+                    "description",
+                    jstr(
+                        "Run the Nova test runner and return its exit code. 'target' is a \
+                         directory or file (defaults to tests_nova when present, else the \
+                         working directory); extra testrunner flags may follow it. NOTE: the \
+                         test runner writes its detailed report to the server's stdout, so \
+                         only the exit code appears in this result.",
+                    ),
+                ),
+                (
+                    "inputSchema",
+                    schema(
+                        vec![("target", string_prop("Directory or file to test, with optional flags."))],
+                        None,
+                    ),
+                ),
+            ]),
+            jobj(vec![
+                ("name", jstr("nova_doc")),
+                (
+                    "description",
+                    jstr("Return the Nova builtin documentation as JSON (same data as `nova doc --json`)."),
+                ),
+                ("inputSchema", schema(vec![], None)),
+            ]),
+        ]),
+    )])
+}
+
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+fn call_tool(params: Option<&Json>) -> Result<Json, RpcError> {
+    let params = params.ok_or_else(|| RpcError {
+        code: -32602,
+        message: "Invalid params: missing 'params'".to_string(),
+    })?;
+    let name = params
+        .get("name")
+        .and_then(Json::as_str)
+        .ok_or_else(|| RpcError {
+            code: -32602,
+            message: "Invalid params: missing tool 'name'".to_string(),
+        })?;
+    let empty = Json::Obj(Vec::new());
+    let arguments = match params.get("arguments") {
+        None | Some(Json::Null) => &empty,
+        Some(args @ Json::Obj(_)) => args,
+        Some(other) => {
+            return Err(RpcError {
+                code: -32602,
+                message: format!(
+                    "Invalid params: 'arguments' must be an object, got {}",
+                    json_type_name(other)
+                ),
+            })
+        }
+    };
+    let (text, is_error) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch_tool(name, arguments)))
+            .unwrap_or_else(|_| ("internal error: tool panicked".to_string(), true));
+    Ok(tool_content(&text, is_error))
+}
+
+fn tool_content(text: &str, is_error: bool) -> Json {
+    jobj(vec![
+        (
+            "content",
+            Json::Arr(vec![jobj(vec![
+                ("type", jstr("text")),
+                ("text", jstr(text)),
+            ])]),
+        ),
+        ("isError", Json::Bool(is_error)),
+    ])
+}
+
+fn dispatch_tool(name: &str, args: &Json) -> (String, bool) {
+    match name {
+        "nova_run" => tool_nova_run(args),
+        "nova_check" => tool_nova_check(args),
+        "nova_test" => tool_nova_test(args),
+        "nova_doc" => (crate::docgen::builtins_json(), false),
+        other => (
+            format!(
+                "unknown tool '{}': expected one of nova_run, nova_check, nova_test, nova_doc",
+                other
+            ),
+            true,
+        ),
+    }
+}
+
+fn opt_str_arg<'a>(args: &'a Json, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Str(value)) => Ok(Some(value)),
+        Some(other) => Err(format!(
+            "argument '{}' must be a string, got {}",
+            key,
+            json_type_name(other)
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+fn tool_nova_run(args: &Json) -> (String, bool) {
+    let source = match opt_str_arg(args, "source") {
+        Ok(v) => v,
+        Err(e) => return (e, true),
+    };
+    let path = match opt_str_arg(args, "path") {
+        Ok(v) => v,
+        Err(e) => return (e, true),
+    };
+    match (source, path) {
+        (Some(_), Some(_)) => ("nova_run: pass only one of 'source' or 'path'".to_string(), true),
+        (None, None) => (
+            "nova_run: pass 'source' (inline code) or 'path' (a .nova file)".to_string(),
+            true,
+        ),
+        (Some(src), None) => match TempNovaFile::create(src) {
+            Ok(tmp) => run_file_captured(&tmp.path),
+            Err(e) => (e, true),
+        },
+        (None, Some(p)) => run_file_captured(Path::new(p)),
+    }
+}
+
+fn tool_nova_check(args: &Json) -> (String, bool) {
+    let path = match opt_str_arg(args, "path") {
+        Ok(Some(p)) => p,
+        Ok(None) => return ("nova_check: missing required 'path'".to_string(), true),
+        Err(e) => return (e, true),
+    };
+    match check_path(Path::new(path)) {
+        Ok(text) => (text, false),
+        Err(e) => (format!("error: {}", e), true),
+    }
+}
+
+fn check_path(path: &Path) -> Result<String, String> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read '{}': {}", path.display(), e))?;
+    let src = src.trim_start_matches('\u{feff}');
+    let base = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let program = compile_in_proc(src, base)?;
+    let instructions: usize = program.chunks.iter().map(|c| c.code.len()).sum();
+    Ok(format!(
+        "ok: {} chunk(s), {} function(s), {} instruction(s)",
+        program.chunks.len(),
+        program.functions.len(),
+        instructions
+    ))
+}
+
+fn tool_nova_test(args: &Json) -> (String, bool) {
+    let target = match opt_str_arg(args, "target") {
+        Ok(v) => v,
+        Err(e) => return (e, true),
+    };
+    let code = std::panic::catch_unwind(|| crate::testrunner::run(target, false)).unwrap_or(-1);
+    (
+        format!(
+            "exit code: {}\n(note: the test runner writes its detailed report to the server's stdout, not into this result)",
+            code
+        ),
+        code != 0,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Nova execution
+// ---------------------------------------------------------------------------
+
+/// The full front end shared with the CLI: lex, parse, expand imports,
+/// compile, optimize.
+fn compile_in_proc(src: &str, base: &Path) -> Result<crate::bytecode::Program, String> {
+    let tokens = crate::lexer::lex(src)?;
+    let stmts = crate::parser::parse_program(tokens)?;
+    let stmts = crate::modules::expand(stmts, base)?;
+    let mut program = crate::compiler::compile(&stmts)?;
+    if std::env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
+        crate::optimizer::optimize(&mut program);
+    }
+    Ok(program)
+}
+
+fn run_file_captured(path: &Path) -> (String, bool) {
+    match run_via_cli(path) {
+        Some(result) => result,
+        None => run_in_process_file(path),
+    }
+}
+
+/// Run `path` through this same binary's `run` subcommand and capture its
+/// output. Returns `None` when the current executable is not the Nova CLI
+/// (e.g. under `cargo test`), so the caller falls back to in-process execution.
+fn run_via_cli(path: &Path) -> Option<(String, bool)> {
+    let exe = std::env::current_exe().ok()?;
+    if !is_nova_cli(&exe) {
+        return None;
+    }
+    let path_str = path.to_string_lossy();
+    let (stdout, stderr, code) =
+        run_child_captured(&exe, &["run", path_str.as_ref()], RUN_TIMEOUT).ok()?;
+    let mut text = stdout;
+    if !stderr.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&stderr);
+    }
+    if text.is_empty() {
+        text.push_str("(no output)");
+    }
+    let ok = code == Some(0);
+    if !ok {
+        match code {
+            Some(code) => text.push_str(&format!("\n[exit code: {}]", code)),
+            None => text.push_str("\n[process did not exit normally]"),
+        }
+    }
+    Some((text, !ok))
+}
+
+fn is_nova_cli(exe: &Path) -> bool {
+    exe.file_stem()
+        .map(|stem| stem.to_string_lossy().eq_ignore_ascii_case("nova"))
+        .unwrap_or(false)
+}
+
+/// Fallback when `nova_run` cannot spawn the CLI (embedders, unit tests):
+/// execute in-process. Program output goes to this process's stdout and
+/// cannot be captured, so only errors are surfaced in the result.
+fn run_in_process_file(path: &Path) -> (String, bool) {
+    let src = match std::fs::read_to_string(path) {
+        Ok(src) => src,
+        Err(e) => return (format!("cannot read '{}': {}", path.display(), e), true),
+    };
+    let src = src.trim_start_matches('\u{feff}');
+    let base = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match compile_in_proc(src, base) {
+        Ok(program) => {
+            let mut machine = crate::vm::VM::new();
+            match machine.run_program(&program) {
+                Ok(()) => (
+                    "(ran in-process: program output is written to this process's stdout and is not captured here)"
+                        .to_string(),
+                    false,
+                ),
+                Err(e) => (format!("error: {}", e), true),
+            }
+        }
+        Err(e) => (format!("error: {}", e), true),
+    }
+}
+
+/// Spawn `exe args...`, capture stdout/stderr, and kill it after `timeout`.
+fn run_child_captured(
+    exe: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(String, String, Option<i32>), String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot launch '{}': {}", exe.display(), e))?;
+    let out_reader = child
+        .stdout
+        .take()
+        .map(|pipe| std::thread::spawn(move || read_all(pipe)));
+    let err_reader = child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || read_all(pipe)));
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break None;
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let mut stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    if timed_out {
+        stderr.push_str(&format!(
+            "[timed out after {}s; process killed]\n",
+            timeout.as_secs()
+        ));
+    }
+    Ok((stdout, stderr, status.and_then(|s| s.code())))
+}
+
+fn read_all(mut reader: impl Read) -> String {
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Inline source written next to the server's working directory so imports
+/// resolve against the cwd (the file is removed on drop).
+struct TempNovaFile {
+    path: PathBuf,
+}
+
+impl TempNovaFile {
+    fn create(source: &str) -> Result<TempNovaFile, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".nova_mcp_{}_{}.nova", std::process::id(), n);
+        let mut path = std::env::current_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join(&name);
+        if std::fs::write(&path, source).is_err() {
+            path = std::env::temp_dir().join(&name);
+            std::fs::write(&path, source)
+                .map_err(|e| format!("cannot write temporary source file: {}", e))?;
+        }
+        Ok(TempNovaFile { path })
+    }
+}
+
+impl Drop for TempNovaFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server loop
+// ---------------------------------------------------------------------------
+
+/// Serve MCP over stdin/stdout until EOF or an `exit` notification.
+pub fn run() -> i32 {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("nova mcp: internal error: {}", info);
+    }));
+    let stdin = std::io::stdin();
+    let mut reader = std::io::BufReader::new(stdin.lock());
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+
+    loop {
+        match read_frame(&mut reader) {
+            Frame::Eof => break,
+            Frame::Skip => continue,
+            Frame::Body(body) => {
+                let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    route(&body)
+                })) {
+                    Ok(response) => response,
+                    Err(_) => {
+                        extract_id(&body).map(|id| error_response(&id, -32603, "Internal error"))
+                    }
+                };
+                if let Some(response) = response {
+                    if write_message(&mut out, &response).is_err() {
+                        break;
+                    }
+                }
+                if wants_exit(&body) {
+                    break;
+                }
+            }
+        }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resp(request: &str) -> Json {
+        let text = route(request).expect("expected a response");
+        parse_json(&text).expect("response must be valid JSON")
+    }
+
+    fn err_code(value: &Json) -> i64 {
+        match value.get("error").and_then(|e| e.get("code")) {
+            Some(Json::Num(n)) => *n as i64,
+            other => panic!("missing error code: {:?}", other),
+        }
+    }
+
+    fn content_text(value: &Json) -> String {
+        let content = value
+            .get("result")
+            .and_then(|r| r.get("content"))
+            .and_then(|c| match c {
+                Json::Arr(items) => items.first(),
+                _ => None,
+            })
+            .and_then(|item| item.get("text"))
+            .and_then(Json::as_str);
+        match content {
+            Some(text) => text.to_string(),
+            None => panic!("no text content in {:?}", value),
+        }
+    }
+
+    fn is_error(value: &Json) -> bool {
+        matches!(
+            value.get("result").and_then(|r| r.get("isError")),
+            Some(Json::Bool(true))
+        )
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "nova_mcp_{}_{}_{}",
+            std::process::id(),
+            tag,
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tool_request(id: i64, name: &str, arguments: Json) -> String {
+        json_to_string(&jobj(vec![
+            ("jsonrpc", jstr("2.0")),
+            ("id", Json::Num(id as f64)),
+            ("method", jstr("tools/call")),
+            (
+                "params",
+                jobj(vec![("name", jstr(name)), ("arguments", arguments)]),
+            ),
+        ]))
+    }
+
+    // ---------------- JSON ----------------
+
+    #[test]
+    fn json_parses_and_roundtrips() {
+        let text = r#"{"s":"a\"b\\c\u00e9\n\u2603","n":-12.5e2,"i":42,"t":true,"f":false,"z":null,"a":[1,2,{"k":"v"}]}"#;
+        let value = parse_json(text).unwrap();
+        assert_eq!(
+            value.get("s").and_then(Json::as_str),
+            Some("a\"b\\cé\n☃")
+        );
+        assert_eq!(parse_json(&json_to_string(&value)).unwrap(), value);
+    }
+
+    #[test]
+    fn json_rejects_garbage_without_panicking() {
+        for bad in ["", "{", "[1,", "\"\\q\"", "{\"a\" 1}", "tru", "1 2", "{\"a\":1}x"] {
+            assert!(parse_json(bad).is_err(), "should reject {:?}", bad);
+        }
+        let deep = "[".repeat(1000) + &"]".repeat(1000);
+        assert!(parse_json(&deep).is_err());
+    }
+
+    // ---------------- protocol ----------------
+
+    #[test]
+    fn initialize_reports_server_info_and_negotiates_version() {
+        let r = resp(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"t","version":"1"}}}"#,
+        );
+        assert_eq!(r.get("id").cloned(), Some(Json::Num(1.0)));
+        let result = r.get("result").unwrap();
+        assert_eq!(
+            result.get("protocolVersion").and_then(Json::as_str),
+            Some("2025-03-26")
+        );
+        let info = result.get("serverInfo").unwrap();
+        assert_eq!(info.get("name").and_then(Json::as_str), Some("nova"));
+        assert_eq!(
+            info.get("version").and_then(Json::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(result
+            .get("capabilities")
+            .and_then(|c| c.get("tools"))
+            .is_some());
+    }
+
+    #[test]
+    fn initialize_falls_back_to_latest_version() {
+        let r = resp(
+            r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+        );
+        assert_eq!(
+            r.get("result")
+                .and_then(|x| x.get("protocolVersion"))
+                .and_then(Json::as_str),
+            Some(LATEST_PROTOCOL_VERSION)
+        );
+    }
+
+    #[test]
+    fn notifications_get_no_response() {
+        assert!(route(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+        assert!(route(r#"{"jsonrpc":"2.0","method":"exit"}"#).is_none());
+        assert!(route(r#"{"jsonrpc":"2.0","method":"unknown/notification"}"#).is_none());
+        assert!(wants_exit(r#"{"jsonrpc":"2.0","method":"exit"}"#));
+        assert!(!wants_exit(r#"{"jsonrpc":"2.0","method":"ping"}"#));
+        assert!(!wants_exit("not json"));
+    }
+
+    #[test]
+    fn ping_and_shutdown_respond() {
+        let r = resp(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
+        assert_eq!(r.get("result").cloned(), Some(Json::Obj(vec![])));
+        let r = resp(r#"{"jsonrpc":"2.0","id":8,"method":"shutdown"}"#);
+        assert_eq!(r.get("result").cloned(), Some(Json::Null));
+    }
+
+    #[test]
+    fn null_id_is_echoed() {
+        let r = resp(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#);
+        assert_eq!(r.get("id").cloned(), Some(Json::Null));
+    }
+
+    #[test]
+    fn unknown_method_is_32601_with_matching_id() {
+        let r = resp(r#"{"jsonrpc":"2.0","id":42,"method":"nope"}"#);
+        assert_eq!(err_code(&r), -32601);
+        assert_eq!(r.get("id").cloned(), Some(Json::Num(42.0)));
+        let r = resp(r#"{"jsonrpc":"2.0","id":"xyz","method":"nope"}"#);
+        assert_eq!(err_code(&r), -32601);
+        assert_eq!(r.get("id").and_then(Json::as_str), Some("xyz"));
+    }
+
+    #[test]
+    fn malformed_messages_are_skipped() {
+        assert!(route("").is_none());
+        assert!(route("not json").is_none());
+        assert!(route("[1,2,3]").is_none());
+        assert!(route("null").is_none());
+        // A request object without a method is invalid, but has an id to answer.
+        let r = resp(r#"{"jsonrpc":"2.0","id":1}"#);
+        assert_eq!(err_code(&r), -32600);
+    }
+
+    // ---------------- tools ----------------
+
+    #[test]
+    fn tools_list_exposes_four_tools() {
+        let r = resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let tools = match r.get("result").and_then(|x| x.get("tools")) {
+            Some(Json::Arr(tools)) => tools,
+            _ => panic!("no tools array"),
+        };
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Json::as_str))
+            .collect();
+        assert_eq!(names, vec!["nova_run", "nova_check", "nova_test", "nova_doc"]);
+        for tool in tools {
+            assert!(tool
+                .get("description")
+                .and_then(Json::as_str)
+                .map(|d| !d.is_empty())
+                .unwrap_or(false));
+            assert_eq!(
+                tool.get("inputSchema")
+                    .and_then(|s| s.get("type"))
+                    .and_then(Json::as_str),
+                Some("object")
+            );
+        }
+        let check = tools
+            .iter()
+            .find(|t| t.get("name").and_then(Json::as_str) == Some("nova_check"))
+            .unwrap();
+        let required = match check.get("inputSchema").and_then(|s| s.get("required")) {
+            Some(Json::Arr(req)) => req.clone(),
+            _ => panic!("nova_check must require 'path'"),
+        };
+        assert_eq!(required, vec![jstr("path")]);
+    }
+
+    #[test]
+    fn nova_check_reports_counts_and_errors() {
+        let dir = tmp_dir("check");
+        let file = dir.join("ok.nova");
+        std::fs::write(&file, "fn add(a, b) { return a + b; }\nlet x = add(1, 2);\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+
+        let r = resp(&tool_request(
+            3,
+            "nova_check",
+            jobj(vec![("path", jstr(&path))]),
+        ));
+        assert!(!is_error(&r));
+        let text = content_text(&r);
+        assert!(text.starts_with("ok:"), "{}", text);
+        assert!(text.contains("chunk(s)") && text.contains("instruction(s)"), "{}", text);
+
+        let bad = dir.join("bad.nova");
+        std::fs::write(&bad, "let x = ;").unwrap();
+        let r = resp(&tool_request(
+            4,
+            "nova_check",
+            jobj(vec![("path", jstr(&bad.to_string_lossy()))]),
+        ));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("error:"));
+
+        let r = resp(&tool_request(
+            5,
+            "nova_check",
+            jobj(vec![("path", jstr(&dir.join("missing.nova").to_string_lossy()))]),
+        ));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("cannot read"));
+
+        let r = resp(&tool_request(6, "nova_check", jobj(vec![])));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("missing required 'path'"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nova_run_validates_arguments() {
+        let r = resp(&tool_request(7, "nova_run", jobj(vec![])));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("pass 'source'"));
+
+        let r = resp(&tool_request(
+            8,
+            "nova_run",
+            jobj(vec![("source", jstr("let x = 1;")), ("path", jstr("x.nova"))]),
+        ));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("only one"));
+
+        let r = resp(&tool_request(9, "nova_run", jobj(vec![("source", Json::Num(5.0))])));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("must be a string"));
+    }
+
+    #[test]
+    fn nova_run_reports_compile_errors() {
+        // Unit tests run under the test harness, so `nova_run` takes the
+        // in-process path and never spawns a child process.
+        let r = resp(&tool_request(
+            10,
+            "nova_run",
+            jobj(vec![("source", jstr("let x = ;"))]),
+        ));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("error:"));
+    }
+
+    #[test]
+    fn nova_run_executes_inline_source() {
+        let r = resp(&tool_request(
+            11,
+            "nova_run",
+            jobj(vec![("source", jstr("let a = 40 + 2;"))]),
+        ));
+        assert!(!is_error(&r), "{}", content_text(&r));
+    }
+
+    #[test]
+    fn unknown_tool_is_a_tool_error() {
+        let r = resp(&tool_request(12, "nope", jobj(vec![])));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("unknown tool 'nope'"));
+    }
+
+    #[test]
+    fn tools_call_requires_a_tool_name() {
+        let r = resp(r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{}}"#);
+        assert_eq!(err_code(&r), -32602);
+        let r = resp(r#"{"jsonrpc":"2.0","id":14,"method":"tools/call"}"#);
+        assert_eq!(err_code(&r), -32602);
+    }
+
+    #[test]
+    fn nova_doc_returns_builtin_json() {
+        let r = resp(&tool_request(15, "nova_doc", jobj(vec![])));
+        assert!(!is_error(&r));
+        let text = content_text(&r);
+        let docs = parse_json(&text).expect("nova_doc must return JSON");
+        assert!(matches!(docs, Json::Arr(ref items) if !items.is_empty()));
+    }
+
+    // ---------------- framing ----------------
+
+    #[test]
+    fn framing_roundtrip() {
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, body).unwrap();
+        let expected = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+        assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
+
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(bytes));
+        match read_frame(&mut reader) {
+            Frame::Body(decoded) => assert_eq!(decoded, body),
+            _ => panic!("expected a body"),
+        }
+        assert!(matches!(read_frame(&mut reader), Frame::Eof));
+    }
+
+    #[test]
+    fn framing_reads_consecutive_messages() {
+        let first = r#"{"a":1}"#;
+        let second = r#"{"b":2}"#;
+        let input = format!(
+            "Content-Length: {}\r\n\r\n{}Content-Length: {}\r\n\r\n{}",
+            first.len(),
+            first,
+            second.len(),
+            second
+        );
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(input.into_bytes()));
+        match read_frame(&mut reader) {
+            Frame::Body(body) => assert_eq!(body, first),
+            _ => panic!("expected the first body"),
+        }
+        match read_frame(&mut reader) {
+            Frame::Body(body) => assert_eq!(body, second),
+            _ => panic!("expected the second body"),
+        }
+        assert!(matches!(read_frame(&mut reader), Frame::Eof));
+    }
+
+    #[test]
+    fn framing_skips_junk_lines_and_keeps_sync() {
+        let body = r#"{"ok":true}"#;
+        let framed = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+        let input = format!("PASS some_test (1 ms)\r\n\r\n{}", framed);
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(input.into_bytes()));
+        match read_frame(&mut reader) {
+            Frame::Body(decoded) => assert_eq!(decoded, body),
+            _ => panic!("expected the framed body after junk"),
+        }
+    }
+
+    #[test]
+    fn framing_accepts_newline_delimited_json() {
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(
+            format!("{}\n", body).into_bytes(),
+        ));
+        match read_frame(&mut reader) {
+            Frame::Body(decoded) => assert_eq!(decoded, body),
+            _ => panic!("expected a newline-delimited body"),
+        }
+    }
+
+    #[test]
+    fn framing_handles_bad_content_length() {
+        let input = "Content-Length: nope\r\n\r\n";
+        let mut reader = std::io::BufReader::new(input.as_bytes());
+        assert!(matches!(read_frame(&mut reader), Frame::Skip));
+    }
+}

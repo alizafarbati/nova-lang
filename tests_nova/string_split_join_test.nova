@@ -1,0 +1,23 @@
+// String builtins: split, join.
+assert(split("a,b,c", ",") == ["a", "b", "c"]);
+assert(split("a,b,,c", ",") == ["a", "b", "", "c"], "empty fields are kept");
+assert(split("a  b c", " ") == ["a", "", "b", "c"]);
+assert(split("a--b--c", "--") == ["a", "b", "c"], "multi-char separator");
+assert(split("abc", "x") == ["abc"], "no separator -> single element");
+assert(split("", ",") == [""], "empty string splits to one empty field");
+assert(len(split("", ",")) == 1);
+assert(split(",", ",") == ["", ""], "leading/trailing empties kept");
+assert(len(split(",", ",")) == 2);
+assert(split("a\nb\nc", "\n") == ["a", "b", "c"]);
+assert(len(split("one two three four", " ")) == 4);
+assert(type(split("a b", " ")) == "array");
+
+assert(join(["a", "b", "c"], ", ") == "a, b, c");
+assert(join(["a", "b"], "") == "ab");
+assert(join([], ",") == "", "join of empty array is empty string");
+assert(join([1, 2, 3], "-") == "1-2-3", "elements render via display()");
+assert(join([1, [2, 3], true, nil], "|") == "1|[2, 3]|true|nil");
+assert(join(["single"], ",") == "single");
+assert(join(split("a,b,c", ","), ";") == "a;b;c", "split/join round-trip");
+assert(type(join([], ",")) == "string");
+assert(len(join(["x", "y"], "--")) == 4);

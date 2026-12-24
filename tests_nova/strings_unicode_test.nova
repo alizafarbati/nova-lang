@@ -1,0 +1,43 @@
+// Unicode strings: char-based len, indexing, iteration, slice, ord/chr.
+let s = "héllo";
+assert(len(s) == 5, "len counts chars, not bytes");
+assert(s[1] == "é");
+assert(s[0] == "h");
+assert(s[-1] == "o");
+assert(chars(s) == ["h", "é", "l", "l", "o"]);
+assert(slice(s, 0, 2) == "hé");
+assert(slice(s, 1, 3) == "él");
+assert(substr(s, 1, 1) == "é");
+assert(reverse(s) == "olléh");
+assert(upper(s) == "HÉLLO");
+assert(lower("HÉLLO") == "héllo");
+assert(index_of(s, "l") == 2, "index is a char index");
+assert(index_of(s, "é") == 1);
+let cnt = 0;
+for ch in s {
+    cnt += 1;
+}
+assert(cnt == 5);
+let out = "";
+for ch in "hé" {
+    out = out + "[" + ch + "]";
+}
+assert(out == "[h][é]");
+assert(ord("é") == 233);
+assert(chr(233) == "é");
+assert(ord("€") == 8364);
+assert(chr(8364) == "€");
+assert(len("€") == 1);
+assert(len("𝄞") == 1, "astral plane chars count as one");
+assert(chars("aé€") == ["a", "é", "€"]);
+assert(join(chars("aé€"), "-") == "a-é-€");
+assert(len("日本語") == 3);
+assert(reverse("日本語") == "語本日");
+assert(slice("日本語", 1) == "本語");
+assert("é" < "€", "ordered by code point");
+assert(len("héllo") == len("hello"));
+let acc = 0;
+for ch in "€é" {
+    acc += ord(ch);
+}
+assert(acc == 8364 + 233);

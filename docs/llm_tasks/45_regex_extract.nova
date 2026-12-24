@@ -1,0 +1,67 @@
+// Task 45 -- mine structured fields out of log lines and CSV-ish text with regexes.
+let log = [
+    "10.0.0.5 - - [12/Feb/2026] \"GET /index.html HTTP/1.1\" 200 512",
+    "10.0.0.7 - - [12/Feb/2026] \"POST /api/orders HTTP/1.1\" 201 128",
+    "10.0.0.5 - - [12/Feb/2026] \"GET /missing HTTP/1.1\" 404 0",
+    "192.168.1.9 - - [13/Feb/2026] \"GET /api/orders/7 HTTP/1.1\" 500 64",
+    "10.0.0.7 - - [13/Feb/2026] \"DELETE /api/orders/7 HTTP/1.1\" 204 0",
+    "garbage line without fields"
+];
+
+let pat = "^([0-9.]+) .*\"([A-Z]+) ([^ ]+) HTTP/[0-9.]+\" ([0-9]+) ([0-9]+)$";
+
+fn status_class(code) {
+    return match code / 100 {
+        2 => "ok",
+        3 => "redirect",
+        4 => "client",
+        5 => "server",
+        _ => "other",
+    };
+}
+
+let requests = [];
+let unparsed = 0;
+for line in log {
+    let g = re_groups(pat, line);
+    if g == nil {
+        unparsed += 1;
+        print("unparsed: " + truncate(line, 30));
+    } else {
+        push(requests, {"ip": g[1], "method": g[2], "path": g[3], "status": int(g[4]), "size": int(g[5])});
+    }
+}
+
+print("parsed = " + str(len(requests)) + ", unparsed = " + str(unparsed));
+for r in requests {
+    print("  " + pad_right(r["ip"], 13) + pad_right(r["method"], 7) + pad_right(r["path"], 16) + str(r["status"]) + " " + status_class(r["status"]));
+}
+
+let classes = {};
+let bytes_out = 0;
+for r in requests {
+    let c = status_class(r["status"]);
+    classes[c] = has(classes, c) ? classes[c] + 1 : 1;
+    bytes_out += r["size"];
+}
+print("classes = " + str(classes) + ", bytes = " + str(bytes_out));
+
+let errors = filter(requests, fn(r) { r["status"] >= 400 });
+print("error paths = " + str(map(errors, fn(r) { r["path"] })));
+
+let per_ip = {};
+for r in requests {
+    per_ip[r["ip"]] = has(per_ip, r["ip"]) ? per_ip[r["ip"]] + 1 : 1;
+}
+print("per ip = " + str(per_ip));
+
+// text surgery
+print(re_replace("([0-9]{2})/([A-Za-z]{3})/([0-9]{4})", "on 12/Feb/2026 and 03/Mar/2026", "$3-$2-$1"));
+print(re_split("[,;]\\s*", "id, name; qty , price"));
+print(re_replace("([\\w.]+)@([\\w.]+)", "ada@nova.dev, ops@example.com", "$1@[redacted]"));
+print(re_find_all("[0-9]+", "a1b22c333"));
+
+let versions = ["0.6.0", "1.2", "10.20.30", "v0.6"];
+for v in versions {
+    print("  " + pad_right(v, 9) + " valid = " + str(re_match("^[0-9]+\\.[0-9]+\\.[0-9]+$", v)));
+}

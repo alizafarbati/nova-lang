@@ -1,0 +1,825 @@
+//! Nova CLI — run, check, ast, disasm, explain, repl, fmt, test, build, doc, gen-guide, bench, cc, lsp, mcp.
+
+mod ast;
+mod benchcmd;
+mod builtins;
+mod builtins_crypto;
+mod builtins_encode;
+mod builtins_io;
+mod builtins_json;
+mod builtins_map;
+mod builtins_mathx;
+mod builtins_re;
+mod builtins_fmtx;
+mod builtins_path;
+mod builtins_time;
+mod builtins_system;
+mod builtins_bits;
+mod builtins_net;
+mod builtins_misc;
+mod builtins_http;
+mod builtins_threads;
+mod builtins_zip;
+mod bytecode;
+mod capabilities;
+mod codegen_c;
+mod codegen_wasm;
+mod compiler;
+mod dap;
+mod diagnostics;
+mod docgen;
+mod fmt;
+mod lexer;
+mod lsp;
+mod mcp;
+mod modules;
+mod optimizer;
+mod parser;
+mod pkg;
+mod repl;
+mod serialize;
+mod testrunner;
+mod value;
+mod vm;
+
+use std::env;
+use std::fs;
+use std::process::exit;
+use std::time::{Duration, Instant};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn print_usage() {
+    println!("nova {} — small scripting language + bytecode VM", VERSION);
+    println!();
+    println!("USAGE:");
+    println!("  nova run [flags] <file>    compile and run a .nova program (or a .novac bytecode file)");
+    println!("      flags: --json  --coverage  --limit-ops N  --timeout MS  --sandbox  --allow-fs  --allow-net");
+    println!("  nova profile <file>        run once and print the hottest source lines (top 20) + total ops");
+    println!("  nova check [--json] <file.nova>  parse + compile + optimize only");
+    println!("  nova ast <file.nova>       print the parsed AST");
+    println!("  nova disasm [--json] <file>      dump bytecode (.nova or .novac)");
+    println!("  nova explain <CODE>        describe a diagnostic error code");
+    println!("  nova build <file.nova> [-o out.novac]  compile to bytecode file");
+    println!("  nova fmt [--check] <file.nova>         format source");
+    println!("  nova test [dir|file] [--json]          run *_test.nova files");
+    println!("      flags: --json  --coverage  --filter S  --list  --fail-fast");
+    println!("  nova bench [pattern] [--runs N] [--json]  time bench/**/*.nova");
+    println!("  nova cc <file.nova> [-o out.exe] [--emit-c]  transpile to C99 and build a native exe (gcc)");
+    println!("  nova wasm <file.nova> [-o out.wasm]  compile to a WASI WebAssembly module");
+    println!("  nova lsp                   language server over stdio (LSP 3.17 subset)");
+    println!("  nova mcp                   MCP server over stdio");
+    println!("  nova repl                  interactive session");
+    println!("  nova doc [--json|--html] [-o file]   builtin documentation");
+    println!("  nova gen-guide [--html] [-o file]    regenerate the guide");
+    println!("  nova version               print version");
+    println!("  nova <file>                shorthand for `nova run <file>`");
+}
+
+fn read_file(path: &str) -> String {
+    match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read '{}': {}", path, e);
+            exit(1);
+        }
+    }
+}
+
+fn read_file_res(path: &str) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path, e))
+}
+
+fn base_of(path: &str) -> &std::path::Path {
+    std::path::Path::new(path)
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+}
+
+fn compile_source(src: &str, base: &std::path::Path) -> Result<bytecode::Program, String> {
+    let tokens = lexer::lex(src)?;
+    let stmts = parser::parse_program(tokens)?;
+    let stmts = modules::expand(stmts, base)?;
+    let mut program = compiler::compile(&stmts)?;
+    if env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
+        optimizer::optimize(&mut program);
+    }
+    Ok(program)
+}
+
+fn is_bytecode_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".novac")
+}
+
+// ---------------------------------------------------------------------------
+// run: flags, capabilities, VM limits, optional JSON envelope
+// ---------------------------------------------------------------------------
+
+/// Options parsed from the arguments after `run`.
+#[derive(Default)]
+struct RunOpts {
+    json: bool,
+    /// Record line coverage and print the per-line table.
+    coverage: bool,
+    /// Record line coverage and print the hottest lines.
+    profile: bool,
+    limit_ops: Option<u64>,
+    timeout_ms: Option<u64>,
+    sandbox: bool,
+    allow_fs: bool,
+    allow_net: bool,
+    file: String,
+    /// Everything after the file, handed to the `args()` builtin.
+    script_args: Vec<String>,
+}
+
+fn parse_u64(flag: &str, v: &str) -> Result<u64, String> {
+    v.parse::<u64>()
+        .map_err(|_| format!("invalid value for {}: '{}'", flag, v))
+}
+
+/// Parse `[--json] [--limit-ops N] [--timeout MS] [--sandbox|--allow-fs|--allow-net] <file> [args...]`.
+/// Flags must precede the file; everything after the file is a script argument.
+fn parse_run_args(rest: &[String]) -> Result<RunOpts, String> {
+    let mut opts = RunOpts::default();
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if !opts.file.is_empty() {
+            opts.script_args.push(a.clone());
+            i += 1;
+            continue;
+        }
+        match a.as_str() {
+            "--json" => opts.json = true,
+            "--coverage" => opts.coverage = true,
+            "--sandbox" => opts.sandbox = true,
+            "--allow-fs" => opts.allow_fs = true,
+            "--allow-net" => opts.allow_net = true,
+            "--limit-ops" => {
+                i += 1;
+                let v = rest.get(i).ok_or("--limit-ops requires a value")?;
+                opts.limit_ops = Some(parse_u64("--limit-ops", v)?);
+            }
+            "--timeout" => {
+                i += 1;
+                let v = rest.get(i).ok_or("--timeout requires a value")?;
+                opts.timeout_ms = Some(parse_u64("--timeout", v)?);
+            }
+            "--" => {
+                // End of flags: the next token is the file, the rest script args.
+                i += 1;
+                if let Some(f) = rest.get(i) {
+                    opts.file = f.clone();
+                }
+            }
+            _ if a.starts_with("--limit-ops=") => {
+                opts.limit_ops =
+                    Some(parse_u64("--limit-ops", &a["--limit-ops=".len()..])?);
+            }
+            _ if a.starts_with("--timeout=") => {
+                opts.timeout_ms = Some(parse_u64("--timeout", &a["--timeout=".len()..])?);
+            }
+            _ if a.starts_with("--") || (a.starts_with('-') && a.len() > 1) => {
+                return Err(format!("unknown flag '{}'", a));
+            }
+            _ => opts.file = a.clone(),
+        }
+        i += 1;
+    }
+    if opts.file.is_empty() {
+        return Err(
+            "usage: nova run [--json] [--coverage] [--limit-ops N] [--timeout MS] [--sandbox|--allow-fs|--allow-net] <file>"
+                .to_string(),
+        );
+    }
+    Ok(opts)
+}
+
+/// Apply the capability flags for this run. `--sandbox` drops to no access;
+/// explicit `--allow-fs` / `--allow-net` re-enable the named capability.
+fn apply_caps(opts: &RunOpts) {
+    if !(opts.sandbox || opts.allow_fs || opts.allow_net) {
+        return;
+    }
+    let mut caps = capabilities::get();
+    if opts.sandbox {
+        caps = capabilities::Caps {
+            fs: false,
+            net: false,
+        };
+    }
+    if opts.allow_fs {
+        caps.fs = true;
+    }
+    if opts.allow_net {
+        caps.net = true;
+    }
+    capabilities::set(caps);
+}
+
+/// A VM configured from the run flags (op budget / wall-clock deadline).
+fn vm_for(opts: &RunOpts) -> vm::VM {
+    let mut machine = vm::VM::new();
+    if let Some(n) = opts.limit_ops {
+        machine.set_op_limit(Some(n));
+    }
+    if let Some(ms) = opts.timeout_ms {
+        if let Some(deadline) = Instant::now().checked_add(Duration::from_millis(ms)) {
+            machine.set_deadline(Some(deadline));
+        }
+    }
+    machine
+}
+
+/// Print the `nova run --coverage` text report: the per-line table for the
+/// entry chunk plus the file-wide summary.
+fn print_coverage_text(program: &bytecode::Program) {
+    let main = &program.chunks[0];
+    print!("{}", vm::coverage::render_line_table(&main.name, &main.lines));
+    println!("{}", vm::coverage::summary_text());
+}
+
+/// JSON variant of the coverage report: one object with the summary and the
+/// entry chunk's per-line counts (`count: null` = never executed).
+fn print_coverage_json(program: &bytecode::Program) {
+    let main = &program.chunks[0];
+    let mut rows: Vec<String> = Vec::new();
+    for (line, count) in vm::coverage::line_counts(&main.name, &main.lines) {
+        if count > 0 {
+            rows.push(format!("{{\"line\":{},\"count\":{}}}", line, count));
+        } else {
+            rows.push(format!("{{\"line\":{},\"count\":null}}", line));
+        }
+    }
+    let (c, t) = vm::coverage::summary();
+    println!(
+        "{{\"ok\":true,\"covered\":{},\"total\":{},\"percent\":{:.3},\"lines\":[{}]}}",
+        c,
+        t,
+        vm::coverage::pct(c, t),
+        rows.join(",")
+    );
+}
+
+fn run_path_opts(path: &str, opts: &RunOpts) -> Result<(), String> {
+    let (program, source) = if is_bytecode_path(path) {
+        (serialize::decode_file(path)?, None)
+    } else {
+        let src = read_file_res(path)?;
+        let program = compile_source(&src, base_of(path))?;
+        (program, Some(src))
+    };
+    let instrumented = opts.coverage || opts.profile;
+    let mut machine = vm_for(opts);
+    if instrumented {
+        vm::coverage::reset();
+        vm::coverage::enable();
+    }
+    let result = machine.run_program(&program);
+    if instrumented {
+        vm::coverage::disable();
+        if opts.profile {
+            print!(
+                "{}",
+                vm::coverage::render_profile(20, source.as_deref(), machine.ops_executed())
+            );
+        } else if opts.json {
+            // JSON mode keeps a single object on stdout: on error the usual
+            // envelope is printed by `report_run` instead.
+            if result.is_ok() {
+                print_coverage_json(&program);
+            }
+        } else {
+            print_coverage_text(&program);
+        }
+        vm::coverage::reset();
+    }
+    result
+}
+
+/// Report a `run` outcome. In JSON mode stdout gets one envelope line
+/// (`{"ok":true}` / `{"ok":false,"error":{...}}`); exit codes are unchanged.
+fn report_run(result: Result<(), String>, json: bool) -> i32 {
+    match result {
+        Ok(()) => {
+            if json {
+                println!("{{\"ok\":true}}");
+            }
+            0
+        }
+        Err(e) => {
+            if json {
+                println!("{}", error_envelope(&e));
+            } else {
+                eprintln!("error: {}", e);
+            }
+            1
+        }
+    }
+}
+
+/// [`report_run`] for a parsed `run`: with `--coverage --json` the coverage
+/// object already carries `"ok":true`, so success prints nothing extra and
+/// stdout stays a single JSON object.
+fn report_run_opts(result: Result<(), String>, opts: &RunOpts) -> i32 {
+    if opts.coverage && opts.json && result.is_ok() {
+        return 0;
+    }
+    report_run(result, opts.json)
+}
+
+fn run_path(path: &str) -> i32 {
+    report_run(run_path_opts(path, &RunOpts::default()), false)
+}
+
+fn load_for_inspection(path: &str) -> Result<bytecode::Program, String> {
+    if is_bytecode_path(path) {
+        serialize::decode_file(path)
+    } else {
+        let src = read_file_res(path)?;
+        compile_source(&src, base_of(path))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Failure envelope shared by the JSON modes: the `error` member is the
+/// diagnostics module's own single-line JSON object.
+fn error_envelope(message: &str) -> String {
+    format!(
+        "{{\"ok\":false,\"error\":{}}}",
+        diagnostics::error_json(message)
+    )
+}
+
+/// Mnemonic of an opcode: the Debug form with its operands stripped
+/// (`Const(3)` -> `Const`, `MakeClosure(1, 2)` -> `MakeClosure`).
+fn op_mnemonic(op: &bytecode::Op) -> String {
+    let debug = format!("{:?}", op);
+    debug.split('(').next().unwrap_or("?").to_string()
+}
+
+fn disasm_json(program: &bytecode::Program) -> String {
+    let mut chunks: Vec<String> = Vec::with_capacity(program.chunks.len());
+    for ch in &program.chunks {
+        let mut code: Vec<String> = Vec::with_capacity(ch.code.len());
+        for (ip, op) in ch.code.iter().enumerate() {
+            let line = ch.lines.get(ip).copied().unwrap_or(0);
+            code.push(format!(
+                "{{\"ip\":{},\"op\":\"{}\",\"line\":{}}}",
+                ip,
+                json_escape(&op_mnemonic(op)),
+                line
+            ));
+        }
+        chunks.push(format!(
+            "{{\"name\":\"{}\",\"arity\":{},\"nlocals\":{},\"code\":[{}]}}",
+            json_escape(&ch.name),
+            ch.arity,
+            ch.nlocals,
+            code.join(",")
+        ));
+    }
+    format!("{{\"chunks\":[{}]}}", chunks.join(","))
+}
+
+// ---------------------------------------------------------------------------
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        print_usage();
+        exit(1);
+    }
+
+    // User arguments for the `args()` builtin: everything after the script.
+    // `run` sets this itself once the file position is known (flags may come
+    // first); every other command passes its own trailing arguments.
+    if args[1] != "run" {
+        builtins_io::set_argv(args.iter().skip(2).cloned().collect());
+    }
+
+    let code = match args[1].as_str() {
+        "run" => match parse_run_args(&args[2..]) {
+            Ok(opts) => {
+                builtins_io::set_argv(opts.script_args.clone());
+                apply_caps(&opts);
+                let result = run_path_opts(&opts.file, &opts);
+                report_run_opts(result, &opts)
+            }
+            Err(e) => report_run(Err(e), args[2..].iter().any(|a| a == "--json")),
+        },
+        "profile" => {
+            let Some(path) = args.get(2) else {
+                eprintln!("usage: nova profile <file>");
+                exit(1);
+            };
+            let opts = RunOpts {
+                profile: true,
+                file: path.clone(),
+                ..RunOpts::default()
+            };
+            report_run(run_path_opts(path, &opts), false)
+        }
+        "check" => {
+            let json = args.iter().any(|a| a == "--json");
+            let Some(path) = args[2..].iter().find(|a| !a.starts_with("--")) else {
+                eprintln!("usage: nova check [--json] <file.nova>");
+                exit(1);
+            };
+            match read_file_res(path).and_then(|src| compile_source(&src, base_of(path))) {
+                Ok(program) => {
+                    let ins: usize = program.chunks.iter().map(|c| c.code.len()).sum();
+                    if json {
+                        println!(
+                            "{{\"ok\":true,\"chunks\":{},\"functions\":{},\"instructions\":{}}}",
+                            program.chunks.len(),
+                            program.functions.len(),
+                            ins
+                        );
+                    } else {
+                        println!(
+                            "ok: {} chunk(s), {} function(s), {} instruction(s)",
+                            program.chunks.len(),
+                            program.functions.len(),
+                            ins
+                        );
+                    }
+                    0
+                }
+                Err(e) => {
+                    if json {
+                        println!("{}", error_envelope(&e));
+                    } else {
+                        eprintln!("error: {}", e);
+                    }
+                    1
+                }
+            }
+        }
+        "ast" => {
+            let Some(path) = args.get(2) else {
+                eprintln!("usage: nova ast <file.nova>");
+                exit(1);
+            };
+            let src = read_file(path);
+            match lexer::lex(&src).and_then(parser::parse_program) {
+                Ok(stmts) => {
+                    println!("{:#?}", stmts);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    1
+                }
+            }
+        }
+        "disasm" => {
+            let json = args.iter().any(|a| a == "--json");
+            let Some(path) = args[2..].iter().find(|a| !a.starts_with("--")) else {
+                eprintln!("usage: nova disasm [--json] <file>");
+                exit(1);
+            };
+            match load_for_inspection(path) {
+                Ok(program) => {
+                    if json {
+                        println!("{}", disasm_json(&program));
+                    } else {
+                        print!("{}", bytecode::disassemble(&program));
+                    }
+                    0
+                }
+                Err(e) => {
+                    if json {
+                        println!("{}", error_envelope(&e));
+                    } else {
+                        eprintln!("error: {}", e);
+                    }
+                    1
+                }
+            }
+        }
+        "explain" => {
+            let Some(code_arg) = args.get(2) else {
+                println!("known error codes ({}):", diagnostics::codes().len());
+                for (code, title) in diagnostics::codes() {
+                    println!("  {}  {}", code, title);
+                }
+                exit(1);
+            };
+            match diagnostics::explain(code_arg) {
+                Some(text) => {
+                    println!("{}", text);
+                    0
+                }
+                None => {
+                    eprintln!("unknown error code: {}", code_arg);
+                    1
+                }
+            }
+        }
+        "mcp" => mcp::run(),
+        "dap" => dap::run(),
+        "pkg" => pkg::run(&args[2..]),
+        "build" => {
+            if args.len() < 3 {
+                eprintln!("usage: nova build <file.nova> [-o out.novac]");
+                exit(1);
+            }
+            let src = read_file(&args[2]);
+            let program = match compile_source(&src, base_of(&args[2])) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    exit(1);
+                }
+            };
+            let mut out = if args[2].to_ascii_lowercase().ends_with(".nova") {
+                format!("{}.novac", &args[2][..args[2].len() - 5])
+            } else {
+                format!("{}.novac", args[2])
+            };
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "-o" && i + 1 < args.len() {
+                    out = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            match serialize::encode_file(&program, &out) {
+                Ok(()) => {
+                    let sz = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                    println!("built {} ({} bytes)", out, sz);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    1
+                }
+            }
+        }
+        "fmt" => {
+            let mut check = false;
+            let mut file: Option<String> = None;
+            for a in &args[2..] {
+                if a == "--check" {
+                    check = true;
+                } else if file.is_none() {
+                    file = Some(a.clone());
+                }
+            }
+            let Some(path) = file else {
+                eprintln!("usage: nova fmt [--check] <file.nova>");
+                exit(1);
+            };
+            let src = read_file(&path);
+            match fmt::format_source(&src) {
+                Ok(formatted) => {
+                    if check {
+                        if formatted == src {
+                            0
+                        } else {
+                            eprintln!("{}: not formatted", path);
+                            1
+                        }
+                    } else {
+                        print!("{}", formatted);
+                        0
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    1
+                }
+            }
+        }
+        "test" => {
+            let json = args.iter().any(|a| a == "--json");
+            let coverage = args.iter().any(|a| a == "--coverage");
+            let target = args
+                .get(2)
+                .map(|s| s.as_str())
+                .filter(|s| !s.starts_with("--"));
+            testrunner::run_cli(target, json, coverage)
+        }
+        "doc" => {
+            let html = args.iter().any(|a| a == "--html");
+            let json = args.iter().any(|a| a == "--json");
+            let out = args
+                .iter()
+                .position(|a| a == "-o")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            if html {
+                let page = docgen::builtins_html();
+                match out {
+                    Some(path) => match fs::write(&path, page) {
+                        Ok(()) => {
+                            println!("wrote {}", path);
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            1
+                        }
+                    },
+                    None => {
+                        print!("{}", page);
+                        0
+                    }
+                }
+            } else if json {
+                println!("{}", docgen::builtins_json());
+                0
+            } else {
+                print!("{}", docgen::guide_markdown());
+                0
+            }
+        }
+        "gen-guide" => {
+            let html = args.iter().any(|a| a == "--html");
+            let out = args
+                .iter()
+                .position(|a| a == "-o")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            let page = if html {
+                docgen::guide_html()
+            } else {
+                docgen::guide_markdown()
+            };
+            match out {
+                Some(path) => match fs::write(&path, page) {
+                    Ok(()) => {
+                        println!("wrote {}", path);
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        1
+                    }
+                },
+                None => {
+                    print!("{}", page);
+                    0
+                }
+            }
+        }
+        "wasm" => {
+            let Some(path) = args.get(2) else {
+                eprintln!("usage: nova wasm <file.nova> [-o out.wasm]");
+                exit(1);
+            };
+            let program = match load_for_inspection(path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    exit(1);
+                }
+            };
+            match codegen_wasm::compile_to_wasm(&program, path) {
+                Ok(bytes) => {
+                    let out = args
+                        .iter()
+                        .position(|a| a == "-o")
+                        .and_then(|i| args.get(i + 1))
+                        .cloned()
+                        .unwrap_or_else(|| format!("{}.wasm", path.trim_end_matches(".nova")));
+                    match fs::write(&out, &bytes) {
+                        Ok(()) => {
+                            println!("wasm: wrote {} ({} bytes)", out, bytes.len());
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("error: cannot write '{}': {}", out, e);
+                            1
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    1
+                }
+            }
+        }
+        "bench" => benchcmd::run(&args[2..]),
+        "lsp" => lsp::run(),
+        "cc" => {
+            if args.len() < 3 {
+                eprintln!("usage: nova cc <file.nova> [-o out.exe] [--emit-c]");
+                exit(1);
+            }
+            let src = read_file(&args[2]);
+            let stmts = match lexer::lex(&src).and_then(parser::parse_program) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    exit(1);
+                }
+            };
+            let stmts = match modules::expand(stmts, base_of(&args[2])) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    exit(1);
+                }
+            };
+            let c_src = match codegen_c::compile_to_c(&stmts, &args[2]) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    exit(1);
+                }
+            };
+            let mut out: Option<String> = None;
+            let mut emit_c = false;
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "-o" && i + 1 < args.len() {
+                    out = Some(args[i + 1].clone());
+                    i += 2;
+                } else if args[i] == "--emit-c" {
+                    emit_c = true;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+            let src_path = &args[2];
+            let stem = if src_path.to_ascii_lowercase().ends_with(".nova") {
+                &src_path[..src_path.len() - 5]
+            } else {
+                src_path.as_str()
+            };
+            let c_path = format!("{}.c", stem);
+            if let Err(e) = fs::write(&c_path, &c_src) {
+                eprintln!("error: cannot write '{}': {}", c_path, e);
+                exit(1);
+            }
+            if emit_c {
+                println!("cc: wrote {}", c_path);
+                0
+            } else {
+                let exe = out.unwrap_or_else(|| format!("{}.exe", stem));
+                let gcc = std::process::Command::new("gcc")
+                    .arg("-O2")
+                    .arg("-std=c99")
+                    .arg("-o")
+                    .arg(&exe)
+                    .arg(&c_path)
+                    .arg("-lm")
+                    .output();
+                match gcc {
+                    Ok(o) if o.status.success() => {
+                        println!("cc: built {}", exe);
+                        0
+                    }
+                    Ok(o) => {
+                        eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+                        eprintln!("error: gcc failed (exit {:?})", o.status.code());
+                        1
+                    }
+                    Err(e) => {
+                        eprintln!("error: failed to run gcc: {}", e);
+                        1
+                    }
+                }
+            }
+        }
+        "repl" => repl::run(),
+        "version" | "--version" | "-V" => {
+            println!("nova {}", VERSION);
+            0
+        }
+        "help" | "--help" | "-h" => {
+            print_usage();
+            0
+        }
+        path => run_path(path),
+    };
+
+    if code != 0 {
+        exit(code);
+    }
+}

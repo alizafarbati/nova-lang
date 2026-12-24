@@ -1,0 +1,55 @@
+// Task 57 -- bit packing: RGB in one int, a settings bitfield and the bits builtins.
+const HEX = "0123456789abcdef";
+
+fn to_hex(n, width) {
+    let out = "";
+    let v = n;
+    for i in 0..width {
+        out = HEX[v & 15] + out;
+        v = v >> 4;
+    }
+    return out;
+}
+
+fn pack_rgb(r, g, b) {
+    return (r << 16) | (g << 8) | b;
+}
+
+fn unpack_rgb(v) {
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+
+let colors = [
+    ["navy", pack_rgb(0, 0, 128)],
+    ["gold", pack_rgb(255, 200, 0)],
+    ["teal", pack_rgb(18, 128, 128)]
+];
+for pair in colors {
+    let [r, g, b] = unpack_rgb(pair[1]);
+    print(pad_right(pair[0], 6) + "0x" + to_hex(pair[1], 6) + "  rgb(" + str(r) + ", " + str(g) + ", " + str(b) + ")");
+}
+
+const OPT_VERBOSE = 1 << 0;
+const OPT_DRY = 1 << 1;
+const OPT_FORCE = 1 << 2;
+const OPT_JSON = 1 << 3;
+
+let opts = 0;
+opts = bit_set(opts, 0, true);
+opts = bit_set(opts, 2, true);
+print("");
+print("opts    = " + str(opts) + " [" + to_hex(opts, 2) + "]");
+print("verbose = " + str(bit_get(opts, 0)) + " force = " + str(bit_get(opts, 2)) + " json = " + str(bit_get(opts, 3)));
+opts = bit_clear(opts, 2);
+opts = bit_set(opts, 3, true);
+print("opts    = " + str(opts) + " [" + to_hex(opts, 2) + "]");
+print("named   = " + str((opts & OPT_VERBOSE) != 0) + " " + str((opts & OPT_FORCE) != 0) + " " + str((opts & OPT_JSON) != 0));
+
+print("");
+let word = 3735928559;              // 0xdeadbeef
+print("word    = 0x" + to_hex(word, 8) + " popcount=" + str(popcount(word)) + " bit_length=" + str(bit_length(word)));
+print("leading = " + str(clz(word)) + " trailing = " + str(ctz(word)));
+print("rotl 8  = 0x" + to_hex(rotl(word, 8), 8) + " rotr 8 = 0x" + to_hex(rotr(word, 8), 8));
+print("swap    = 0x" + to_hex(swap_bytes(72623859790382856), 16));    // 0x0102030405060708
+print("reverse = 0x" + to_hex(reverse_bits(1), 16));
+print("mask    = 0x" + to_hex((1 << 40) - 1, 10));

@@ -1,0 +1,544 @@
+==================
+comments
+==================
+
+// line comment
+/* block
+   comment */
+let x = 1; // trailing
+
+---
+
+(source_file
+  (line_comment)
+  (block_comment)
+  (let_statement
+    (identifier)
+    (integer))
+  (line_comment))
+
+==================
+numbers
+==================
+
+let a = 42;
+let b = 3.14;
+let c = 1e3;
+let d = 2.5E-2;
+let e = 1e+6;
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (integer))
+  (let_statement
+    (identifier)
+    (float))
+  (let_statement
+    (identifier)
+    (float))
+  (let_statement
+    (identifier)
+    (float))
+  (let_statement
+    (identifier)
+    (float)))
+
+==================
+strings and f-strings
+==================
+
+let s = "hi\n\"there\"";
+let f = f"x={x} sum={add(1, 2)}";
+let n = f"nested {f"{n}"}";
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (string
+      (escape_sequence)
+      (escape_sequence)
+      (escape_sequence)))
+  (let_statement
+    (identifier)
+    (f_string
+      (interpolation
+        (identifier))
+      (interpolation
+        (call_expression
+          (identifier)
+          (argument_list
+            (integer)
+            (integer))))))
+  (let_statement
+    (identifier)
+    (f_string
+      (interpolation
+        (f_string
+          (interpolation
+            (identifier)))))))
+
+==================
+booleans and nil
+==================
+
+let t = true; let f = false; let n = nil;
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (boolean))
+  (let_statement
+    (identifier)
+    (boolean))
+  (let_statement
+    (identifier)
+    (nil)))
+
+==================
+let and assignment
+==================
+
+let x = 1;
+x = 2;
+x += 1; x -= 1; x *= 2; x /= 2; x %= 3; x **= 2;
+m["k"] += 1;
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (identifier)
+    (integer))
+  (expression_statement
+    (index_expression
+      (identifier)
+      (string))
+    (integer)))
+
+==================
+if elif else
+==================
+
+if x > 100 {
+  a;
+} elif x == 0 {
+  b;
+} else if x < 0 {
+  c;
+} else {
+  d;
+}
+
+---
+
+(source_file
+  (if_statement
+    (comparison_expression
+      (identifier)
+      (integer))
+    (block
+      (expression_statement
+        (identifier)))
+    (equality_expression
+      (identifier)
+      (integer))
+    (block
+      (expression_statement
+        (identifier)))
+    (comparison_expression
+      (identifier)
+      (integer))
+    (block
+      (expression_statement
+        (identifier)))
+    (block
+      (expression_statement
+        (identifier)))))
+
+==================
+while loop for
+==================
+
+while cond { break; }
+loop { continue; }
+for v in 0..3 { print(v); }
+for i, v in items { print(i); }
+
+---
+
+(source_file
+  (while_statement
+    (identifier)
+    (block
+      (break_statement)))
+  (loop_statement
+    (block
+      (continue_statement)))
+  (for_statement
+    (identifier)
+    (range_expression
+      (integer)
+      (range_operator)
+      (integer))
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (argument_list
+            (identifier))))))
+  (for_statement
+    (identifier)
+    (identifier)
+    (identifier)
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (argument_list
+            (identifier)))))))
+
+==================
+fn declaration and lambda
+==================
+
+fn add(a, b,) {
+  return a + b;
+}
+let double = fn(n) { n * 2; };
+
+---
+
+(source_file
+  (fn_declaration
+    (identifier)
+    (parameter_list
+      (identifier)
+      (identifier))
+    (block
+      (return_statement
+        (additive_expression
+          (identifier)
+          (identifier)))))
+  (let_statement
+    (identifier)
+    (lambda_expression
+      (parameter_list
+        (identifier))
+      (block
+        (expression_statement
+          (multiplicative_expression
+            (identifier)
+            (integer)))))))
+
+==================
+match with pattern lists and guards
+==================
+
+let size = match len(a) {
+  0 => "empty",
+  1 | 2 => "small",
+  n if n > 2 => "big",
+  _ => "other",
+};
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (match_expression
+      (call_expression
+        (identifier)
+        (argument_list
+          (identifier)))
+      (match_arm
+        (match_pattern
+          (integer))
+        (string))
+      (match_arm
+        (match_pattern
+          (integer)
+          (integer))
+        (string))
+      (match_arm
+        (match_pattern
+          (identifier))
+        (match_guard
+          (comparison_expression
+            (identifier)
+            (integer)))
+        (string))
+      (match_arm
+        (match_pattern
+          (wildcard))
+        (string)))))
+
+==================
+struct declaration
+==================
+
+struct Point { x, y };
+struct Named { name = "anon", age };
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (struct_field
+      (identifier))
+    (struct_field
+      (identifier)))
+  (struct_declaration
+    (identifier)
+    (struct_field
+      (identifier)
+      (string))
+    (struct_field
+      (identifier))))
+
+==================
+try catch throw import
+==================
+
+import "lib/helper.nova";
+try {
+  risky();
+} catch e {
+  throw e;
+}
+
+---
+
+(source_file
+  (import_statement
+    (string))
+  (try_statement
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (argument_list))))
+    (identifier)
+    (block
+      (throw_statement
+        (identifier)))))
+
+==================
+operator precedence
+==================
+
+let a = 1 + 2 * 3 == 7 && b || c;
+let b = x | y ^ z & w;
+let c = 1 << 2 + 3;
+let d = -2 ** 2;
+let e = 2 ** 3 ** 2;
+let f = not a and b or c;
+let g = ~a;
+let h = p ? q : r ? s : u;
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (logical_or_expression
+      (logical_and_expression
+        (equality_expression
+          (additive_expression
+            (integer)
+            (multiplicative_expression
+              (integer)
+              (integer)))
+          (integer))
+        (identifier))
+      (identifier)))
+  (let_statement
+    (identifier)
+    (bitwise_or_expression
+      (identifier)
+      (bitwise_xor_expression
+        (identifier)
+        (bitwise_and_expression
+          (identifier)
+          (identifier)))))
+  (let_statement
+    (identifier)
+    (shift_expression
+      (integer)
+      (additive_expression
+        (integer)
+        (integer))))
+  (let_statement
+    (identifier)
+    (unary_expression
+      (power_expression
+        (integer)
+        (integer))))
+  (let_statement
+    (identifier)
+    (power_expression
+      (integer)
+      (power_expression
+        (integer)
+        (integer))))
+  (let_statement
+    (identifier)
+    (logical_or_expression
+      (logical_and_expression
+        (unary_expression
+          (identifier))
+        (identifier))
+      (identifier)))
+  (let_statement
+    (identifier)
+    (unary_expression
+      (identifier)))
+  (let_statement
+    (identifier)
+    (ternary_expression
+      (identifier)
+      (identifier)
+      (ternary_expression
+        (identifier)
+        (identifier)
+        (identifier)))))
+
+==================
+range expressions
+==================
+
+for v in 0..=3 { print(v); }
+let r = 1 + 1 .. 2 * 2;
+
+---
+
+(source_file
+  (for_statement
+    (identifier)
+    (range_expression
+      (integer)
+      (range_operator)
+      (integer))
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (argument_list
+            (identifier))))))
+  (let_statement
+    (identifier)
+    (range_expression
+      (additive_expression
+        (integer)
+        (integer))
+      (range_operator)
+      (multiplicative_expression
+        (integer)
+        (integer)))))
+
+==================
+map array index call field
+==================
+
+let m = {"k": 1, 2: "two", "list": [1, 2, 3,]};
+let v = m["k"];
+let w = m.k;
+let z = f(1, g(2),)[0] + arr[-1];
+
+---
+
+(source_file
+  (let_statement
+    (identifier)
+    (map
+      (map_entry
+        (string)
+        (integer))
+      (map_entry
+        (integer)
+        (string))
+      (map_entry
+        (string)
+        (array
+          (integer)
+          (integer)
+          (integer)))))
+  (let_statement
+    (identifier)
+    (index_expression
+      (identifier)
+      (string)))
+  (let_statement
+    (identifier)
+    (field_expression
+      (identifier)
+      (identifier)))
+  (let_statement
+    (identifier)
+    (additive_expression
+      (index_expression
+        (call_expression
+          (identifier)
+          (argument_list
+            (integer)
+            (call_expression
+              (identifier)
+              (argument_list
+                (integer)))))
+        (integer))
+      (index_expression
+        (identifier)
+        (unary_expression
+          (integer))))))
+
+==================
+statement block vs map literal
+==================
+
+{
+  let inner = 1;
+}
+let m = { "a": 1 };
+
+---
+
+(source_file
+  (block
+    (let_statement
+      (identifier)
+      (integer)))
+  (let_statement
+    (identifier)
+    (map
+      (map_entry
+        (string)
+        (integer)))))

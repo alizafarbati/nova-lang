@@ -1,0 +1,78 @@
+// Logical operators: && || ! and or not, short-circuit, truthiness.
+assert((true && true) == true);
+assert((true && false) == false);
+assert((false && true) == false);
+assert((false || true) == true);
+assert((true || false) == true);
+assert((false || false) == false);
+
+// && / || are value-preserving on the right operand (verified runtime behavior):
+// left-truthy && returns the right value; falsy left && returns false.
+assert((1 && 2) == 2);
+assert(type(1 && 2) == "int");
+assert((0 && 2) == false);
+assert(type(0 && 2) == "bool");
+assert(("" && 5) == false);
+assert((true && "x") == "x");
+// left-truthy || returns true; falsy left || returns the right value.
+assert((1 || 2) == true);
+assert(type(1 || 2) == "bool");
+assert((0 || 7) == 7);
+assert(type(0 || 7) == "int");
+assert(("" || "fb") == "fb");
+assert((0 || "") == "");
+
+// word aliases lex to the same tokens
+assert((1 and 2) == 2);
+assert((0 or "x") == "x");
+assert((not false) == true);
+assert((not 0) == true);
+assert(not true == false, "not binds like unary ! (tighter than ==)");
+assert(not (1 == 2) == true);
+
+// ! always yields a bool
+assert(!nil == true);
+assert(!0 == true);
+assert(!0.0 == true);
+assert(!"" == true);
+assert(!false == true);
+assert(!1 == false);
+assert(!"x" == false);
+assert(![] == false, "empty array is truthy");
+assert(!(0..0) == false, "empty range is truthy");
+assert(!!true == true);
+
+// short-circuit: right side never evaluated when left decides
+let side = 0;
+fn bump() {
+    side += 1;
+    return true;
+}
+let a = false && bump();
+assert(side == 0, "false && does not evaluate right");
+assert(a == false);
+let b = true || bump();
+assert(side == 0, "true || does not evaluate right");
+assert(b == true);
+let c = true && bump();
+assert(side == 1);
+assert(c == true);
+let d = false or bump();
+assert(side == 2);
+assert(d == true);
+fn truthy(v) {
+    if v { return true; }
+    return false;
+}
+assert(truthy(0) == false);
+assert(truthy(1) == true);
+assert(truthy(-1) == true);
+assert(truthy(0.0) == false);
+assert(truthy(0.5) == true);
+assert(truthy("") == false);
+assert(truthy("0") == true);
+assert(truthy(nil) == false);
+assert(truthy(false) == false);
+assert(truthy(true) == true);
+assert(truthy([]) == true);
+assert(truthy(0..0) == true);

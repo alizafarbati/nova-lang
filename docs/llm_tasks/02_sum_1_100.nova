@@ -1,0 +1,5 @@
+let total = 0;
+for n in 1..101 {
+    total += n;
+}
+print(total);

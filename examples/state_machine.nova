@@ -1,0 +1,48 @@
+// state_machine.nova (v0.5) - a match-driven state machine.
+// A tiny vending machine (items cost 2) consumes an event list; every
+// transition is one match over the key "<state>/<event>".
+
+let PRICE = 2;
+
+// step(state, credit, event) -> [next_state, next_credit, message]
+fn step(state, credit, event) {
+    return match state + "/" + event {
+        "idle/coin" => ["credited", credit + 1, "coin accepted"],
+        "credited/coin" => ["credited", credit + 1, "coin accepted"],
+        "credited/select" => credit >= PRICE
+            ? ["dispensing", credit, "item ready"]
+            : ["credited", credit, f"need {PRICE - credit} more"],
+        "credited/cancel" => ["idle", 0, f"refunded {credit}"],
+        "dispensing/take" => ["idle", credit - PRICE, "item taken"],
+        _ => [state, credit, f"ignored '{event}' in '{state}'"]
+    };
+}
+
+fn run_machine(events) {
+    let state = "idle";
+    let credit = 0;
+    let log = [];
+    for i, ev in events {
+        let before = state;
+        let out = step(state, credit, ev);
+        state = out[0];
+        credit = out[1];
+        push(log, pad_left(str(i + 1), 2, " ") + " " + pad_right(ev, 7, " ")
+            + before + " -> " + state
+            + " (credit " + str(credit) + ")  " + out[2]);
+    }
+    return [log, state, credit];
+}
+
+let events = [
+    "coin", "coin", "select", "take",
+    "coin", "select", "cancel",
+    "coin", "coin", "select", "take",
+    "take"
+];
+
+let run = run_machine(events);
+for line in run[0] {
+    print(line);
+}
+print(f"final: {run[1]}, credit {run[2]}");
