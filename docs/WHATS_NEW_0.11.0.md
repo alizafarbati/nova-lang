@@ -63,12 +63,12 @@ crates.io-ready project. No language syntax changed.
 
 ## Branding
 
-- The **Nova logo** — an 8-point compass star drawn as two overlapping outlined 4-point stars
-  above a heavy `NOVA` wordmark — lives in `assets/` as hand-written SVG (`logo-white.svg`,
-  `logo-dark.svg`, `logo-badge.svg`, `logo-mark-white.svg`, `logo-mark-dark.svg`,
-  `logo-mark-badge.svg`) with rasterized PNGs (`logo-*.png`, `mark-*.png`), a 32 px
-  `favicon.ico`, and the VS Code extension icon (`editors/vscode/icon.png`).
-- The README header shows `assets/logo-badge.svg` (dark tile, white lockup).
+- The **Nova logo** — a black-hole / accretion-disk artwork above a white `NOVA` wordmark —
+  is `assets/logo.png` (1344x756 transparent PNG). Derived presentation copies: a dark
+  rounded card for the README (`assets/logo-card.png`), the standalone mark (`assets/mark.png`),
+  a multi-size `favicon.ico` (16/32/48/64/256) and the VS Code extension icon
+  (`editors/vscode/icon.png`), all rendered from the same artwork.
+- The README header shows `assets/logo-card.png`.
 
 ## Still open
 

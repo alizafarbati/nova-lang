@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Nova mark">
-  <rect x="0" y="0" width="256" height="256" rx="48" fill="#15171c"/>
-  <g transform="translate(8,20) scale(0.97)" fill="none" stroke="#ffffff" stroke-width="7" stroke-linejoin="miter" stroke-miterlimit="10">
-    <polygon points="120,22 139.09,100.91 218,120 139.09,139.09 120,218 100.91,139.09 22,120 100.91,100.91"/>
-    <polygon points="189.30,50.70 147,120 189.30,189.30 120,147 50.70,189.30 93,120 50.70,50.70 120,93"/>
-  </g>
-</svg>

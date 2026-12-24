@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="480" height="400" viewBox="0 0 480 400" role="img" aria-label="Nova logo">
-  <rect x="0" y="0" width="480" height="400" rx="64" fill="#15171c"/>
-  <g fill="none" stroke="#ffffff" stroke-width="7" stroke-linejoin="miter" stroke-miterlimit="10">
-    <polygon points="240,42 259.80,124.20 342,144 259.80,163.80 240,246 220.20,163.80 138,144 220.20,124.20"/>
-    <polygon points="312.13,71.88 268,144 312.13,216.13 240,172 167.88,216.13 212,144 167.88,71.88 240,116"/>
-  </g>
-  <text x="246" y="354" text-anchor="middle" font-family="'Arial Black', 'Segoe UI Black', Montserrat, Arial, sans-serif" font-weight="900" font-size="76" letter-spacing="10" fill="#ffffff">NOVA</text>
-</svg>

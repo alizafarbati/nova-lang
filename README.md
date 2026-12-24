@@ -1,5 +1,5 @@
 ﻿<p align="center">
-  <img src="assets/logo-badge.svg" width="280" alt="Nova logo">
+  <img src="assets/logo-card.png" width="420" alt="Nova logo">
 </p>
 
 # Nova
@@ -333,7 +333,9 @@ $ nova disasm examples/hello.nova
 
 - Stack VM with shared locals stack, zero-allocation user calls, inline integer fast paths, and
   per-site inline caches for globals, map keys and calls.
-- Reference-counted `Value`; a cycle collector (`value::collect_cycles`) is available to hosts.
+- Reference-counted `Value` with an automatic cycle collector (trial deletion, triggered when
+  live container allocations cross a threshold; `NOVA_GC_THRESHOLD` overrides the base, and
+  `value::collect_cycles(roots)` is available to hosts).
 - Optimizer: constant folding (VM-exact), peepholes, jump threading, dead-code elimination,
   branch inversion, constant-index folding, proven-identity simplifications, dead-store removal —
   iterated to a fixpoint; differential-tested against the unoptimized bytecode.
@@ -346,7 +348,7 @@ $ nova disasm examples/hello.nova
 
 | Suite | Command | Result |
 |---|---|---|
-| Cargo test suite (unit ×2 targets + 10 integration suites + doctest) | `cargo test --release` | **1,377 passed**, 0 failed, 5 ignored |
+| Cargo test suite (unit ×2 targets + 10 integration suites + doctest) | `cargo test --release` | **1,380 passed**, 0 failed, 5 ignored |
 | Language test files (`*_test.nova`) | `nova test tests_nova` | **68 / 68 passed** |
 | Golden examples (stdout diff) | `powershell examples\run_all.ps1` | **61 / 61 passed** (68 examples total) |
 | Fuzz suite (token soup, mutations, `.novac` corruption, deep nesting, REPL junk) | `cargo test --release --test fuzz_lang` | **25 / 25 passed**, no panics/hangs |
@@ -400,9 +402,10 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
   (`~/.nova/registry`, override with `NOVA_REGISTRY`); there is no hosted registry.
   `nova pkg install` validates lockfile `name`/`version` fields, verifies the recorded SHA-256
   before replacing anything, and `copy_dir` refuses symlinks and junctions.
-- **Cycle collection**: reference counting frees acyclic data immediately; cyclic structures
-  require the host to call `value::collect_cycles(roots)` — the VM does not trigger it
-  automatically.
+- **Cycle collection**: reference counting frees acyclic data immediately; a trial-deletion
+  cycle collector runs automatically when live container allocations cross a threshold
+  (geometric growth; `NOVA_GC_THRESHOLD` overrides the base, minimum 100), and
+  `value::collect_cycles(roots)` remains available to hosts.
 - **Coverage** is line-level (`--coverage`), not branch coverage.
 - **Type-hint annotations** are erased before the AST reaches the compiler, and the formatter
   does not preserve hints inside lambda bodies or match block arms.
@@ -430,7 +433,6 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 | [`docs/COMPILER_INTERNALS.md`](docs/COMPILER_INTERNALS.md) | Bytecode, disassembly walkthroughs, optimizer, extension guide |
 | [`docs/WHATS_NEW_0.11.0.md`](docs/WHATS_NEW_0.11.0.md) | v0.11.0 release notes: cross-platform CI/releases, openssl TLS fallback, crates.io-ready package, sandbox/MCP deep-test fixes, `NOVA_GC_THRESHOLD` (current) |
 | [`docs/WHATS_NEW_0.10.1.md`](docs/WHATS_NEW_0.10.1.md) | Security hardening release notes |
-| [`docs/WHATS_NEW_0.11.0.md`](docs/WHATS_NEW_0.11.0.md) | v0.11.0: cross-platform CI/releases, openssl TLS fallback, crates.io-ready package, deep-test fixes, `NOVA_GC_THRESHOLD` (current) |
 | [`docs/WHATS_NEW_0.10.md`](docs/WHATS_NEW_0.10.md) | 0.10 feature release notes (plus `0.2`–`0.9` history alongside it) |
 | [`spec/nova.ebnf`](spec/nova.ebnf) | Grammar (EBNF + lexical rules) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build, test, style and PR checklist |
@@ -449,7 +451,7 @@ nova-lang/
 ├── bench/            benchmark suites v3–v6 + recorded results
 ├── docs/             language docs, agent docs, graded LLM tasks
 ├── spec/             EBNF grammar
-├── assets/           logo SVGs, raster PNGs, favicon
+├── assets/           logo artwork (logo.png), dark card, mark, favicon
 ├── scripts/          benchmark harnesses (PowerShell)
 ├── editors/vscode/   VS Code extension (syntax, snippets, config)
 ├── tree-sitter-nova/ tree-sitter grammar + queries
