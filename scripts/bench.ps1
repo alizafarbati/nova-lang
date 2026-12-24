@@ -29,8 +29,8 @@
 [CmdletBinding()]
 param(
     [int]$Runs = 3,
-    [string]$Baseline = "D:\Temp\opencode\swarm\baseline\nova-baseline.exe",
-    [string]$Candidate = "C:\Users\Precision\Desktop\nova-lang\target\release\nova.exe",
+    [string]$Baseline = "",
+    [string]$Candidate = "",
     [string]$BenchDir = "",
     [switch]$Json
 )
@@ -48,6 +48,9 @@ if ([string]::IsNullOrEmpty($scriptDir)) {
 }
 if ([string]::IsNullOrEmpty($BenchDir)) {
     $BenchDir = Join-Path (Split-Path -Parent $scriptDir) "bench"
+}
+if ([string]::IsNullOrEmpty($Candidate)) {
+    $Candidate = Join-Path (Split-Path -Parent $scriptDir) "target\release\nova.exe"
 }
 
 function Write-Stderr {

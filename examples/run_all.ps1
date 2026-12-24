@@ -22,7 +22,7 @@
     .\examples\run_all.ps1 -Verbose
 #>
 param(
-    [string]$Exe = "C:\Users\Precision\Desktop\nova-lang\target\release\nova.exe",
+    [string]$Exe = "",
     [switch]$Verbose
 )
 
@@ -38,6 +38,8 @@ if ((Split-Path -Leaf $scriptDir) -ieq "examples") {
     $examplesDir = Join-Path $scriptDir "examples"
 }
 $expectedDir = Join-Path $examplesDir "expected"
+
+if ([string]::IsNullOrEmpty($Exe)) { $Exe = Join-Path $projectRoot "target\release\nova.exe" }
 
 Set-Location -LiteralPath $projectRoot
 

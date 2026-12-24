@@ -8,7 +8,7 @@ Zero external dependencies — only `std`.
 ```toml
 # your Cargo.toml
 [dependencies]
-nova = { path = "C:/Users/Precision/Desktop/nova-lang" }
+nova = { path = "../nova-lang" }   # path to a checkout of this repository
 ```
 
 ## Quick start

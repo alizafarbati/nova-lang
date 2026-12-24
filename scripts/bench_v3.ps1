@@ -10,7 +10,7 @@
 [CmdletBinding()]
 param(
     [int]$Runs = 3,
-    [string]$Baseline = "D:\Temp\opencode\swarm2\baseline\nova-v0.2.exe",
+    [string]$Baseline = "",
     [string]$Candidate = "",
     [string]$BenchDir = "",
     [switch]$Json

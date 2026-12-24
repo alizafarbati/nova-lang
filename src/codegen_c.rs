@@ -8335,10 +8335,15 @@ impl Cg {
             }
             match &arm.block {
                 Some(stmts) => {
+                    // The arm body is evaluated in the same scope as the block's
+                    // statements, so `let` bindings inside the block are visible
+                    // to the trailing expression (mirrors compiler.rs).
                     self.emit("{");
-                    self.block(stmts);
+                    self.scopes.push(HashMap::new());
+                    self.stmts(stmts);
                     let bv = self.expr(&arm.body, line);
                     self.emit(&format!("{} = {};", rt, bv));
+                    self.scopes.pop();
                     self.emit("}");
                 }
                 None => {
@@ -9451,6 +9456,20 @@ mod tests {
     fn compile(src: &str) -> Result<String, String> {
         let stmts = lexer::lex(src).and_then(parser::parse_program)?;
         compile_to_c(&stmts, "<test>")
+    }
+
+    #[test]
+    fn match_block_arm_locals_are_in_scope_for_the_trailing_expression() {
+        let c = compile(
+            "fn cls(n) { return match n { 1 => { let q = n * 2; q + 1 }, _ => 0 }; }\nprint(cls(1));",
+        )
+        .unwrap();
+        // The declaration and its use must refer to the same generated C name.
+        let pos = c.find("v_q_").expect("block-local declaration in C output");
+        assert!(
+            c[pos + 4..].contains(&c[pos..c[pos..].find(' ').unwrap() + pos]),
+            "block-local `q` is not referenced in the arm body"
+        );
     }
 
     #[test]
