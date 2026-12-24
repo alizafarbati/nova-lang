@@ -24,8 +24,11 @@ struct Parser {
     no_pipe: bool,
     /// Current recursion depth, see [`MAX_DEPTH`].
     depth: usize,
-    /// Type annotations met so far, keyed by `(source line, bound name)` in
-    /// source order. Returned by [`parse_program_with_hints`].
+    /// Annotation slots of the `let` / `const` / destructuring / `fn`
+    /// statements met so far, keyed by `(source line, bound name)` in source
+    /// order. Unannotated statements get an empty [`Annotation`] slot so the
+    /// formatter can match hints to statements by position (see
+    /// [`parse_program_with_annotation_slots`]).
     annotations: Vec<(usize, String, Annotation)>,
 }
 
@@ -47,6 +50,15 @@ pub struct Annotation {
     pub ret: Option<TypeHint>,
 }
 
+impl Annotation {
+    /// True when the statement carried no hint at all (slot-only entry).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.hint.is_none()
+            && self.ret.is_none()
+            && self.param_hints.iter().all(|h| h.is_none())
+    }
+}
+
 /// Parse a full program (sequence of statements until EOF).
 pub fn parse_program(tokens: Vec<Token>) -> Result<Vec<Stmt>, String> {
     parse_program_with_hints(tokens).map(|(stmts, _)| stmts)
@@ -54,7 +66,29 @@ pub fn parse_program(tokens: Vec<Token>) -> Result<Vec<Stmt>, String> {
 
 /// Parse a full program and also return its type annotations (see
 /// [`Annotation`]), keyed by `(source line, bound name)` in source order.
+/// Only statements that actually wrote a hint appear in the returned list;
+/// use [`parse_program_with_annotation_slots`] to get one slot per annotated
+/// statement kind, including empty ones.
 pub fn parse_program_with_hints(
+    tokens: Vec<Token>,
+) -> Result<(Vec<Stmt>, Vec<(usize, String, Annotation)>), String> {
+    let (stmts, annotations) = parse_program_with_annotation_slots(tokens)?;
+    Ok((
+        stmts,
+        annotations
+            .into_iter()
+            .filter(|(_, _, ann)| !ann.is_empty())
+            .collect(),
+    ))
+}
+
+/// Parse a full program and return one annotation slot per `let` / `const` /
+/// destructuring / `fn` declaration, in source order (every `struct`
+/// declaration too, since it desugars to a `Stmt::Fn`). Statements without
+/// hints carry an empty [`Annotation`], so consumers can match slots to
+/// statements by position: the formatter consumes them in source order and a
+/// hint can never be attributed to a different same-line statement.
+pub(crate) fn parse_program_with_annotation_slots(
     tokens: Vec<Token>,
 ) -> Result<(Vec<Stmt>, Vec<(usize, String, Annotation)>), String> {
     let mut p = Parser {
@@ -330,18 +364,17 @@ impl Parser {
                 } else {
                     None
                 };
-                if ret.is_some() || param_hints.iter().any(|h| h.is_some()) {
-                    // Recorded before the body parses (see `record_hint`).
-                    self.annotations.push((
-                        line,
-                        name.clone(),
-                        Annotation {
-                            hint: None,
-                            param_hints: param_hints.clone(),
-                            ret: ret.clone(),
-                        },
-                    ));
-                }
+                // Recorded before the body parses (see `record_hint`); the
+                // slot is kept even without hints so positions stay aligned.
+                self.annotations.push((
+                    line,
+                    name.clone(),
+                    Annotation {
+                        hint: None,
+                        param_hints: param_hints.clone(),
+                        ret: ret.clone(),
+                    },
+                ));
                 let body = self.parse_block()?;
                 Ok(Stmt::Fn {
                     name,
@@ -613,20 +646,19 @@ impl Parser {
         Ok(TypeHint::new(name, dims))
     }
 
-    /// Record the annotation of the statement `(line, name)` so the formatter
-    /// can print it back. Called before the initializer/body parses so entry
-    /// order matches the formatter's source-order consumption.
+    /// Record the annotation slot of the statement `(line, name)` so the
+    /// formatter can print the hint back (empty `Annotation` when there is
+    /// none). Called before the initializer/body parses so entry order matches
+    /// the formatter's source-order consumption.
     fn record_hint(&mut self, name: &str, line: usize, hint: &Option<TypeHint>) {
-        if let Some(h) = hint {
-            self.annotations.push((
-                line,
-                name.to_string(),
-                Annotation {
-                    hint: Some(h.clone()),
-                    ..Default::default()
-                },
-            ));
-        }
+        self.annotations.push((
+            line,
+            name.to_string(),
+            Annotation {
+                hint: hint.clone(),
+                ..Default::default()
+            },
+        ));
     }
 
     /// Parse a comma-separated pattern list up to `close` (trailing comma
@@ -1071,6 +1103,11 @@ impl Parser {
     /// arity, so defaults are nil-driven, e.g. `P(nil, 2)`).
     fn parse_struct_decl(&mut self, line: usize) -> Result<Stmt, String> {
         let name = self.expect_ident()?;
+        // The desugared constructor is a `Stmt::Fn`: give it an annotation
+        // slot before any field default parses, keeping slot order aligned.
+        let slot = self.annotations.len();
+        self.annotations
+            .push((line, name.clone(), Annotation::default()));
         self.expect(&Tok::LBrace, "'{'")?;
         let mut fields: Vec<(String, Option<Expr>)> = Vec::new();
         if !self.check(&Tok::RBrace) {
@@ -1098,6 +1135,8 @@ impl Parser {
         }
         self.expect(&Tok::RBrace, "'}'")?;
         self.expect_semi()?;
+        // One empty hint per field parameter, matching an ordinary `fn` slot.
+        self.annotations[slot].2.param_hints = vec![None; fields.len()];
 
         // if x == nil { x = <default>; }  for every field that has a default
         let mut body: Vec<Stmt> = Vec::new();
@@ -1218,10 +1257,15 @@ impl Parser {
             return Ok((self.parse_expr()?, None));
         }
         let save = self.pos;
+        let ann_save = self.annotations.len();
         match self.parse_expr() {
             Ok(e) => Ok((e, None)),
             Err(_) => {
                 self.pos = save;
+                // The failed map-literal reading may have recorded annotations
+                // from a lambda body it parsed before failing; rewind them too
+                // so the block re-parse does not leave duplicate entries.
+                self.annotations.truncate(ann_save);
                 let (stmts, trailing) = self.parse_match_block()?;
                 Ok((trailing, Some(stmts)))
             }
@@ -1364,7 +1408,7 @@ impl Parser {
         }
     }
 
-    fn parse_interp_expr(&self, src: &str, line: usize) -> Result<Expr, String> {
+    fn parse_interp_expr(&mut self, src: &str, line: usize) -> Result<Expr, String> {
         let tokens = crate::lexer::lex(src)
             .map_err(|e| format!("line {}: in interpolation: {}", line, e))?;
         let mut p = Parser {
@@ -1374,8 +1418,8 @@ impl Parser {
             // Continue the parent's depth: an interpolation is parsed by a
             // fresh Parser but runs on the same stack.
             depth: self.depth,
-            // Interpolations hold expressions only - no statements, so no
-            // annotations can be recorded here.
+            // Only expressions live at interpolation top level, but a lambda
+            // body inside one holds statements, so hints can be recorded here.
             annotations: Vec::new(),
         };
         let e = p
@@ -1387,6 +1431,10 @@ impl Parser {
                 line
             ));
         }
+        // Hand the sub-parser's annotations (line numbers relative to the
+        // interpolation source, matching the nested statements' own lines) to
+        // the enclosing parser so the formatter can re-emit those hints.
+        self.annotations.append(&mut p.annotations);
         Ok(e)
     }
 }

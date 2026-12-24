@@ -108,7 +108,7 @@ pub fn format_source(src: &str) -> Result<String, String> {
 
 fn format_once(src: &str) -> Result<String, String> {
     let tokens = crate::lexer::lex(src)?;
-    let (stmts, annotations) = crate::parser::parse_program_with_hints(tokens)?;
+    let (stmts, annotations) = crate::parser::parse_program_with_annotation_slots(tokens)?;
     let (comments, braces) = scan_source(src);
     Ok(render_checked(&stmts, &annotations, &comments, &braces))
 }
@@ -316,39 +316,70 @@ fn scan_source(src: &str) -> (Vec<Comment>, Vec<(usize, usize)>) {
 // Rendering pipeline with the f-string roundtrip gate
 // ---------------------------------------------------------------------------
 
+fn annotations_to_entries(annotations: &[(usize, String, Annotation)]) -> Vec<AnnEntry> {
+    annotations
+        .iter()
+        .map(|(line, key, ann)| AnnEntry {
+            line: *line,
+            key: key.clone(),
+            ann: ann.clone(),
+            used: false,
+        })
+        .collect()
+}
+
 fn render_checked(
     stmts: &[Stmt],
     annotations: &[(usize, String, Annotation)],
     comments: &[Comment],
     braces: &[(usize, usize)],
 ) -> String {
-    let plain = render(stmts, annotations, comments, braces, false);
-    let sugar = render(stmts, annotations, comments, braces, true);
+    render_checked_entries(stmts, annotations_to_entries(annotations), comments, braces).0
+}
+
+/// Render `stmts` with the f-string re-sugar gate and return the chosen text
+/// together with the annotation entries of the pass that produced it. The
+/// `used` flags tell the caller which hints were emitted, so a nested body
+/// can propagate consumption back to the enclosing formatter.
+fn render_checked_entries(
+    stmts: &[Stmt],
+    entries: Vec<AnnEntry>,
+    comments: &[Comment],
+    braces: &[(usize, usize)],
+) -> (String, Vec<AnnEntry>) {
+    let (plain, plain_entries) = render_entries(stmts, entries.clone(), comments, braces, false);
+    let (sugar, sugar_entries) = render_entries(stmts, entries, comments, braces, true);
     if sugar != plain {
         // Accept the re-sugared form only when it re-parses to the identical
         // AST and re-formats byte-identically.
         if let Ok(tokens) = crate::lexer::lex(&sugar) {
-            if let Ok((stmts2, ann2)) = crate::parser::parse_program_with_hints(tokens) {
+            if let Ok((stmts2, ann2)) = crate::parser::parse_program_with_annotation_slots(tokens) {
                 if same_stmts(stmts, &stmts2) {
                     let (c2, b2) = scan_source(&sugar);
-                    let again = render(&stmts2, &ann2, &c2, &b2, true);
+                    let (again, _) = render_entries(
+                        &stmts2,
+                        annotations_to_entries(&ann2),
+                        &c2,
+                        &b2,
+                        true,
+                    );
                     if again == sugar {
-                        return sugar;
+                        return (sugar, sugar_entries);
                     }
                 }
             }
         }
     }
-    plain
+    (plain, plain_entries)
 }
 
-fn render(
+fn render_entries(
     stmts: &[Stmt],
-    annotations: &[(usize, String, Annotation)],
+    entries: Vec<AnnEntry>,
     comments: &[Comment],
     braces: &[(usize, usize)],
     sugar: bool,
-) -> String {
+) -> (String, Vec<AnnEntry>) {
     let mut f = Fmt {
         out: String::new(),
         depth: 0,
@@ -356,15 +387,7 @@ fn render(
         braces: braces.to_vec(),
         brace_idx: 0,
         sugar,
-        annotations: annotations
-            .iter()
-            .map(|(line, key, ann)| AnnEntry {
-                line: *line,
-                key: key.clone(),
-                ann: ann.clone(),
-                used: false,
-            })
-            .collect(),
+        annotations: entries,
     };
     for (i, stmt) in stmts.iter().enumerate() {
         if i > 0
@@ -379,7 +402,7 @@ fn render(
     while let Some(c) = f.comments.pop_front() {
         f.emit_comment_raw(&c);
     }
-    f.out
+    (f.out, f.annotations)
 }
 
 // ---------------------------------------------------------------------------
@@ -739,13 +762,34 @@ fn expr_prec(e: &Expr) -> u8 {
 // Expression formatting
 // ---------------------------------------------------------------------------
 
-fn fmt_expr(e: &Expr, sugar: bool) -> String {
-    fmt_expr_prec(e, 0, sugar)
+/// State threaded through expression formatting: `sugar` selects the
+/// f-string re-sugar pass, and `annotations` is the parser's annotation table,
+/// shared with the enclosing `Fmt` so statements nested in expression bodies
+/// (lambda bodies, match block arms) consume the hints recorded for them in
+/// source order.
+struct ExprCtx<'a> {
+    sugar: bool,
+    annotations: &'a mut Vec<AnnEntry>,
+}
+
+/// Render the statements of an expression-nested block (lambda body or match
+/// block arm) through the same pipeline as top-level statements, sharing the
+/// annotation table so type hints inside the body are re-emitted. The updated
+/// entries (with the `used` flags of the chosen pass) are written back to `cx`.
+fn render_stmt_body(stmts: &[Stmt], cx: &mut ExprCtx) -> String {
+    let entries = std::mem::take(cx.annotations);
+    let (out, entries) = render_checked_entries(stmts, entries, &[], &[]);
+    *cx.annotations = entries;
+    out
+}
+
+fn fmt_expr(e: &Expr, cx: &mut ExprCtx) -> String {
+    fmt_expr_prec(e, 0, cx)
 }
 
 /// Format `e`, wrapping it in parentheses when its precedence is below `min`.
-fn fmt_expr_prec(e: &Expr, min: u8, sugar: bool) -> String {
-    let bare = fmt_expr_bare(e, sugar);
+fn fmt_expr_prec(e: &Expr, min: u8, cx: &mut ExprCtx) -> String {
+    let bare = fmt_expr_bare(e, cx);
     if expr_prec(e) < min {
         format!("({})", bare)
     } else {
@@ -756,7 +800,7 @@ fn fmt_expr_prec(e: &Expr, min: u8, sugar: bool) -> String {
 /// Format a match-arm pattern. Patterns parse below the bitwise-or level, so a
 /// top-level `|` expression (only reachable through parentheses in source)
 /// must keep its parentheses or it would reparse as two patterns.
-fn fmt_pattern(p: &Expr, sugar: bool) -> String {
+fn fmt_pattern(p: &Expr, cx: &mut ExprCtx) -> String {
     let min = if matches!(
         p,
         Expr::Binary {
@@ -768,7 +812,7 @@ fn fmt_pattern(p: &Expr, sugar: bool) -> String {
     } else {
         PREC_RANGE
     };
-    fmt_expr_prec(p, min, sugar)
+    fmt_expr_prec(p, min, cx)
 }
 
 /// Format a match arm's value: the plain body expression, or a block arm
@@ -779,20 +823,20 @@ fn fmt_pattern(p: &Expr, sugar: bool) -> String {
 /// result cannot be mistaken for a map literal (the parser tries that reading
 /// first) except for the exact `{ x }` single-expression form, which reparses
 /// as the same block.
-fn fmt_arm_body(arm: &MatchArm, sugar: bool) -> String {
+fn fmt_arm_body(arm: &MatchArm, cx: &mut ExprCtx) -> String {
     let Some(stmts) = &arm.block else {
-        return fmt_expr(&arm.body, sugar);
+        return fmt_expr(&arm.body, cx);
     };
-    let mut parts: Vec<String> = format_stmts(stmts)
+    let mut parts: Vec<String> = render_stmt_body(stmts, cx)
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    parts.push(fmt_expr(&arm.body, sugar));
+    parts.push(fmt_expr(&arm.body, cx));
     format!("{{ {} }}", parts.join(" "))
 }
 
-fn fmt_expr_bare(e: &Expr, sugar: bool) -> String {
+fn fmt_expr_bare(e: &Expr, cx: &mut ExprCtx) -> String {
     match e {
         Expr::Int(i) => i.to_string(),
         Expr::Float(f) => float_literal(*f),
@@ -806,7 +850,7 @@ fn fmt_expr_bare(e: &Expr, sugar: bool) -> String {
                 UnOp::Not => "!",
                 UnOp::BitNot => "~",
             };
-            let operand = fmt_expr_prec(expr, PREC_UNARY, sugar);
+            let operand = fmt_expr_prec(expr, PREC_UNARY, cx);
             if matches!(expr.as_ref(), Expr::Unary { .. }) {
                 // Keep `- -x` / `! !x` readable; `--x` lexes the same but looks wrong.
                 format!("{} {}", op_str, operand)
@@ -817,51 +861,60 @@ fn fmt_expr_bare(e: &Expr, sugar: bool) -> String {
         Expr::Binary {
             op, left, right, ..
         } => {
-            if *op == BinOp::Add && sugar {
-                if let Some(fs) = try_format_fstring(e, sugar) {
+            if *op == BinOp::Add && cx.sugar {
+                if let Some(fs) = try_format_fstring(e, cx) {
                     return fs;
                 }
             }
             if matches!(op, BinOp::Pow) {
                 // Right-associative: equal precedence is fine on the right;
                 // the left operand is parsed at postfix level.
-                let l = fmt_expr_prec(left, PREC_POSTFIX, sugar);
-                let r = fmt_expr_prec(right, PREC_POW, sugar);
+                let l = fmt_expr_prec(left, PREC_POSTFIX, cx);
+                let r = fmt_expr_prec(right, PREC_POW, cx);
                 format!("{} ** {}", l, r)
             } else {
                 let p = binop_prec(*op);
                 // Left-associative: equal precedence is fine on the left, must be
                 // parenthesized on the right to preserve the tree shape.
-                let l = fmt_expr_prec(left, p, sugar);
-                let r = fmt_expr_prec(right, p + 1, sugar);
+                let l = fmt_expr_prec(left, p, cx);
+                let r = fmt_expr_prec(right, p + 1, cx);
                 format!("{} {} {}", l, binop_str(*op), r)
             }
         }
         Expr::Call { callee, args, .. } => {
-            let c = fmt_expr_prec(callee, PREC_POSTFIX, sugar);
-            let args: Vec<String> = args.iter().map(|a| fmt_expr(a, sugar)).collect();
-            format!("{}({})", c, args.join(", "))
+            let c = fmt_expr_prec(callee, PREC_POSTFIX, cx);
+            let mut rendered: Vec<String> = Vec::with_capacity(args.len());
+            for a in args {
+                rendered.push(fmt_expr(a, cx));
+            }
+            format!("{}({})", c, rendered.join(", "))
         }
         Expr::Index { target, index, .. } => {
-            let t = fmt_expr_prec(target, PREC_POSTFIX, sugar);
-            format!("{}[{}]", t, fmt_expr(index, sugar))
+            let t = fmt_expr_prec(target, PREC_POSTFIX, cx);
+            let i = fmt_expr(index, cx);
+            format!("{}[{}]", t, i)
         }
         Expr::Array(items) => {
-            let items: Vec<String> = items.iter().map(|i| fmt_expr(i, sugar)).collect();
-            format!("[{}]", items.join(", "))
+            let mut rendered: Vec<String> = Vec::with_capacity(items.len());
+            for i in items {
+                rendered.push(fmt_expr(i, cx));
+            }
+            format!("[{}]", rendered.join(", "))
         }
         Expr::MapLit(pairs, _) => {
-            let pairs: Vec<String> = pairs
-                .iter()
-                .map(|(k, v)| format!("{}: {}", fmt_expr(k, sugar), fmt_expr(v, sugar)))
-                .collect();
-            format!("{{{}}}", pairs.join(", "))
+            let mut rendered: Vec<String> = Vec::with_capacity(pairs.len());
+            for (k, v) in pairs {
+                let ks = fmt_expr(k, cx);
+                let vs = fmt_expr(v, cx);
+                rendered.push(format!("{}: {}", ks, vs));
+            }
+            format!("{{{}}}", rendered.join(", "))
         }
         Expr::Range(l, r) => {
             // Range operands are parsed at the `||` level: a nested range needs
             // parentheses on either side, an `||`-level operand does not.
-            let ls = fmt_expr_prec(l, PREC_OR, sugar);
-            let rs = fmt_expr_prec(r, PREC_OR, sugar);
+            let ls = fmt_expr_prec(l, PREC_OR, cx);
+            let rs = fmt_expr_prec(r, PREC_OR, cx);
             // `..=` is kept verbatim: the end bound records which operator was
             // written, so an inclusive range never comes out as `a..b + 1`.
             let op = if r.inclusive { "..=" } else { ".." };
@@ -874,42 +927,44 @@ fn fmt_expr_bare(e: &Expr, sugar: bool) -> String {
             ..
         } => {
             // `cond` is parsed at range level; both branches are full exprs.
-            let c = fmt_expr_prec(cond, PREC_RANGE, sugar);
-            let t = fmt_expr_prec(then_expr, PREC_TERNARY, sugar);
-            let e = fmt_expr_prec(else_expr, PREC_TERNARY, sugar);
+            let c = fmt_expr_prec(cond, PREC_RANGE, cx);
+            let t = fmt_expr_prec(then_expr, PREC_TERNARY, cx);
+            let e = fmt_expr_prec(else_expr, PREC_TERNARY, cx);
             format!("{} ? {} : {}", c, t, e)
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            let sc = fmt_expr(scrutinee, sugar);
+            let sc = fmt_expr(scrutinee, cx);
             if arms.is_empty() {
                 format!("match {} {{}}", sc)
             } else {
-                let arms: Vec<String> = arms
-                    .iter()
-                    .map(|arm| {
-                        let pats = if arm.patterns.is_empty() {
-                            "_".to_string()
-                        } else {
-                            arm.patterns
-                                .iter()
-                                .map(|p| fmt_pattern(p, sugar))
-                                .collect::<Vec<String>>()
-                                .join(" | ")
-                        };
-                        let guard = match &arm.guard {
-                            Some(g) => format!(" if {}", fmt_expr(g, sugar)),
-                            None => String::new(),
-                        };
-                        format!("{}{} => {}", pats, guard, fmt_arm_body(arm, sugar))
-                    })
-                    .collect();
-                format!("match {} {{ {} }}", sc, arms.join(", "))
+                let mut rendered: Vec<String> = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let pats = if arm.patterns.is_empty() {
+                        "_".to_string()
+                    } else {
+                        let mut ps: Vec<String> = Vec::with_capacity(arm.patterns.len());
+                        for p in &arm.patterns {
+                            ps.push(fmt_pattern(p, cx));
+                        }
+                        ps.join(" | ")
+                    };
+                    let guard = match &arm.guard {
+                        Some(g) => {
+                            let gs = fmt_expr(g, cx);
+                            format!(" if {}", gs)
+                        }
+                        None => String::new(),
+                    };
+                    let body = fmt_arm_body(arm, cx);
+                    rendered.push(format!("{}{} => {}", pats, guard, body));
+                }
+                format!("match {} {{ {} }}", sc, rendered.join(", "))
             }
         }
         Expr::FnLit { params, body, .. } => {
-            let inner = format_stmts(body);
+            let inner = render_stmt_body(body, cx);
             let trimmed = inner.trim_end();
             let mut s = format!("fn({}) {{", params.join(", "));
             if !trimmed.is_empty() {
@@ -935,7 +990,7 @@ fn fmt_expr_bare(e: &Expr, sugar: bool) -> String {
 /// Matches left-associative chains `((("" + x) + y) + z)` whose leftmost
 /// operand is the empty string literal and which have at least one further
 /// operand. Returns `None` for any other expression.
-fn try_format_fstring(e: &Expr, sugar: bool) -> Option<String> {
+fn try_format_fstring(e: &Expr, cx: &mut ExprCtx) -> Option<String> {
     let mut rev_operands: Vec<&Expr> = Vec::new();
     let mut cur = e;
     loop {
@@ -978,7 +1033,7 @@ fn try_format_fstring(e: &Expr, sugar: bool) -> Option<String> {
                 }
             }
             other => {
-                let inner = fmt_expr(other, sugar);
+                let inner = fmt_expr(other, cx);
                 out.push('{');
                 out.push_str(&inner);
                 out.push('}');
@@ -1032,15 +1087,13 @@ fn quote_string(s: &str) -> String {
     out
 }
 
-fn fmt_assign_target(t: &AssignTarget, sugar: bool) -> String {
+fn fmt_assign_target(t: &AssignTarget, cx: &mut ExprCtx) -> String {
     match t {
         AssignTarget::Var(name) => name.clone(),
         AssignTarget::Index { target, index } => {
-            format!(
-                "{}[{}]",
-                fmt_expr_prec(target, PREC_POSTFIX, sugar),
-                fmt_expr(index, sugar)
-            )
+            let t = fmt_expr_prec(target, PREC_POSTFIX, cx);
+            let i = fmt_expr(index, cx);
+            format!("{}[{}]", t, i)
         }
     }
 }
@@ -1120,6 +1173,7 @@ struct Fmt {
 
 /// One pending annotation, keyed by the annotated statement's source line and
 /// bound name and consumed in source order.
+#[derive(Clone)]
 struct AnnEntry {
     line: usize,
     key: String,
@@ -1164,16 +1218,38 @@ impl Fmt {
         "    ".repeat(self.depth)
     }
 
-    /// Take the annotation recorded for the statement at `line` binding `key`
-    /// (entries are consumed in source order, so same-line shadowing works).
+    /// Take the annotation slot for the statement at `line` binding `key`.
+    ///
+    /// Slots arrive in source order (one per `let` / `const` / `fn`
+    /// declaration, empty when unhinted) and statements are formatted in
+    /// source order, so the next unused slot is consumed only when it matches
+    /// this statement. That also covers same-line shadowing and keeps a hint
+    /// inside a nested lambda body or match block arm from being attributed
+    /// to an enclosing same-line statement that merely shares the name.
     fn take_annotation(&mut self, line: usize, key: &str) -> Option<Annotation> {
-        self.annotations
-            .iter_mut()
-            .find(|e| !e.used && e.line == line && e.key == key)
-            .map(|e| {
-                e.used = true;
-                e.ann.clone()
-            })
+        let e = self.annotations.iter_mut().find(|e| !e.used)?;
+        if e.line != line || e.key != key {
+            return None;
+        }
+        e.used = true;
+        Some(e.ann.clone())
+    }
+
+    /// Expression-formatting context over this formatter's sugar mode and
+    /// annotation table.
+    fn expr_cx(&mut self) -> ExprCtx<'_> {
+        ExprCtx {
+            sugar: self.sugar,
+            annotations: &mut self.annotations,
+        }
+    }
+
+    /// Format expression `e`. Statements nested in the expression (lambda
+    /// bodies, match block arms) consume their annotations from this
+    /// formatter's table, in source order.
+    fn expr(&mut self, e: &Expr) -> String {
+        let mut cx = self.expr_cx();
+        fmt_expr(e, &mut cx)
     }
 
     /// Consume the next structural brace pair, if any.
@@ -1295,7 +1371,8 @@ impl Fmt {
                         format!("let {}{}", fmt_pattern_list(p), hint)
                     }
                 };
-                let text = format!("{} = {};", lhs, fmt_expr(init, self.sugar));
+                let init_s = self.expr(init);
+                let text = format!("{} = {};", lhs, init_s);
                 self.emit_line(*line, &text);
             }
             Stmt::Fn {
@@ -1333,11 +1410,8 @@ impl Fmt {
                 label,
             } => {
                 let (_open, close) = self.open_block();
-                let text = format!(
-                    "{}while {} {{",
-                    label_prefix(label),
-                    fmt_expr(cond, self.sugar)
-                );
+                let cond_s = self.expr(cond);
+                let text = format!("{}while {} {{", label_prefix(label), cond_s);
                 self.emit_line(*line, &text);
                 self.block_body(body, close);
                 self.emit_line(close, "}");
@@ -1355,19 +1429,16 @@ impl Fmt {
                     Some(i) => format!("{}, {}", i, var),
                     None => var.clone(),
                 };
-                let text = format!(
-                    "{}for {} in {} {{",
-                    label_prefix(label),
-                    head,
-                    fmt_expr(iter, self.sugar)
-                );
+                let iter_s = self.expr(iter);
+                let text = format!("{}for {} in {} {{", label_prefix(label), head, iter_s);
                 self.emit_line(*line, &text);
                 self.block_body(body, close);
                 self.emit_line(close, "}");
             }
             Stmt::Return { value, line } => match value {
                 Some(e) => {
-                    let text = format!("return {};", fmt_expr(e, self.sugar));
+                    let e_s = self.expr(e);
+                    let text = format!("return {};", e_s);
                     self.emit_line(*line, &text);
                 }
                 None => self.emit_line(*line, "return;"),
@@ -1398,16 +1469,14 @@ impl Fmt {
                     AssignOp::Mod => "%=",
                     AssignOp::Pow => "**=",
                 };
-                let text = format!(
-                    "{} {} {};",
-                    fmt_assign_target(target, self.sugar),
-                    op_str,
-                    fmt_expr(value, self.sugar)
-                );
+                let target_s = fmt_assign_target(target, &mut self.expr_cx());
+                let value_s = self.expr(value);
+                let text = format!("{} {} {};", target_s, op_str, value_s);
                 self.emit_line(*line, &text);
             }
             Stmt::ExprStmt { expr, line } => {
-                let text = format!("{};", fmt_expr(expr, self.sugar));
+                let e_s = self.expr(expr);
+                let text = format!("{};", e_s);
                 self.emit_line(*line, &text);
             }
             Stmt::Import {
@@ -1441,7 +1510,8 @@ impl Fmt {
                 self.emit_line(*line, &text);
             }
             Stmt::Throw { value, line } => {
-                let text = format!("throw {};", fmt_expr(value, self.sugar));
+                let value_s = self.expr(value);
+                let text = format!("throw {};", value_s);
                 self.emit_line(*line, &text);
             }
             Stmt::Try {
@@ -1481,7 +1551,8 @@ impl Fmt {
         line: usize,
     ) {
         let (_open, close) = self.open_block();
-        let text = format!("{} {} {{", keyword, fmt_expr(cond, self.sugar));
+        let cond_s = self.expr(cond);
+        let text = format!("{} {} {{", keyword, cond_s);
         self.emit_line(line, &text);
         self.block_body(then, close);
         match els {
@@ -2429,5 +2500,285 @@ print("done", total);
         assert_eq!(anns[0].2.hint.as_ref().unwrap().display(), "int");
         assert_eq!(anns[1].1, "x");
         assert_eq!(anns[1].2.hint.as_ref().unwrap().display(), "string");
+    }
+
+    /// Annotation slots of `src` in source order, without line numbers (which
+    /// shift when formatting re-wraps lines).
+    fn hint_slots(src: &str) -> Vec<(String, crate::parser::Annotation)> {
+        let tokens = crate::lexer::lex(src).unwrap();
+        let (_, anns) = crate::parser::parse_program_with_annotation_slots(tokens).unwrap();
+        anns.into_iter().map(|(_, key, ann)| (key, ann)).collect()
+    }
+
+    #[test]
+    fn annotation_slots_cover_unannotated_statements() {
+        let tokens = crate::lexer::lex("let x = 1; let y: int = 2; fn f(a) {}").unwrap();
+        let (_, slots) =
+            crate::parser::parse_program_with_annotation_slots(tokens.clone()).unwrap();
+        assert_eq!(slots.len(), 3);
+        assert!(slots[0].2.is_empty());
+        assert_eq!(slots[1].2.hint.as_ref().unwrap().display(), "int");
+        assert!(slots[2].2.is_empty());
+        // The public helper still lists only statements that wrote a hint.
+        let (_, hinted) = crate::parser::parse_program_with_hints(tokens).unwrap();
+        assert_eq!(hinted.len(), 1);
+        assert_eq!(hinted[0].1, "y");
+    }
+
+    #[test]
+    fn type_annotations_in_nested_expression_bodies_roundtrip() {
+        // Lambda body statements.
+        assert_fmt(
+            "let f = fn() { let x: int = 1; return x; };",
+            "let f = fn() {\n    let x: int = 1;\n    return x;\n};\n",
+        );
+        // Match block arm statements.
+        assert_fmt(
+            "let g = match 1 { 1 => { let y: string = \"s\"; const C: int = 2; let [a, b]: int[] = [1]; y }, _ => 0 };",
+            "let g = match 1 { 1 => { let y: string = \"s\"; const C: int = 2; let [a, b]: int[] = [1]; y }, _ => 0 };\n",
+        );
+        // Nested `fn` declarations keep their parameter and return hints.
+        assert_fmt(
+            "fn outer() { fn inner(a: int) -> string { return \"i\"; } return inner(1); }",
+            "fn outer() {\n    fn inner(a: int) -> string {\n        return \"i\";\n    }\n    return inner(1);\n}\n",
+        );
+
+        // Every hint position in one program: fn params/return, let/const,
+        // destructuring, nested blocks, nested fns, lambda bodies, match
+        // block arms, guards, struct defaults and f-string interpolations.
+        const FIXTURE: &str = r#"fn outer(a: int, b, c: float[]) -> bool {
+    let x: int = 1;
+    const K: string = "k";
+    let [p, q]: int[] = [1, 2];
+    let {k}: map = {"k": 3};
+    fn inner(z: string) -> string {
+        return z;
+    }
+    if x > 0 {
+        let in_if: bool = true;
+        const IN_C: float = 2.5;
+    } else {
+        let in_else: nil = nil;
+    }
+    while x < 3 {
+        let [wa, wb]: int[] = [1, 2];
+        break;
+    }
+    for i, v in [1, 2] {
+        let in_for: int = v;
+    }
+    try {
+        let in_try: string = "t";
+    } catch e {
+        let in_catch: string = e;
+    }
+    {
+        let in_block: int = 4;
+        const BLOCK_C: bool = false;
+    }
+    let f = fn(u) {
+        let lx: float = 1.5;
+        const LC: bool = true;
+        let [la, lb]: int[] = [3, 4];
+        let nested = fn() {
+            let deep: int = 7;
+            return deep;
+        };
+        return lx;
+    };
+    let g = match x {
+        1 => { let my: string = "a"; const MC: int = 2; let [ma, mb]: int[] = [5, 6]; my },
+        n if n > 10 => { let big: bool = true; "big" },
+        _ => { let arms = fn() { let arm_fn: int = 3; return arm_fn; }; arms },
+    };
+    let guarded = match x {
+        _ if fn() { let gx: int = 1; return gx; }() > 0 => { let gt: bool = true; gt },
+        _ => false,
+    };
+    let s = f"v={fn() { let inx: int = 1; return inx; }()}";
+    let m = f"{match x { 1 => { let iy: int = 2; iy }, _ => 0 }}";
+    let h = fn() { let hx: int = 1; return fn() { let hy: string = "y"; return hy; }; };
+    return true;
+}
+let top: int = 5;
+const TC: string = "tc";
+let [ta, tb]: int[] = [1, 2];
+let {tk}: map = {"tk": 1};
+let lx = fn() { let lx: int = 1; return lx; };
+let selfshadow = fn() { let selfshadow: string = "s"; return selfshadow; };
+fn selfname() { let selfname: string = "s"; return selfname; }
+struct P { a = fn() { let q: int = 2; return q; }, b = 1 };
+let z = 2;
+"#;
+        let before = hint_slots(FIXTURE);
+        let hinted_before = before.iter().filter(|(_, a)| !a.is_empty()).count();
+        assert!(hinted_before >= 30, "fixture too small: {}", hinted_before);
+        // roundtrip checks AST preservation plus format(format(x)) == format(x).
+        let formatted = roundtrip(FIXTURE);
+        let after = hint_slots(&formatted);
+        assert_eq!(
+            before, after,
+            "hint slots changed across formatting:\n{}",
+            formatted
+        );
+        // Spot-check that the hints really reached the formatted text.
+        for needle in [
+            "fn outer(a: int, b, c: float[]) -> bool {",
+            "fn inner(z: string) -> string {",
+            "let in_if: bool = true;",
+            "const IN_C: float = 2.5;",
+            "let in_else: nil = nil;",
+            "let [wa, wb]: int[] = [1, 2];",
+            "let in_for: int = v;",
+            "let in_try: string = \"t\";",
+            "let in_catch: string = e;",
+            "let in_block: int = 4;",
+            "const BLOCK_C: bool = false;",
+            "let lx: float = 1.5;",
+            "const LC: bool = true;",
+            "let [la, lb]: int[] = [3, 4];",
+            "let deep: int = 7;",
+            "let my: string = \"a\";",
+            "const MC: int = 2;",
+            "let [ma, mb]: int[] = [5, 6];",
+            "let big: bool = true;",
+            "let arm_fn: int = 3;",
+            "let gx: int = 1;",
+            "let gt: bool = true;",
+            "let inx: int = 1;",
+            "let iy: int = 2;",
+            "let hx: int = 1;",
+            "let hy: string = \"y\";",
+            "let top: int = 5;",
+            "const TC: string = \"tc\";",
+            "let [ta, tb]: int[] = [1, 2];",
+            "let {tk}: map = {\"tk\": 1};",
+            "let selfshadow: string = \"s\";",
+            "let selfname: string = \"s\";",
+            "let q: int = 2;",
+        ] {
+            assert!(
+                formatted.contains(needle),
+                "formatted output lost {:?}:\n{}",
+                needle,
+                formatted
+            );
+        }
+        // Unhinted statements stay unhinted even when a nested binding on the
+        // same line shares their name.
+        assert!(formatted.contains("\nlet z = 2;\n"), "{}", formatted);
+        assert!(formatted.contains("let lx = fn("), "{}", formatted);
+        assert!(!formatted.contains("let lx: int = fn"), "{}", formatted);
+        assert!(!formatted.contains("let z:"), "{}", formatted);
+        assert!(!formatted.contains("fn selfname() ->"), "{}", formatted);
+    }
+
+    #[test]
+    fn type_annotation_mismatches_in_nested_bodies_error() {
+        let err = |src: &str| format_source(src).unwrap_err();
+        // Lambda body statements.
+        assert_eq!(
+            err(r#"let f = fn() { let x: int = "s"; return x; };"#),
+            "line 1: type mismatch: expected int, found string"
+        );
+        assert_eq!(
+            err("let f = fn() {\n    const C: bool = 1;\n    return C;\n};"),
+            "line 2: type mismatch: expected bool, found int"
+        );
+        assert_eq!(
+            err("let f = fn() { let [a]: int = [1]; return a; };"),
+            "line 1: type mismatch: expected int, found array"
+        );
+        // Match block arm statements.
+        assert_eq!(
+            err("let g = match 1 {\n    1 => { let y: string = 5; y },\n    _ => \"n\"\n};"),
+            "line 2: type mismatch: expected string, found int"
+        );
+        assert_eq!(
+            err("let g = match 1 { 1 => { const c: map = [1]; c }, _ => 0 };"),
+            "line 1: type mismatch: expected map, found array"
+        );
+        assert_eq!(
+            err("let g = match 1 { 1 => { let [a]: float[] = 5; a }, _ => 0 };"),
+            "line 1: type mismatch: expected float[], found int"
+        );
+        // Nested `fn` declarations inside blocks.
+        assert_eq!(
+            err("fn outer() {\n    fn inner(a: int) -> int {\n        let bad: float = \"s\";\n        return a;\n    }\n    return inner(1);\n}"),
+            "line 3: type mismatch: expected float, found string"
+        );
+        // Lambda in lambda and match block arm in lambda.
+        assert_eq!(
+            err("let f = fn() { return fn() { let deep: int = nil; return deep; }; };"),
+            "line 1: type mismatch: expected int, found nil"
+        );
+        assert_eq!(
+            err("let f = fn() { let v = match 1 { 1 => { let inner: string = 5; inner }, _ => \"\" }; return v; };"),
+            "line 1: type mismatch: expected string, found int"
+        );
+        // Lambda inside an f-string interpolation (the sub-parser wraps the
+        // hint error like every other interpolation error).
+        assert_eq!(
+            err(r#"let s = f"v={fn() { let x: int = "s"; return x; }()}";"#),
+            "line 1: in interpolation: line 1: type mismatch: expected int, found string"
+        );
+        // The parser path (`nova check` / `nova run` / compile) rejects the
+        // same programs, not only the formatter.
+        let perr =
+            |src: &str| crate::lexer::lex(src).and_then(crate::parser::parse_program).unwrap_err();
+        assert_eq!(
+            perr(r#"let f = fn() { let x: int = "s"; return x; };"#),
+            "line 1: type mismatch: expected int, found string"
+        );
+        assert_eq!(
+            perr(r#"let g = match 1 { 1 => { let y: string = 5; y }, _ => "n" };"#),
+            "line 1: type mismatch: expected string, found int"
+        );
+        assert_eq!(
+            perr("fn outer() {\n    {\n        const c: int = true;\n    }\n}"),
+            "line 3: type mismatch: expected int, found bool"
+        );
+    }
+
+    #[test]
+    fn nested_hints_are_not_attributed_to_enclosing_statements() {
+        // An unhinted outer statement sharing the name with a hinted binding
+        // in its initializer must not steal the hint.
+        assert_fmt(
+            "let x = fn() { let x: int = 1; return x; };",
+            "let x = fn() {\n    let x: int = 1;\n    return x;\n};\n",
+        );
+        assert_fmt(
+            "fn f() { let f: string = \"inner\"; return f; }",
+            "fn f() {\n    let f: string = \"inner\";\n    return f;\n}\n",
+        );
+        // A later same-line statement must not pick up the nested hint.
+        assert_fmt(
+            "let f = fn() { let x: int = 1; return x; }; let x = \"s\";",
+            "let f = fn() {\n    let x: int = 1;\n    return x;\n};\nlet x = \"s\";\n",
+        );
+        // A block arm whose map-literal reading fails is re-parsed as a block;
+        // the hint inside the lambda is recorded exactly once and the later
+        // same-line `let x` stays unhinted.
+        let src = "let g = match 1 { 1 => { fn() { let x: int = 1; return x; } }, _ => \"n\" }; let x = \"keep\";";
+        let tokens = crate::lexer::lex(src).unwrap();
+        let (_, anns) = crate::parser::parse_program_with_hints(tokens).unwrap();
+        assert_eq!(anns.len(), 1);
+        assert_eq!(anns[0].1, "x");
+        assert_eq!(anns[0].2.hint.as_ref().unwrap().display(), "int");
+        assert_fmt(
+            src,
+            "let g = match 1 { 1 => { fn() {\n    let x: int = 1;\n    return x;\n} }, _ => \"n\" };\nlet x = \"keep\";\n",
+        );
+        // Interpolation hints: line numbers are relative to the interpolation
+        // source, but slots stay aligned and the hint survives formatting.
+        assert_fmt(
+            "let s = f\"v={fn() { let x: int = 1; return x; }()}\";",
+            "let s = \"\" + \"v=\" + fn() {\n    let x: int = 1;\n    return x;\n}();\n",
+        );
+        assert_fmt(
+            "let m = f\"{match 1 { 1 => { let y: int = 2; y }, _ => 0 }}\";",
+            "let m = f\"{match 1 { 1 => { let y: int = 2; y }, _ => 0 }}\";\n",
+        );
     }
 }
