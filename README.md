@@ -6,7 +6,7 @@
 
 [![version](https://img.shields.io/badge/nova-0.11.0-blue)](https://github.com/alizafarbati/nova-lang)
 [![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
-[![tests](https://img.shields.io/badge/cargo%20tests-1%2C380%20passing-brightgreen)](CONTRIBUTING.md)
+[![tests](https://img.shields.io/badge/cargo%20tests-1%2C399%20passing-brightgreen)](CONTRIBUTING.md)
 [![CI](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml)
 
 **A complete scripting language, compiler and toolchain in one zero-dependency Rust binary.**
@@ -66,7 +66,7 @@ Verify the install:
 
 ```powershell
 .\target\release\nova.exe version     # nova 0.11.0
-cargo test --release                  # 1,380 passed, 0 failed, 5 ignored
+cargo test --release                  # 1,399 passed, 0 failed, 5 ignored
 ```
 
 ---
@@ -182,10 +182,11 @@ $ nova run --coverage examples/fib.nova
 line 9: 143
 line 10: 130
 covered 5/5 lines (100.0%)
+branches covered 4/4 (100.0%)
 
 $ nova run --json --coverage examples/hello.nova
 Hello from Nova!
-{"ok":true,"covered":1,"total":1,"percent":100.000,"lines":[{"line":2,"count":4}]}
+{"ok":true,"covered":1,"total":1,"percent":100.000,"lines":[{"line":2,"count":4}],"branches":{"covered":0,"total":0,"percent":0.000},"branch_details":[]}
 ```
 
 ---
@@ -348,7 +349,7 @@ $ nova disasm examples/hello.nova
 
 | Suite | Command | Result |
 |---|---|---|
-| Cargo test suite (unit ×2 targets + 10 integration suites + doctest) | `cargo test --release` | **1,380 passed**, 0 failed, 5 ignored |
+| Cargo test suite (unit ×2 targets + 10 integration suites + doctest) | `cargo test --release` | **1,399 passed**, 0 failed, 5 ignored |
 | Language test files (`*_test.nova`) | `nova test tests_nova` | **68 / 68 passed** |
 | Golden examples (stdout diff) | `powershell examples\run_all.ps1` | **61 / 61 passed** (68 examples total) |
 | Fuzz suite (token soup, mutations, `.novac` corruption, deep nesting, REPL junk) | `cargo test --release --test fuzz_lang` | **25 / 25 passed**, no panics/hangs |
@@ -406,7 +407,10 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
   cycle collector runs automatically when live container allocations cross a threshold
   (geometric growth; `NOVA_GC_THRESHOLD` overrides the base, minimum 100), and
   `value::collect_cycles(roots)` remains available to hosts.
-- **Coverage** is line-level (`--coverage`), not branch coverage.
+- **Coverage** counts lines and conditional branches (`--coverage`; `--json` adds `branches`
+  and `branch_details`). Branch sites are final bytecode `JumpIfFalse`/`JumpIfTrue` IPs, so
+  loops, ternary, match guards and range bounds count as branches and optimizer-folded
+  branches disappear from the totals.
 - **Type-hint annotations** are erased before the AST reaches the compiler, and the formatter
   does not preserve hints inside lambda bodies or match block arms.
 - **DAP** has no attach; debugging runs the file fresh, and line numbers refer to post-import

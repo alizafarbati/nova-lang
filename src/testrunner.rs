@@ -51,6 +51,9 @@ struct TestResult {
     ms: f64,
     /// `(covered, total)` lines when `--coverage` was on, else `None`.
     coverage: Option<(usize, usize)>,
+    /// `(covered, total)` branch outcomes when `--coverage` was on, else
+    /// `None`. `total` is twice the conditional-jump site count.
+    branch_coverage: Option<(usize, usize)>,
 }
 
 /// Flags parsed out of a target string passed to [`run`].
@@ -185,9 +188,29 @@ pub fn run_full(
     } else {
         None
     };
+    let branch_total = if coverage {
+        let mut c = 0usize;
+        let mut t = 0usize;
+        for r in &results {
+            if let Some((bc, bt)) = r.branch_coverage {
+                c += bc;
+                t += bt;
+            }
+        }
+        Some((c, t))
+    } else {
+        None
+    };
 
     if json {
-        print_json(&results, passed, failed, elapsed_ms, coverage_total);
+        print_json(
+            &results,
+            passed,
+            failed,
+            elapsed_ms,
+            coverage_total,
+            branch_total,
+        );
     } else {
         print_text(&results, passed, failed, elapsed_ms);
     }
@@ -368,16 +391,17 @@ fn execute_files(
     for path in files {
         let name = test_name(root, path);
         let t0 = Instant::now();
-        let (outcome, cov) = if coverage {
+        let (outcome, cov, bcov) = if coverage {
             crate::vm::coverage::reset();
             crate::vm::coverage::enable();
             let outcome = run_file(path);
             crate::vm::coverage::disable();
             let cov = crate::vm::coverage::summary();
+            let bcov = crate::vm::coverage::branch_summary();
             crate::vm::coverage::reset();
-            (outcome, Some(cov))
+            (outcome, Some(cov), Some(bcov))
         } else {
-            (run_file(path), None)
+            (run_file(path), None, None)
         };
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let (ok, error) = match outcome {
@@ -390,6 +414,7 @@ fn execute_files(
             error,
             ms,
             coverage: cov,
+            branch_coverage: bcov,
         });
         if fail_fast && !ok {
             break;
@@ -434,13 +459,26 @@ fn print_text(results: &[TestResult], passed: usize, failed: usize, elapsed_ms: 
             }
         }
         if let Some((c, t)) = r.coverage {
-            println!(
-                "    {} covered {}/{} lines ({:.1}%)",
-                r.file,
-                c,
-                t,
-                crate::vm::coverage::pct(c, t)
-            );
+            if let Some((bc, bt)) = r.branch_coverage {
+                println!(
+                    "    {} covered {}/{} lines ({:.1}%), branches covered {}/{} ({:.1}%)",
+                    r.file,
+                    c,
+                    t,
+                    crate::vm::coverage::pct(c, t),
+                    bc,
+                    bt,
+                    crate::vm::coverage::pct(bc, bt)
+                );
+            } else {
+                println!(
+                    "    {} covered {}/{} lines ({:.1}%)",
+                    r.file,
+                    c,
+                    t,
+                    crate::vm::coverage::pct(c, t)
+                );
+            }
         }
     }
     println!();
@@ -456,6 +494,7 @@ fn json_report(
     failed: usize,
     elapsed_ms: f64,
     coverage: Option<(usize, usize)>,
+    branch_coverage: Option<(usize, usize)>,
 ) -> String {
     let mut s = String::new();
     s.push_str(&format!(
@@ -491,6 +530,14 @@ fn json_report(
                 crate::vm::coverage::pct(c, t)
             ));
         }
+        if let Some((bc, bt)) = r.branch_coverage {
+            s.push_str(&format!(
+                ",\"branches\":{{\"covered\":{},\"total\":{},\"percent\":{:.3}}}",
+                bc,
+                bt,
+                crate::vm::coverage::pct(bc, bt)
+            ));
+        }
         s.push('}');
     }
     s.push(']');
@@ -500,6 +547,14 @@ fn json_report(
             c,
             t,
             crate::vm::coverage::pct(c, t)
+        ));
+    }
+    if let Some((bc, bt)) = branch_coverage {
+        s.push_str(&format!(
+            ",\"branches\":{{\"covered\":{},\"total\":{},\"percent\":{:.3}}}",
+            bc,
+            bt,
+            crate::vm::coverage::pct(bc, bt)
         ));
     }
     s.push('}');
@@ -512,8 +567,19 @@ fn print_json(
     failed: usize,
     elapsed_ms: f64,
     coverage: Option<(usize, usize)>,
+    branch_coverage: Option<(usize, usize)>,
 ) {
-    println!("{}", json_report(results, passed, failed, elapsed_ms, coverage));
+    println!(
+        "{}",
+        json_report(
+            results,
+            passed,
+            failed,
+            elapsed_ms,
+            coverage,
+            branch_coverage
+        )
+    );
 }
 
 /// JSON report for `--list`: `{"total":N,"tests":["name",...]}`.
@@ -665,6 +731,11 @@ mod tests {
         for r in &results {
             let (c, t) = r.coverage.expect("coverage recorded per file");
             assert!(c <= t, "{} covered {} of {}", r.file, c, t);
+            let (bc, bt) = r
+                .branch_coverage
+                .expect("branch coverage recorded per file");
+            assert!(bc <= bt, "{} branch outcomes {} of {}", r.file, bc, bt);
+            assert_eq!(bt % 2, 0, "two outcomes per branch site");
             if r.ok {
                 // A passing file always executes instructions.
                 assert!(t > 0 && c > 0, "{} covered nothing", r.file);
@@ -677,6 +748,7 @@ mod tests {
             .find(|r| r.file.ends_with("fail_parse_test.nova"))
             .expect("fixture present");
         assert_eq!(parse_fail.coverage, Some((0, 0)));
+        assert_eq!(parse_fail.branch_coverage, Some((0, 0)));
         // A runtime failure keeps the partial coverage of what did run.
         let runtime_fail = results
             .iter()
@@ -684,6 +756,13 @@ mod tests {
             .expect("fixture present");
         let (c, t) = runtime_fail.coverage.unwrap();
         assert!(t > 0 && c > 0, "partial coverage expected, got {}/{}", c, t);
+        // A file with real control flow reports exercised branch outcomes.
+        let fn_pass = results
+            .iter()
+            .find(|r| r.file.ends_with("pass_fn_test.nova"))
+            .expect("fixture present");
+        let (bc, bt) = fn_pass.branch_coverage.unwrap();
+        assert!(bt > 0 && bc > 0, "branch coverage expected, got {}/{}", bc, bt);
     }
 
     #[test]
@@ -693,7 +772,9 @@ mod tests {
         collect_tests(&root, &mut files);
         files.truncate(1);
         let results = execute_files(&root, &files, false, false);
-        assert!(results.iter().all(|r| r.coverage.is_none()));
+        assert!(results
+            .iter()
+            .all(|r| r.coverage.is_none() && r.branch_coverage.is_none()));
     }
 
     #[test]
@@ -713,6 +794,7 @@ mod tests {
                 error: None,
                 ms: 1.5,
                 coverage: None,
+                branch_coverage: None,
             },
             TestResult {
                 file: "b_test.nova".to_string(),
@@ -720,9 +802,10 @@ mod tests {
                 error: Some("boom\nline".to_string()),
                 ms: 2.25,
                 coverage: None,
+                branch_coverage: None,
             },
         ];
-        let s = json_report(&results, 1, 1, 10.0, None);
+        let s = json_report(&results, 1, 1, 10.0, None, None);
         assert!(
             s.starts_with(
                 "{\"passed\":1,\"failed\":1,\"total\":2,\"elapsed_ms\":10.000,\"tests\":["
@@ -747,15 +830,22 @@ mod tests {
             error: None,
             ms: 1.0,
             coverage: Some((2, 4)),
+            branch_coverage: Some((1, 2)),
         }];
-        let s = json_report(&results, 1, 0, 1.0, Some((2, 4)));
+        let s = json_report(&results, 1, 0, 1.0, Some((2, 4)), Some((1, 2)));
         assert!(
             s.contains("\"coverage\":{\"covered\":2,\"total\":4,\"percent\":50.000}"),
             "{}",
             s
         );
+        assert!(
+            s.contains("\"branches\":{\"covered\":1,\"total\":2,\"percent\":50.000}"),
+            "{}",
+            s
+        );
         // Per-test object then the aggregate: both carry the same numbers here.
         assert_eq!(s.matches("\"coverage\"").count(), 2, "{}", s);
+        assert_eq!(s.matches("\"branches\"").count(), 2, "{}", s);
         assert!(s.ends_with("}"), "{}", s);
     }
 

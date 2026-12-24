@@ -1026,13 +1026,23 @@ impl VM {
                 Op::JumpIfFalse(t) => {
                     let v = stack.pop().unwrap_or(Value::Nil);
                     if !v.truthy() {
+                        if COV {
+                            cov.branch(cid, ip - 1, true);
+                        }
                         ip = t as usize;
+                    } else if COV {
+                        cov.branch(cid, ip - 1, false);
                     }
                 }
                 Op::JumpIfTrue(t) => {
                     let v = stack.pop().unwrap_or(Value::Nil);
                     if v.truthy() {
+                        if COV {
+                            cov.branch(cid, ip - 1, true);
+                        }
                         ip = t as usize;
+                    } else if COV {
+                        cov.branch(cid, ip - 1, false);
                     }
                 }
                 Op::Call(argc) => {

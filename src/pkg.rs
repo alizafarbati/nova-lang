@@ -9,13 +9,40 @@
 //!
 //! ```text
 //! nova pkg init                    create nova.toml in the current directory
-//! nova pkg add <name[@ver]|path>    add a dependency
+//! nova pkg add <name[@ver]|path|git-url[#ref]>
+//!                                  add a dependency (registry, local dir, git)
 //! nova pkg remove <name>           drop a dependency
-//! nova pkg list                   show the declared dependencies
+//! nova pkg list                    show the declared dependencies
 //! nova pkg install                restore every dependency recorded in nova.lock
 //! nova pkg publish <dir>          publish a package directory to the local registry
 //! nova pkg search [substr]        list packages in the local registry
 //! ```
+//!
+//! # Git dependencies
+//!
+//! `add` accepts a git URL (`https://`, `http://`, `ssh://`, `git://`,
+//! `file://`, an scp-style `git@host:org/repo`, or a bare repository
+//! directory) with an optional `#<ref>` (tag, branch or commit), with or
+//! without a leading `git+`:
+//!
+//! ```text
+//! nova pkg add https://example.com/org/lib
+//! nova pkg add git+https://example.com/org/lib#v1.2.0
+//! nova pkg add file:///C:/repos/lib.git#main
+//! ```
+//!
+//! The repository is cloned (or fetched when already cached) to
+//! `~/.nova/git/<name>-<hash>` (override the root with `NOVA_GIT_CACHE`),
+//! the ref is resolved to a commit and checked out; `nova.toml` must live at
+//! the repository root. `git` from `PATH` does the network and object work -
+//! it is required only for git dependencies. The manifest records
+//! `name = "git+<url>[#<ref>]"` and `nova.lock` records `git = "<url>"` plus
+//! the resolved `commit = "<sha>"`; `install` checks out that exact commit
+//! again and fails if the checkout does not match the lock.
+//!
+//! `nova pkg` is a CLI tool, not sandboxed program code: like the registry
+//! commands it ignores `NOVA_SANDBOX` (git clone/fetch is network access).
+//!
 //!
 //! # Registry layout
 //!
@@ -54,6 +81,12 @@
 //! sha256 = "<digest>"
 //! ```
 //!
+//! Git-sourced packages add `git = "<url>"` and `commit = "<full sha>"` to
+//! their `[[package]]` entry (`sha256` still covers the checked-out tree
+//! copied into `nova_modules/`, excluding `.git`, `nova.lock` and
+//! `nova_modules`). A lockfile entry with `git` but an invalid or missing
+//! `commit` is rejected before anything is cloned or copied.
+//!
 //! The digest is SHA-256 over one `"<rel/path> <sha256-of-file>\n"` line per
 //! file, sorted by relative path (so it is stable across machines and only
 //! depends on file names and contents).
@@ -63,6 +96,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const MANIFEST: &str = "nova.toml";
 const LOCKFILE: &str = "nova.lock";
@@ -74,7 +108,9 @@ usage: nova pkg <command> [args]
 
 commands:
   init                     create nova.toml in the current directory
-  add <name[@ver]|path>     add a dependency (registry name or local package dir)
+  add <name[@ver]|path|git-url[#ref]>
+                           add a dependency (registry name, local package dir,
+                           or git URL with optional #tag/#branch/#commit)
   remove <name>            drop a dependency
   list                     show the declared dependencies
   install                  restore every dependency recorded in nova.lock
@@ -110,11 +146,24 @@ fn registry_root() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    let home = env::var_os("USERPROFILE")
+    home_dir().join(".nova").join("registry")
+}
+
+fn home_dir() -> PathBuf {
+    env::var_os("USERPROFILE")
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".nova").join("registry")
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `NOVA_GIT_CACHE` when set, else `<home>/.nova/git`.
+fn git_cache_root() -> PathBuf {
+    if let Some(dir) = env::var_os("NOVA_GIT_CACHE") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    home_dir().join(".nova").join("git")
 }
 
 /// Entry point for `nova pkg <command> ...`. Returns the process exit code.
@@ -133,7 +182,7 @@ pub fn run(args: &[String]) -> i32 {
     let rest = &args[1..];
     let result = match cmd {
         "init" => no_arg(rest, "init").and_then(|()| cmd_init(&pkg)),
-        "add" => one_arg(rest, "add <name[@ver]|path>").and_then(|a| cmd_add(&pkg, a)),
+        "add" => one_arg(rest, "add <name[@ver]|path|git-url[#ref]>").and_then(|a| cmd_add(&pkg, a)),
         "remove" => one_arg(rest, "remove <name>").and_then(|a| cmd_remove(&pkg, a)),
         "list" => no_arg(rest, "list").and_then(|()| cmd_list(&pkg)),
         "install" => no_arg(rest, "install").and_then(|()| cmd_install(&pkg)),
@@ -223,30 +272,47 @@ fn cmd_init(p: &Pkg) -> Result<String, String> {
     ))
 }
 
-/// `nova pkg add <name[@ver]|path>` - copy a package (registry or local dir)
-/// into `nova_modules/<name>/` and record it in `nova.toml` + `nova.lock`.
+/// `nova pkg add <name[@ver]|path|git-url[#ref]>` - copy a package (registry,
+/// local dir or git checkout) into `nova_modules/<name>/` and record it in
+/// `nova.toml` + `nova.lock`.
 fn cmd_add(p: &Pkg, spec: &str) -> Result<String, String> {
     let mut doc = require_manifest(&p.project)?;
-    let (name, version, src) = resolve_spec(p, spec)?;
-    let dest = p.project.join(MODULES_DIR).join(&name);
-    let same = fs::canonicalize(&src).ok() == fs::canonicalize(&dest).ok() && dest.exists();
+    let resolved = resolve_spec(p, spec)?;
+    let dest = p.project.join(MODULES_DIR).join(&resolved.name);
+    let same = fs::canonicalize(&resolved.src).ok() == fs::canonicalize(&dest).ok() && dest.exists();
     if !same {
-        replace_dir(&src, &dest, &[MODULES_DIR, LOCKFILE, ".git"])?;
+        replace_dir(&resolved.src, &dest, &[MODULES_DIR, LOCKFILE, ".git"])?;
     }
-    set_str(&mut doc, "dependencies", &name, &version);
+    let dep_value = match &resolved.git {
+        Some(g) => g.manifest_value(),
+        None => resolved.version.clone(),
+    };
+    set_str(&mut doc, "dependencies", &resolved.name, &dep_value);
     write_doc(&p.project.join(MANIFEST), &doc)?;
     let digest = dir_digest(&dest)?;
     let mut lock = read_lock_or_empty(&p.project);
+    let (git, commit) = match &resolved.git {
+        Some(g) => (g.url.clone(), g.commit.clone()),
+        None => (String::new(), String::new()),
+    };
     upsert(
         &mut lock,
         LockEntry {
-            name: name.clone(),
-            version: version.clone(),
+            name: resolved.name.clone(),
+            version: resolved.version.clone(),
             sha256: digest,
+            git,
+            commit,
         },
     );
     write_lock(&p.project, &lock)?;
-    Ok(format!("pkg: added {} {}", name, version))
+    Ok(match &resolved.git {
+        Some(g) => format!(
+            "pkg: added {} {} (git {}@{})",
+            resolved.name, resolved.version, g.url, g.commit
+        ),
+        None => format!("pkg: added {} {}", resolved.name, resolved.version),
+    })
 }
 
 /// `nova pkg remove <name>` - drop the dependency from the manifest, the
@@ -279,29 +345,43 @@ fn cmd_remove(p: &Pkg, name: &str) -> Result<String, String> {
     Ok(format!("pkg: removed {}", name))
 }
 
-/// `nova pkg list` - one `name version [installed|missing]` line per declared
-/// dependency, sorted by name.
+/// `nova pkg list` - one `name version state (source)` line per declared
+/// dependency, sorted by name. The source is `registry` for registry/local
+/// packages and `git <url>@<commit>` for git dependencies.
 fn cmd_list(p: &Pkg) -> Result<String, String> {
     let doc = require_manifest(&p.project)?;
     let deps = dependencies(&doc);
     if deps.is_empty() {
         return Ok("pkg: no dependencies".to_string());
     }
+    let lock = read_lock_or_empty(&p.project);
     let mut lines = Vec::with_capacity(deps.len());
-    for (name, version) in deps {
+    for (name, value) in deps {
         let installed = p.project.join(MODULES_DIR).join(&name).is_dir();
-        lines.push(format!(
-            "{} {} {}",
-            name,
-            version,
-            if installed { "installed" } else { "missing" }
-        ));
+        let state = if installed { "installed" } else { "missing" };
+        let entry = lock.iter().find(|e| e.name == name);
+        let line = match parse_git_spec(&value) {
+            Ok(Some(gs)) => {
+                let version = entry.map(|e| e.version.as_str()).unwrap_or("?");
+                let commit = entry
+                    .map(|e| e.commit.as_str())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or("unlocked");
+                format!(
+                    "{} {} {} (git {}@{})",
+                    name, version, state, gs.url, commit
+                )
+            }
+            _ => format!("{} {} {} (registry)", name, value, state),
+        };
+        lines.push(line);
     }
     Ok(lines.join("\n"))
 }
 
-/// `nova pkg install` - restore every lockfile entry from the registry into
-/// `nova_modules/`, verifying the recorded checksum.
+/// `nova pkg install` - restore every lockfile entry into `nova_modules/`:
+/// registry entries from the local registry (checksum verified), git entries
+/// from a checkout of the locked commit (commit and checksum verified).
 fn cmd_install(p: &Pkg) -> Result<String, String> {
     let lock = read_lock(&p.project)?;
     if lock.is_empty() {
@@ -310,6 +390,11 @@ fn cmd_install(p: &Pkg) -> Result<String, String> {
     let mut count = 0usize;
     let skip: &[&str] = &[MODULES_DIR, LOCKFILE, ".git"];
     for entry in &lock {
+        if !entry.git.is_empty() {
+            install_git_entry(p, entry)?;
+            count += 1;
+            continue;
+        }
         let src = p.registry.join(&entry.name).join(&entry.version);
         if !src.is_dir() {
             return Err(format!(
@@ -346,6 +431,61 @@ fn cmd_install(p: &Pkg) -> Result<String, String> {
         count += 1;
     }
     Ok(format!("pkg: installed {} package(s)", count))
+}
+
+/// Restore one git lockfile entry: clone/fetch the cached repository, check
+/// out exactly the locked commit, verify HEAD and the package manifest, then
+/// copy into `nova_modules/<name>` and verify the recorded tree digest.
+fn install_git_entry(p: &Pkg, entry: &LockEntry) -> Result<(), String> {
+    let (dir, fetch_err) = ensure_git_cache(&entry.git)?;
+    let checkout = checkout_commit(&dir, &entry.commit).and_then(|()| git_head(&dir));
+    let head = match checkout {
+        Ok(h) => h,
+        Err(e) => {
+            let detail = match fetch_err {
+                Some(fe) => format!("{}; fetch failed: {}", e, fe),
+                None => e,
+            };
+            return Err(format!(
+                "git commit mismatch for '{}' {}: locked commit {} in '{}' cannot be checked out ({})",
+                entry.name, entry.version, entry.commit, entry.git, detail
+            ));
+        }
+    };
+    if !head.eq_ignore_ascii_case(&entry.commit) {
+        return Err(format!(
+            "git commit mismatch for '{}' {}: lock {}, got {}",
+            entry.name, entry.version, entry.commit, head
+        ));
+    }
+    let manifest = dir.join(MANIFEST);
+    if !manifest.is_file() {
+        return Err(format!(
+            "git repository '{}' at {} has no {} at its root",
+            entry.git, entry.commit, MANIFEST
+        ));
+    }
+    let doc = read_doc(&manifest)?;
+    let (name, version) = checked_manifest_id(&doc, &manifest)?;
+    if name != entry.name || version != entry.version {
+        return Err(format!(
+            "git package mismatch for '{}' at {}: lock expects {} {}, repository has {} {}",
+            entry.git, entry.commit, entry.name, entry.version, name, version
+        ));
+    }
+    let dest = p.project.join(MODULES_DIR).join(&entry.name);
+    replace_dir(&dir, &dest, &[MODULES_DIR, LOCKFILE, ".git"])?;
+    if !entry.sha256.is_empty() {
+        let got = dir_digest(&dest)?;
+        if got != entry.sha256 {
+            let _ = fs::remove_dir_all(&dest);
+            return Err(format!(
+                "checksum mismatch for '{}' {} (lock {}, got {})",
+                entry.name, entry.version, entry.sha256, got
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// True when `src` has a top-level entry that `copy_dir` would skip.
@@ -434,20 +574,71 @@ fn cmd_search(p: &Pkg, substr: Option<&str>) -> Result<String, String> {
 // Spec resolution
 // ---------------------------------------------------------------------------
 
-/// Resolve an `add` argument to `(name, version, source dir)`.
+/// A resolved dependency: identity, the directory to copy from, and git
+/// provenance when it came from a git repository.
+struct ResolvedDep {
+    name: String,
+    version: String,
+    src: PathBuf,
+    git: Option<GitSource>,
+}
+
+#[derive(Clone, Debug)]
+struct GitSource {
+    url: String,
+    git_ref: Option<String>,
+    commit: String,
+}
+
+impl GitSource {
+    /// Manifest value recorded for a git dependency.
+    fn manifest_value(&self) -> String {
+        match &self.git_ref {
+            Some(r) => format!("git+{}#{}", self.url, r),
+            None => format!("git+{}", self.url),
+        }
+    }
+}
+
+/// A parsed git dependency spec: URL (without `git+` / `#ref`) and optional ref.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitSpec {
+    url: String,
+    git_ref: Option<String>,
+}
+
+/// Resolve an `add` argument to a [`ResolvedDep`].
 ///
-/// An existing directory is a local package: its `nova.toml` supplies the
-/// name/version (bare `*.nova` dirs fall back to the directory name and
-/// `0.1.0`). Anything else is `name[@ver]` looked up in the registry; without
-/// a version the highest published one is picked.
-fn resolve_spec(p: &Pkg, spec: &str) -> Result<(String, String, PathBuf), String> {
+/// A git URL (`https://`, `http://`, `ssh://`, `git://`, `file://`, scp-like
+/// `git@host:org/repo`, or `git+` prefixed, with optional `#<ref>`) is cloned
+/// into the git cache and checked out at the resolved commit. An existing
+/// directory is a local package: its `nova.toml` supplies the name/version
+/// (bare `*.nova` dirs fall back to the directory name and `0.1.0`, while a
+/// bare git repository directory is treated as a git source). Anything else
+/// is `name[@ver]` looked up in the registry; without a version the highest
+/// published one is picked.
+fn resolve_spec(p: &Pkg, spec: &str) -> Result<ResolvedDep, String> {
+    if let Some(gs) = parse_git_spec(spec)? {
+        return resolve_git(gs);
+    }
     let local = PathBuf::from(spec);
     if local.is_dir() {
         let manifest = local.join(MANIFEST);
         if manifest.is_file() {
             let doc = read_doc(&manifest)?;
             let (name, version) = checked_manifest_id(&doc, &manifest)?;
-            return Ok((name, version, local));
+            return Ok(ResolvedDep {
+                name,
+                version,
+                src: local,
+                git: None,
+            });
+        }
+        if is_bare_git_repo(&local) {
+            return resolve_git(GitSpec {
+                url: path_to_file_url(&local),
+                git_ref: None,
+            });
         }
         let name = local
             .file_name()
@@ -457,7 +648,12 @@ fn resolve_spec(p: &Pkg, spec: &str) -> Result<(String, String, PathBuf), String
         if !valid_name(&name) {
             return Err(format!("invalid package name '{}'", name));
         }
-        return Ok((name, DEFAULT_VERSION.to_string(), local));
+        return Ok(ResolvedDep {
+            name,
+            version: DEFAULT_VERSION.to_string(),
+            src: local,
+            git: None,
+        });
     }
     if local.exists() {
         return Err(format!("'{}' is not a package directory", spec));
@@ -501,7 +697,344 @@ fn resolve_spec(p: &Pkg, spec: &str) -> Result<(String, String, PathBuf), String
                 .ok_or_else(|| format!("'{}' has no published versions", name))?
         }
     };
-    Ok((name.to_string(), version.clone(), name_dir.join(version)))
+    Ok(ResolvedDep {
+        name: name.to_string(),
+        src: name_dir.join(&version),
+        version,
+        git: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Git dependency sources
+// ---------------------------------------------------------------------------
+
+/// Recognize a git dependency spec. Returns `Ok(None)` when the spec is not a
+/// git URL (normal registry / local specs), and an error for malformed git
+/// specs so a typo does not silently fall through to the registry.
+fn parse_git_spec(spec: &str) -> Result<Option<GitSpec>, String> {
+    let (body, raw_ref) = match spec.split_once('#') {
+        Some((b, r)) => (b, Some(r)),
+        None => (spec, None),
+    };
+    let (url, forced) = match body.strip_prefix("git+") {
+        Some(rest) => (rest, true),
+        None => (body, false),
+    };
+    if !forced && !has_git_scheme(url) {
+        return Ok(None);
+    }
+    if !valid_git_url(url) {
+        return Err(format!("invalid git URL '{}'", spec));
+    }
+    let git_ref = match raw_ref {
+        Some("") => return Err(format!("empty git ref in '{}'", spec)),
+        Some(r) => {
+            if !valid_git_ref(r) {
+                return Err(format!("invalid git ref '{}'", r));
+            }
+            Some(r.to_string())
+        }
+        None => None,
+    };
+    Ok(Some(GitSpec {
+        url: url.to_string(),
+        git_ref,
+    }))
+}
+
+fn has_git_scheme(url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("ssh://")
+        || url.starts_with("git://")
+        || url.starts_with("file://")
+        || is_scp_git_url(url)
+}
+
+/// `git@host:org/repo` (scp-like, no scheme).
+fn is_scp_git_url(url: &str) -> bool {
+    match url.split_once(':') {
+        Some((host, path)) => {
+            !host.is_empty()
+                && host.contains('@')
+                && !host.contains('/')
+                && !host.contains('\\')
+                && !path.is_empty()
+        }
+        None => false,
+    }
+}
+
+fn valid_git_url(url: &str) -> bool {
+    !url.is_empty()
+        && !url.starts_with('-')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && has_git_scheme(url)
+}
+
+fn valid_git_ref(r: &str) -> bool {
+    if r.is_empty()
+        || r.len() > 255
+        || r.starts_with('-')
+        || r.starts_with('/')
+        || r.starts_with('.')
+        || r.ends_with('/')
+        || r.ends_with('.')
+        || r.contains("..")
+        || r.contains("//")
+        || r.contains("@{")
+    {
+        return false;
+    }
+    r.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '+'))
+}
+
+/// A full SHA-1 (40 hex) or SHA-256 (64 hex) commit id.
+fn valid_git_commit(c: &str) -> bool {
+    (c.len() == 40 || c.len() == 64) && c.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A bare repository directory has `HEAD`, `objects/` and `refs/` at its root.
+fn is_bare_git_repo(path: &Path) -> bool {
+    path.join("HEAD").is_file() && path.join("objects").is_dir() && path.join("refs").is_dir()
+}
+
+/// `file://` URL for a local directory (bare repository passed as a path).
+fn path_to_file_url(path: &Path) -> String {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = canon.to_string_lossy().replace('\\', "/");
+    let raw = raw.strip_prefix("//?/").unwrap_or(&raw).to_string();
+    let mut enc = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '%' => enc.push_str("%25"),
+            ' ' => enc.push_str("%20"),
+            '#' => enc.push_str("%23"),
+            '?' => enc.push_str("%3F"),
+            c => enc.push(c),
+        }
+    }
+    if enc.starts_with('/') {
+        format!("file://{}", enc)
+    } else {
+        format!("file:///{}", enc)
+    }
+}
+
+/// Cache directory for a git URL: `<cache>/<repo-name>-<first 16 hex of
+/// SHA-256(url)>`, where the cache root is `NOVA_GIT_CACHE` or
+/// `<home>/.nova/git`.
+fn git_cache_dir(url: &str) -> PathBuf {
+    let base = url
+        .trim_end_matches('/')
+        .rsplit(|c| c == '/' || c == ':')
+        .next()
+        .unwrap_or("repo");
+    let base = base.strip_suffix(".git").unwrap_or(base);
+    let base = if base.is_empty() {
+        "repo".to_string()
+    } else {
+        sanitize_name(base)
+    };
+    let hex = to_hex(&sha256_bytes(url.as_bytes()));
+    git_cache_root().join(format!("{}-{}", base, &hex[..16]))
+}
+
+/// Collapse git's multi-line stderr into one line for `pkg: ...` errors.
+fn one_line(text: &str) -> String {
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if joined.is_empty() {
+        "git failed".to_string()
+    } else {
+        joined
+    }
+}
+
+/// Run `git` (deterministic checkout settings, no interactive prompts) and
+/// return trimmed stdout on success or a single-line error with git's stderr.
+fn git_run(cwd: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-c")
+        .arg("core.autocrlf=false")
+        .arg("-c")
+        .arg("advice.detachedHead=false")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(dir) = cwd {
+        cmd.arg("-C").arg(dir);
+    }
+    cmd.args(args);
+    let out = cmd.output().map_err(|e| {
+        format!(
+            "cannot run 'git': {} (git is required for git dependencies)",
+            e
+        )
+    })?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(one_line(&String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+/// `git_run` for ref probes (`rev-parse --verify --quiet`): `None` when the
+/// probe fails instead of surfacing stderr.
+fn git_try(cwd: &Path, args: &[&str]) -> Option<String> {
+    git_run(Some(cwd), args).ok().filter(|s| !s.is_empty())
+}
+
+fn git_head(dir: &Path) -> Result<String, String> {
+    git_run(Some(dir), &["rev-parse", "HEAD^{commit}"])
+}
+
+/// Clone `url` into the cache, or fetch when already cached. A fetch failure
+/// on an existing cache is returned as `Some(err)` so callers can still use
+/// the cached objects (offline install) and surface the error only when ref
+/// resolution itself fails.
+fn ensure_git_cache(url: &str) -> Result<(PathBuf, Option<String>), String> {
+    let dir = git_cache_dir(url);
+    if dir.join(".git").is_dir() {
+        let fetch = git_run(
+            Some(&dir),
+            &["fetch", "--quiet", "--tags", "--force", "--prune", "origin"],
+        );
+        return Ok((dir, fetch.err()));
+    }
+    if dir.exists() {
+        fs::remove_dir_all(&dir)
+            .map_err(|e| format!("cannot clear git cache '{}': {}", dir.display(), e))?;
+    }
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create git cache '{}': {}", parent.display(), e))?;
+    }
+    let dir_str = dir
+        .to_str()
+        .ok_or_else(|| format!("git cache path '{}' is not valid UTF-8", dir.display()))?;
+    git_run(None, &["clone", "--quiet", "--", url, dir_str]).map_err(|e| {
+        let _ = fs::remove_dir_all(&dir);
+        format!("cannot clone git repository '{}': {}", url, e)
+    })?;
+    Ok((dir, None))
+}
+
+/// Resolve a requested tag/branch/commit (or the remote default branch) to a
+/// full commit hash in the cached checkout.
+fn resolve_git_ref(dir: &Path, want: Option<&str>) -> Result<String, String> {
+    match want {
+        Some(r) => {
+            let candidates = [
+                format!("refs/tags/{}^{{commit}}", r),
+                format!("refs/remotes/origin/{}^{{commit}}", r),
+                format!("{}^{{commit}}", r),
+            ];
+            for cand in &candidates {
+                if let Some(sha) = git_try(dir, &["rev-parse", "--verify", "--quiet", cand]) {
+                    if valid_git_commit(&sha) {
+                        return Ok(sha.to_ascii_lowercase());
+                    }
+                }
+            }
+            if git_run(Some(dir), &["fetch", "--quiet", "origin", r]).is_ok() {
+                if let Some(sha) =
+                    git_try(dir, &["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"])
+                {
+                    if valid_git_commit(&sha) {
+                        return Ok(sha.to_ascii_lowercase());
+                    }
+                }
+            }
+            Err(format!("unknown git ref '{}'", r))
+        }
+        None => {
+            if let Some(sha) = git_try(dir, &["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"]) {
+                if valid_git_commit(&sha) {
+                    return Ok(sha.to_ascii_lowercase());
+                }
+            }
+            let _ = git_run(Some(dir), &["remote", "set-head", "origin", "--auto"]);
+            if let Some(sha) = git_try(dir, &["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"]) {
+                if valid_git_commit(&sha) {
+                    return Ok(sha.to_ascii_lowercase());
+                }
+            }
+            if let Some(sha) = git_try(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+                if valid_git_commit(&sha) {
+                    return Ok(sha.to_ascii_lowercase());
+                }
+            }
+            Err("cannot determine the repository HEAD".to_string())
+        }
+    }
+}
+
+/// Check out `commit` detached and reset/clean the worktree so the tree that
+/// gets copied is exactly the committed tree.
+fn checkout_commit(dir: &Path, commit: &str) -> Result<(), String> {
+    git_run(
+        Some(dir),
+        &["checkout", "--quiet", "--detach", "--force", commit],
+    )?;
+    git_run(Some(dir), &["reset", "--quiet", "--hard", commit])?;
+    git_run(Some(dir), &["clean", "--quiet", "-fdx"])?;
+    Ok(())
+}
+
+/// Resolve a git spec for `nova pkg add`: clone/fetch, resolve ref, check out
+/// the commit, and read `nova.toml` from the repository root.
+fn resolve_git(gs: GitSpec) -> Result<ResolvedDep, String> {
+    let (dir, fetch_err) = ensure_git_cache(&gs.url)?;
+    let commit = match resolve_git_ref(&dir, gs.git_ref.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            let detail = match fetch_err {
+                Some(fe) => format!("{}; fetch failed: {}", e, fe),
+                None => e,
+            };
+            return Err(format!(
+                "cannot resolve git dependency '{}': {}",
+                gs.url, detail
+            ));
+        }
+    };
+    checkout_commit(&dir, &commit).map_err(|e| {
+        format!(
+            "cannot check out git commit {} from '{}': {}",
+            commit, gs.url, e
+        )
+    })?;
+    let head = git_head(&dir)?;
+    if !head.eq_ignore_ascii_case(&commit) {
+        return Err(format!(
+            "git checkout mismatch for '{}': expected {}, got {}",
+            gs.url, commit, head
+        ));
+    }
+    let manifest = dir.join(MANIFEST);
+    if !manifest.is_file() {
+        return Err(format!(
+            "git repository '{}' has no {} at its root",
+            gs.url, MANIFEST
+        ));
+    }
+    let doc = read_doc(&manifest)?;
+    let (name, version) = checked_manifest_id(&doc, &manifest)?;
+    Ok(ResolvedDep {
+        name,
+        version,
+        src: dir,
+        git: Some(GitSource {
+            url: gs.url,
+            git_ref: gs.git_ref,
+            commit,
+        }),
+    })
 }
 
 fn version_dirs(dir: &Path) -> Result<Vec<String>, String> {
@@ -638,6 +1171,11 @@ struct LockEntry {
     name: String,
     version: String,
     sha256: String,
+    /// Git repository URL for git-sourced packages; empty for registry /
+    /// local packages.
+    git: String,
+    /// Resolved full commit hash for git-sourced packages; empty otherwise.
+    commit: String,
 }
 
 fn read_lock(project: &Path) -> Result<Vec<LockEntry>, String> {
@@ -674,10 +1212,42 @@ fn read_lock(project: &Path) -> Result<Vec<LockEntry>, String> {
             ));
         }
         let sha256 = sec.get_str("sha256").unwrap_or("").to_string();
+        let git = sec.get_str("git").unwrap_or("").to_string();
+        let mut commit = sec.get_str("commit").unwrap_or("").to_string();
+        if git.is_empty() {
+            if !commit.is_empty() {
+                return Err(format!(
+                    "{}: [[package]] '{}' has 'commit' without 'git'",
+                    LOCKFILE, name
+                ));
+            }
+        } else {
+            if !valid_git_url(&git) {
+                return Err(format!(
+                    "{}: invalid git URL '{}' for '{}'",
+                    LOCKFILE, git, name
+                ));
+            }
+            if commit.is_empty() {
+                return Err(format!(
+                    "{}: [[package]] '{}' has 'git' without 'commit'",
+                    LOCKFILE, name
+                ));
+            }
+            if !valid_git_commit(&commit) {
+                return Err(format!(
+                    "{}: invalid git commit '{}' for '{}'",
+                    LOCKFILE, commit, name
+                ));
+            }
+            commit = commit.to_ascii_lowercase();
+        }
         out.push(LockEntry {
             name: name.to_string(),
             version: version.to_string(),
             sha256,
+            git,
+            commit,
         });
     }
     Ok(out)
@@ -690,14 +1260,25 @@ fn read_lock_or_empty(project: &Path) -> Vec<LockEntry> {
 fn write_lock(project: &Path, entries: &[LockEntry]) -> Result<(), String> {
     let mut doc = TomlDoc::default();
     for e in entries {
+        let mut lines = vec![
+            TomlLine::Key("name".to_string(), TomlValue::Str(e.name.clone())),
+            TomlLine::Key("version".to_string(), TomlValue::Str(e.version.clone())),
+            TomlLine::Key("sha256".to_string(), TomlValue::Str(e.sha256.clone())),
+        ];
+        if !e.git.is_empty() {
+            lines.push(TomlLine::Key(
+                "git".to_string(),
+                TomlValue::Str(e.git.clone()),
+            ));
+            lines.push(TomlLine::Key(
+                "commit".to_string(),
+                TomlValue::Str(e.commit.clone()),
+            ));
+        }
         doc.sections.push(TomlSection {
             name: "package".to_string(),
             array: true,
-            lines: vec![
-                TomlLine::Key("name".to_string(), TomlValue::Str(e.name.clone())),
-                TomlLine::Key("version".to_string(), TomlValue::Str(e.version.clone())),
-                TomlLine::Key("sha256".to_string(), TomlValue::Str(e.sha256.clone())),
-            ],
+            lines,
         });
     }
     write_doc(&project.join(LOCKFILE), &doc)
@@ -1605,5 +2186,136 @@ mod tests {
         let lock =
             parse_toml("\u{feff}[[package]]\nname = \"x\"\nversion = \"1.0.0\"\n").unwrap();
         assert!(lock.sections.iter().any(|s| s.array && s.name == "package"));
+    }
+
+    #[test]
+    fn git_specs_parse_and_validate() {
+        // Non-git specs fall through untouched.
+        assert_eq!(parse_git_spec("greet").unwrap(), None);
+        assert_eq!(parse_git_spec("greet@0.2.0").unwrap(), None);
+        assert_eq!(parse_git_spec("0.2.0").unwrap(), None);
+        assert_eq!(parse_git_spec("C:\\repos\\pkg").unwrap(), None);
+
+        let gs = parse_git_spec("git+https://example.com/org/lib.git#v1.2.3")
+            .unwrap()
+            .unwrap();
+        assert_eq!(gs.url, "https://example.com/org/lib.git");
+        assert_eq!(gs.git_ref.as_deref(), Some("v1.2.3"));
+        let gs = parse_git_spec("file:///C:/repos/lib#main").unwrap().unwrap();
+        assert_eq!(gs.url, "file:///C:/repos/lib");
+        assert_eq!(gs.git_ref.as_deref(), Some("main"));
+        let gs = parse_git_spec("git@github.com:org/repo#feature/x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(gs.url, "git@github.com:org/repo");
+        assert_eq!(gs.git_ref.as_deref(), Some("feature/x"));
+        let gs = parse_git_spec("https://example.com/org/lib")
+            .unwrap()
+            .unwrap();
+        assert_eq!(gs.git_ref, None);
+
+        for bad in [
+            "git+",
+            "git+bogus",
+            "git+ftp://example.com/lib",
+            "https://example.com/a#",
+            "https://example.com/a#-x",
+            "https://example.com/a#a..b",
+            "https://example.com/a#a b",
+            "https://example.com/a#one#two",
+            "https://example.com/a b",
+        ] {
+            assert!(parse_git_spec(bad).is_err(), "should reject {:?}", bad);
+        }
+
+        assert!(valid_git_ref("v1.0.0"));
+        assert!(valid_git_ref("feature/x-1"));
+        assert!(valid_git_ref("+refs/heads/main"));
+        assert!(!valid_git_ref(""));
+        assert!(!valid_git_ref("--upload-pack=x"));
+        assert!(!valid_git_ref("a..b"));
+        assert!(!valid_git_ref("a b"));
+        assert!(!valid_git_ref("/leading"));
+        assert!(!valid_git_ref("trailing."));
+        assert!(valid_git_commit(&"a".repeat(40)));
+        assert!(valid_git_commit(&"A".repeat(64)));
+        assert!(!valid_git_commit("abc123"));
+        assert!(!valid_git_commit(&"g".repeat(40)));
+    }
+
+    #[test]
+    fn lockfile_roundtrips_git_entries() {
+        let root = tmp_dir("gitlock");
+        let entries = vec![
+            LockEntry {
+                name: "a".into(),
+                version: "1.0.0".into(),
+                sha256: "aa".into(),
+                git: "https://example.com/a".into(),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            },
+            LockEntry {
+                name: "b".into(),
+                version: "2.0.0".into(),
+                sha256: "bb".into(),
+                git: String::new(),
+                commit: String::new(),
+            },
+        ];
+        write_lock(&root, &entries).unwrap();
+        let text = read(&root.join("nova.lock"));
+        assert!(
+            text.contains("git = \"https://example.com/a\""),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("commit = \"0123456789abcdef0123456789abcdef01234567\""),
+            "{}",
+            text
+        );
+        // Registry entries keep the original three-field shape.
+        let plain = text.rsplit("[[package]]").next().unwrap();
+        assert!(!plain.contains("git = "), "{}", text);
+        let back = read_lock(&root).unwrap();
+        assert_eq!(back, entries);
+
+        // Uppercase commit hex normalizes during read.
+        write(
+            &root.join("nova.lock"),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsha256 = \"\"\n\
+             git = \"https://example.com/a\"\ncommit = \"0123456789ABCDEF0123456789ABCDEF01234567\"\n",
+        );
+        assert_eq!(read_lock(&root).unwrap()[0].commit, "0123456789abcdef0123456789abcdef01234567");
+
+        // Invalid combinations are rejected at lockfile read time.
+        write(
+            &root.join("nova.lock"),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsha256 = \"\"\n\
+             git = \"https://example.com/a\"\ncommit = \"nothex\"\n",
+        );
+        let err = read_lock(&root).unwrap_err();
+        assert!(err.contains("invalid git commit"), "{}", err);
+        write(
+            &root.join("nova.lock"),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsha256 = \"\"\n\
+             git = \"https://example.com/a\"\n",
+        );
+        let err = read_lock(&root).unwrap_err();
+        assert!(err.contains("without 'commit'"), "{}", err);
+        write(
+            &root.join("nova.lock"),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsha256 = \"\"\n\
+             commit = \"0123456789abcdef0123456789abcdef01234567\"\n",
+        );
+        let err = read_lock(&root).unwrap_err();
+        assert!(err.contains("without 'git'"), "{}", err);
+        write(
+            &root.join("nova.lock"),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsha256 = \"\"\n\
+             git = \"--upload-pack=evil\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\n",
+        );
+        let err = read_lock(&root).unwrap_err();
+        assert!(err.contains("invalid git URL"), "{}", err);
     }
 }

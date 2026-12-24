@@ -235,15 +235,37 @@ fn vm_for(opts: &RunOpts) -> vm::VM {
 }
 
 /// Print the `nova run --coverage` text report: the per-line table for the
-/// entry chunk plus the file-wide summary.
+/// entry chunk plus the file-wide line and branch summaries.
 fn print_coverage_text(program: &bytecode::Program) {
     let main = &program.chunks[0];
     print!("{}", vm::coverage::render_line_table(&main.name, &main.lines));
     println!("{}", vm::coverage::summary_text());
+    println!("{}", vm::coverage::branch_summary_text());
+}
+
+/// Per-branch detail rows for the JSON coverage object: one object per
+/// conditional-jump site (`taken` vs `not_taken` outcomes).
+fn branch_details_json() -> String {
+    let rows: Vec<String> = vm::coverage::branch_report()
+        .iter()
+        .map(|b| {
+            format!(
+                "{{\"chunk\":\"{}\",\"ip\":{},\"target\":{},\"line\":{},\"taken\":{},\"not_taken\":{}}}",
+                json_escape(&b.chunk),
+                b.ip,
+                b.target,
+                b.line,
+                b.taken,
+                b.not_taken
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
 }
 
 /// JSON variant of the coverage report: one object with the summary and the
-/// entry chunk's per-line counts (`count: null` = never executed).
+/// entry chunk's per-line counts (`count: null` = never executed), the
+/// branch summary and the per-branch detail array.
 fn print_coverage_json(program: &bytecode::Program) {
     let main = &program.chunks[0];
     let mut rows: Vec<String> = Vec::new();
@@ -255,12 +277,17 @@ fn print_coverage_json(program: &bytecode::Program) {
         }
     }
     let (c, t) = vm::coverage::summary();
+    let (bc, bt) = vm::coverage::branch_summary();
     println!(
-        "{{\"ok\":true,\"covered\":{},\"total\":{},\"percent\":{:.3},\"lines\":[{}]}}",
+        "{{\"ok\":true,\"covered\":{},\"total\":{},\"percent\":{:.3},\"lines\":[{}],\"branches\":{{\"covered\":{},\"total\":{},\"percent\":{:.3}}},\"branch_details\":{}}}",
         c,
         t,
         vm::coverage::pct(c, t),
-        rows.join(",")
+        rows.join(","),
+        bc,
+        bt,
+        vm::coverage::pct(bc, bt),
+        branch_details_json()
     );
 }
 

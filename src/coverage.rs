@@ -1,4 +1,4 @@
-//! Line coverage and profiling counters for the Nova VM.
+//! Line and branch coverage plus profiling counters for the Nova VM.
 //!
 //! The VM counts how many times each instruction executes into a plain
 //! `Vec<u32>` per chunk (no locks on the hot path) and merges those counters
@@ -6,15 +6,26 @@
 //! [`enable`] and checked once per run, so a disabled VM pays a single
 //! predictable branch per instruction - the same cost as the op counter.
 //!
+//! Branch coverage follows the same pattern: every conditional jump
+//! (`JumpIfFalse` / `JumpIfTrue`) in the compiled chunk is a branch site,
+//! keyed by its bytecode IP plus target. The VM records which outcome fired
+//! (jump taken vs fall-through), so the site identity lives in the bytecode
+//! itself and survives optimizer passes: a branch the optimizer folds away
+//! simply no longer exists in the final code. `if`/`elif`/`else`, match arm
+//! tests and short-circuit `&&`/`||` all compile to these conditional jumps,
+//! and two arms sharing a source line still have distinct IPs. Both
+//! counters are compiled out of the non-coverage monomorphisation of the
+//! interpreter loop.
+//!
 //! Consumers:
-//!   * `nova run --coverage <file>` - per-line table + summary for one run.
+//!   * `nova run --coverage <file>` - per-line table + line/branch summary.
 //!   * `nova profile <file>` - hottest lines of one run.
 //!   * `nova test --coverage` - per-file summaries across a test suite.
 //!
 //! The store is process-global and Mutex-backed: call [`reset`] between runs
 //! that must be measured independently.
 
-use crate::bytecode::Chunk;
+use crate::bytecode::{Chunk, Op};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -26,13 +37,41 @@ thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// One conditional-jump site's accumulated counters inside a chunk entry.
+#[derive(Clone, Debug)]
+struct BranchEntry {
+    ip: u32,
+    target: u32,
+    line: u32,
+    taken: u32,
+    not_taken: u32,
+}
+
 /// One chunk's accumulated counts. Entries are keyed by chunk name plus the
-/// exact line table, so a chunk re-run merges into its own entry while two
-/// different chunks that happen to share a name stay separate.
+/// exact line table (and branch-site layout), so a chunk re-run merges into
+/// its own entry while two different chunks that happen to share a name stay
+/// separate.
 struct ChunkEntry {
     name: String,
     lines: Vec<u32>,
     counts: Vec<u32>,
+    /// One entry per conditional jump in `code`, in IP order.
+    branches: Vec<BranchEntry>,
+}
+
+/// A branch site from the accumulated store, exposed by [`branch_report`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchInfo {
+    pub chunk: String,
+    /// Bytecode index of the `JumpIfFalse` / `JumpIfTrue`.
+    pub ip: u32,
+    /// Jump target for the taken outcome.
+    pub target: u32,
+    pub line: u32,
+    /// Times the jump was taken (branch to `target`).
+    pub taken: u32,
+    /// Times the condition fell through to the next instruction.
+    pub not_taken: u32,
 }
 
 static STORE: Mutex<Vec<ChunkEntry>> = Mutex::new(Vec::new());
@@ -112,6 +151,59 @@ pub fn summary_text() -> String {
     format!("covered {}/{} lines ({:.1}%)", c, t, pct(c, t))
 }
 
+/// Every conditional-jump site in the store, sorted by chunk, IP and target.
+/// Each site carries both outcomes: `taken` (jumped to `target`) and
+/// `not_taken` (fell through). Sites are keyed by their compiled bytecode
+/// IP, so two branches on the same source line (e.g. two match arms) stay
+/// distinct.
+pub fn branch_report() -> Vec<BranchInfo> {
+    let store = lock_store();
+    let mut rows: Vec<BranchInfo> = Vec::new();
+    for e in store.iter() {
+        for b in &e.branches {
+            rows.push(BranchInfo {
+                chunk: e.name.clone(),
+                ip: b.ip,
+                target: b.target,
+                line: b.line,
+                taken: b.taken,
+                not_taken: b.not_taken,
+            });
+        }
+    }
+    rows.sort_by(|a, b| {
+        a.chunk
+            .cmp(&b.chunk)
+            .then_with(|| a.ip.cmp(&b.ip))
+            .then_with(|| a.target.cmp(&b.target))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    rows
+}
+
+/// `(covered, total)` over the branch report. Every branch site has two
+/// outcomes (taken and not-taken), so `total` is twice the site count and
+/// `covered` is the number of outcomes that fired at least once.
+pub fn branch_summary() -> (usize, usize) {
+    let rep = branch_report();
+    let mut covered = 0usize;
+    for b in &rep {
+        if b.taken > 0 {
+            covered += 1;
+        }
+        if b.not_taken > 0 {
+            covered += 1;
+        }
+    }
+    (covered, rep.len() * 2)
+}
+
+/// `branches covered X/Y (Z%)` for the current store.
+pub fn branch_summary_text() -> String {
+    let (c, t) = branch_summary();
+    format!("branches covered {}/{} ({:.1}%)", c, t, pct(c, t))
+}
+
 /// Per-line totals for one chunk: `(line, count)` for every distinct line in
 /// `lines`, sorted by line, with counts summed across instructions and across
 /// chunk entries sharing that name.
@@ -180,6 +272,10 @@ pub fn render_profile(limit: usize, source: Option<&str>, ops: u64) -> String {
 pub struct RunCounters<'a> {
     chunks: &'a [Chunk],
     counts: Vec<Vec<u32>>,
+    /// Per-instruction branch outcome counters, parallel to `counts` and
+    /// indexed by the conditional jump's own IP. Only read at jump sites.
+    taken: Vec<Vec<u32>>,
+    not_taken: Vec<Vec<u32>>,
     active: bool,
 }
 
@@ -187,14 +283,19 @@ impl<'a> RunCounters<'a> {
     /// Allocate one counter row per chunk (sized to its code) when armed.
     pub fn new(chunks: &'a [Chunk]) -> Self {
         let active = is_enabled();
-        let counts = if active {
-            chunks.iter().map(|c| vec![0u32; c.code.len()]).collect()
+        let (counts, taken, not_taken) = if active {
+            let counts: Vec<Vec<u32>> = chunks.iter().map(|c| vec![0u32; c.code.len()]).collect();
+            let taken = counts.iter().map(|row| vec![0u32; row.len()]).collect();
+            let not_taken = counts.iter().map(|row| vec![0u32; row.len()]).collect();
+            (counts, taken, not_taken)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new(), Vec::new())
         };
         RunCounters {
             chunks,
             counts,
+            taken,
+            not_taken,
             active,
         }
     }
@@ -205,6 +306,8 @@ impl<'a> RunCounters<'a> {
         RunCounters {
             chunks,
             counts: Vec::new(),
+            taken: Vec::new(),
+            not_taken: Vec::new(),
             active: false,
         }
     }
@@ -215,34 +318,94 @@ impl<'a> RunCounters<'a> {
         let c = &mut self.counts[chunk][ip];
         *c = c.saturating_add(1);
     }
+
+    /// Record one conditional-jump outcome at `ip` (the conditional jump's
+    /// own index): `taken` = branched to the target, `!taken` = fell through.
+    /// Only called from the `COV=true` monomorphisation of the VM loop.
+    #[inline(always)]
+    pub fn branch(&mut self, chunk: usize, ip: usize, taken: bool) {
+        let row = if taken {
+            &mut self.taken[chunk]
+        } else {
+            &mut self.not_taken[chunk]
+        };
+        let c = &mut row[ip];
+        *c = c.saturating_add(1);
+    }
 }
 
 impl Drop for RunCounters<'_> {
     fn drop(&mut self) {
         if self.active {
-            merge(self.chunks, &self.counts);
+            merge_with_branches(self.chunks, &self.counts, &self.taken, &self.not_taken);
         }
     }
 }
 
-/// Fold one run's counters into the global store, merging with an existing
-/// entry when the chunk name and line table match exactly.
+/// True when two branch tables describe the same compiled sites.
+fn same_branch_layout(a: &[BranchEntry], b: &[BranchEntry]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.ip == y.ip && x.target == y.target && x.line == y.line)
+}
+
+/// Fold one run's line counters into the global store (no branch data).
+#[cfg(test)]
 fn merge(chunks: &[Chunk], counts: &[Vec<u32>]) {
+    merge_with_branches(chunks, counts, &[], &[]);
+}
+
+/// Fold one run's counters into the global store, merging with an existing
+/// entry when the chunk name, line table and branch-site layout all match
+/// exactly. `taken`/`not_taken` are indexed `[chunk][ip]` like `counts`.
+fn merge_with_branches(
+    chunks: &[Chunk],
+    counts: &[Vec<u32>],
+    taken: &[Vec<u32>],
+    not_taken: &[Vec<u32>],
+) {
     let mut store = lock_store();
-    for (ch, cnts) in chunks.iter().zip(counts.iter()) {
+    for (ci, (ch, cnts)) in chunks.iter().zip(counts.iter()).enumerate() {
+        // Branch sites are exactly the conditional jumps of the compiled
+        // chunk: stable bytecode-IP identities that survive optimizer passes,
+        // and disappear with the instruction when the optimizer folds it away.
+        let mut branches: Vec<BranchEntry> = Vec::new();
+        for (ip, op) in ch.code.iter().enumerate() {
+            let target = match op {
+                Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => *t,
+                _ => continue,
+            };
+            branches.push(BranchEntry {
+                ip: ip as u32,
+                target,
+                line: ch.lines.get(ip).copied().unwrap_or(0),
+                taken: taken.get(ci).and_then(|v| v.get(ip)).copied().unwrap_or(0),
+                not_taken: not_taken
+                    .get(ci)
+                    .and_then(|v| v.get(ip))
+                    .copied()
+                    .unwrap_or(0),
+            });
+        }
         match store
             .iter_mut()
-            .find(|e| e.name == ch.name && e.lines == ch.lines)
+            .find(|e| e.name == ch.name && e.lines == ch.lines && same_branch_layout(&e.branches, &branches))
         {
             Some(e) => {
                 for (dst, src) in e.counts.iter_mut().zip(cnts.iter()) {
                     *dst = dst.saturating_add(*src);
+                }
+                for (dst, src) in e.branches.iter_mut().zip(branches.iter()) {
+                    dst.taken = dst.taken.saturating_add(src.taken);
+                    dst.not_taken = dst.not_taken.saturating_add(src.not_taken);
                 }
             }
             None => store.push(ChunkEntry {
                 name: ch.name.clone(),
                 lines: ch.lines.clone(),
                 counts: cnts.clone(),
+                branches,
             }),
         }
     }
@@ -398,6 +561,236 @@ mod tests {
         assert!(main.iter().all(|e| e.2 > 0), "every main line executed here");
         let (c, t) = summary();
         assert!(c > 0 && t >= c);
+        reset();
+    }
+
+    fn compile_program(src: &str, optimize: bool) -> crate::bytecode::Program {
+        let tokens = crate::lexer::lex(src).expect("lex");
+        let stmts = crate::parser::parse_program(tokens).expect("parse");
+        let mut program = crate::compiler::compile(&stmts).expect("compile");
+        if optimize {
+            crate::optimizer::optimize(&mut program);
+        }
+        program
+    }
+
+    /// Run a program with coverage armed and return its captured output.
+    fn run_covered(program: &crate::bytecode::Program) -> String {
+        enable();
+        let mut machine = super::super::VM::new();
+        machine.set_output_capture(true);
+        machine.run_program(program).expect("run");
+        disable();
+        machine.take_output()
+    }
+
+    #[test]
+    fn branch_counters_record_taken_and_not_taken_per_ip() {
+        let _g = test_lock();
+        reset();
+        let ch = Chunk {
+            name: "cov_test_branch_sites".to_string(),
+            arity: 0,
+            nlocals: 0,
+            code: vec![Op::JumpIfFalse(2), Op::Nil, Op::JumpIfTrue(1)],
+            consts: Vec::new(),
+            lines: vec![4, 5, 6],
+        };
+        // Two branch sites on different IPs: ip 0 saw both outcomes, ip 2
+        // was only ever reached without jumping.
+        merge_with_branches(
+            std::slice::from_ref(&ch),
+            &[vec![3, 1, 3]],
+            &[vec![2, 0, 0]],
+            &[vec![1, 0, 3]],
+        );
+
+        let rep = branch_report();
+        let mine: Vec<&BranchInfo> = rep
+            .iter()
+            .filter(|b| b.chunk == "cov_test_branch_sites")
+            .collect();
+        assert_eq!(mine.len(), 2);
+        assert_eq!(
+            (mine[0].ip, mine[0].target, mine[0].line, mine[0].taken, mine[0].not_taken),
+            (0, 2, 4, 2, 1)
+        );
+        assert_eq!(
+            (mine[1].ip, mine[1].target, mine[1].line, mine[1].taken, mine[1].not_taken),
+            (2, 1, 6, 0, 3)
+        );
+        assert_eq!(branch_summary(), (3, 4));
+        assert_eq!(branch_summary_text(), "branches covered 3/4 (75.0%)");
+
+        // A second run of the same chunk adds both outcomes in place.
+        merge_with_branches(
+            std::slice::from_ref(&ch),
+            &[vec![1, 1, 1]],
+            &[vec![0, 0, 1]],
+            &[vec![0, 0, 0]],
+        );
+        let rep = branch_report();
+        let mine: Vec<&BranchInfo> = rep
+            .iter()
+            .filter(|b| b.chunk == "cov_test_branch_sites")
+            .collect();
+        assert_eq!(mine.len(), 2);
+        assert_eq!((mine[0].taken, mine[0].not_taken), (2, 1));
+        assert_eq!((mine[1].taken, mine[1].not_taken), (1, 3));
+        assert_eq!(branch_summary(), (4, 4));
+        reset();
+    }
+
+    #[test]
+    fn if_else_records_both_arms_optimized() {
+        let _g = test_lock();
+        reset();
+        let src = "fn pick(x) {\n\
+                   \x20   if x > 0 {\n\
+                   \x20       return 1;\n\
+                   \x20   } else {\n\
+                   \x20       return 2;\n\
+                   \x20   }\n\
+                   }\n\
+                   print(pick(1));\n\
+                   print(pick(-1));\n";
+        let program = compile_program(src, true);
+        assert_eq!(run_covered(&program), "1\n2\n");
+
+        let rep = branch_report();
+        let pick: Vec<&BranchInfo> = rep.iter().filter(|b| b.chunk == "pick").collect();
+        assert!(!pick.is_empty(), "if condition must be a branch site: {:?}", rep);
+        for b in &pick {
+            assert!(b.taken > 0, "true-arm outcome never taken: {:?}", b);
+            assert!(b.not_taken > 0, "false-arm outcome never taken: {:?}", b);
+        }
+        let (c, t) = branch_summary();
+        assert!(t >= 2 && c >= 2 && c <= t, "sane branch summary {}/{}", c, t);
+        reset();
+    }
+
+    #[test]
+    fn match_arms_track_by_ip_including_dead_arm() {
+        let _g = test_lock();
+        reset();
+        // Both comparison arms share one source line; the dead `2` arm is
+        // never selected, and its site is still reported with zero counts.
+        let src = "fn name(n) { return match n { 1 => \"one\", 2 => \"two\", _ => \"other\" }; }\n\
+                   print(name(1));\n\
+                   print(name(1));\n";
+
+        // Unoptimized: match compares compile to `Eq; JumpIfTrue(arm)`, so
+        // the selected arm's jump is taken twice and the dead arm is never
+        // even evaluated.
+        let plain = compile_program(src, false);
+        assert_eq!(run_covered(&plain), "one\none\n");
+        let rep = branch_report();
+        let arms: Vec<&BranchInfo> = rep.iter().filter(|b| b.chunk == "name").collect();
+        assert!(arms.len() >= 2, "expected two arm tests, got {:?}", arms);
+        assert_eq!(arms[0].taken, 2, "selected arm: {:?}", arms[0]);
+        assert!(arms.iter().any(|b| b.taken == 0 && b.not_taken == 0));
+
+        // Optimized: the optimizer may invert an arm test (jump on mismatch);
+        // the same sites remain, keyed by IP, and each arm's selection is
+        // still observable in its taken/not-taken split.
+        reset();
+        let program = compile_program(src, true);
+        assert_eq!(run_covered(&program), "one\none\n");
+        let rep = branch_report();
+        let arms: Vec<&BranchInfo> = rep.iter().filter(|b| b.chunk == "name").collect();
+        assert!(arms.len() >= 2, "expected two arm tests, got {:?}", arms);
+        assert!(
+            arms.iter().all(|b| b.line == 1),
+            "all arms compile to the same source line: {:?}",
+            arms
+        );
+        let mut ips: Vec<u32> = arms.iter().map(|b| b.ip).collect();
+        ips.sort_unstable();
+        ips.dedup();
+        assert_eq!(ips.len(), arms.len(), "each arm must keep its own IP");
+        let evaluated = arms.iter().filter(|b| b.taken + b.not_taken > 0).count();
+        let dead = arms
+            .iter()
+            .filter(|b| b.taken == 0 && b.not_taken == 0)
+            .count();
+        assert_eq!(evaluated, 1, "only the first arm test runs: {:?}", arms);
+        assert_eq!(dead, arms.len() - 1, "later arm tests stay dead: {:?}", arms);
+        let hit = arms.iter().find(|b| b.taken + b.not_taken > 0).unwrap();
+        assert_eq!(hit.taken + hit.not_taken, 2, "evaluated twice: {:?}", hit);
+        assert!(hit.taken == 0 || hit.not_taken == 0, "one outcome only: {:?}", hit);
+        reset();
+    }
+
+    #[test]
+    fn short_circuit_rhs_evaluated_vs_skipped() {
+        let _g = test_lock();
+        reset();
+        let src = "fn decide(x) {\n\
+                   \x20   if x > 0 && x < 10 {\n\
+                   \x20       return \"in\";\n\
+                   \x20   }\n\
+                   \x20   if x < 0 || x > 100 {\n\
+                   \x20       return \"out\";\n\
+                   \x20   }\n\
+                   \x20   return \"mid\";\n\
+                   }\n\
+                   print(decide(5));\n\
+                   print(decide(20));\n\
+                   print(decide(-5));\n\
+                   print(decide(200));\n";
+        let program = compile_program(src, true);
+        assert_eq!(run_covered(&program), "in\nmid\nout\nout\n");
+
+        let rep = branch_report();
+        let decide: Vec<&BranchInfo> = rep.iter().filter(|b| b.chunk == "decide").collect();
+        // Line 2 carries the `&&` short-circuit jump (lowest IP) followed by
+        // the `if` jump. The RHS was skipped once (lhs false for -5) and
+        // evaluated three times (lhs true for 5, 20, 200).
+        let mut and_sites: Vec<&BranchInfo> = decide.iter().filter(|b| b.line == 2).copied().collect();
+        and_sites.sort_by_key(|b| b.ip);
+        assert!(and_sites.len() >= 2, "expected && and if sites: {:?}", and_sites);
+        assert_eq!(and_sites[0].taken, 1, "short-circuit skips: {:?}", and_sites[0]);
+        assert_eq!(and_sites[0].not_taken, 3, "RHS evaluations: {:?}", and_sites[0]);
+
+        // Line 5 carries the `||` short-circuit jump. Reached for 20, -5 and
+        // 200: lhs true once (-5, skips RHS), false twice (20, 200 evaluate).
+        let mut or_sites: Vec<&BranchInfo> = decide.iter().filter(|b| b.line == 5).copied().collect();
+        or_sites.sort_by_key(|b| b.ip);
+        assert!(or_sites.len() >= 2, "expected || and if sites: {:?}", or_sites);
+        assert_eq!(or_sites[0].taken, 1, "short-circuit skips: {:?}", or_sites[0]);
+        assert_eq!(or_sites[0].not_taken, 2, "RHS evaluations: {:?}", or_sites[0]);
+        assert!(or_sites.iter().all(|b| b.taken > 0 && b.not_taken > 0));
+        reset();
+    }
+
+    #[test]
+    fn optimizer_folded_branch_disappears() {
+        let _g = test_lock();
+        reset();
+        let src = "let x = 1;\nif true {\n    x = 2;\n}\nprint(x);\n";
+
+        // Unoptimized: the constant condition is still a conditional jump,
+        // only its fall-through outcome is ever observed.
+        let plain = compile_program(src, false);
+        assert_eq!(run_covered(&plain), "2\n");
+        let rep = branch_report();
+        let main: Vec<&BranchInfo> = rep.iter().filter(|b| b.chunk == "<main>").collect();
+        assert_eq!(main.len(), 1, "plain if true must have one branch: {:?}", main);
+        assert_eq!((main[0].taken, main[0].not_taken), (0, 1));
+
+        // Optimized: the branch is folded away entirely, so no stale site
+        // remains and the summary stays coherent.
+        reset();
+        let folded = compile_program(src, true);
+        assert_eq!(run_covered(&folded), "2\n");
+        let rep = branch_report();
+        assert!(
+            rep.iter().all(|b| b.chunk != "<main>"),
+            "folded branch must vanish: {:?}",
+            rep
+        );
+        let (tc, tt) = branch_summary();
+        assert!(tt == 0 || (tc <= tt), "coherent summary {}/{}", tc, tt);
         reset();
     }
 }

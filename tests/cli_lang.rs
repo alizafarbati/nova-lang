@@ -1345,6 +1345,196 @@ fn error_quality_bad_flags() {
 }
 
 // ---------------------------------------------------------------------------
+// coverage: branch summaries on `run --coverage` and `test --coverage`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn run_coverage_reports_branch_summary_text() {
+    let dir = TempDir::new("covbranches");
+    let both = dir.write(
+        "both.nova",
+        "fn pick(x) {\n\
+         \x20   if x > 0 {\n\
+         \x20       return 1;\n\
+         \x20   } else {\n\
+         \x20       return 2;\n\
+         \x20   }\n\
+         }\n\
+         print(pick(1));\n\
+         print(pick(-1));\n",
+    );
+    let out = nova(&["run", "--coverage", &both]);
+    assert_eq!(out.code, 0, "stderr:\n{}", out.stderr);
+    assert!(out.stdout.starts_with("1\n2\n"), "stdout:\n{}", out.stdout);
+    assert!(out.stdout.contains("line 8: "), "stdout:\n{}", out.stdout);
+    assert!(
+        out.stdout.contains("lines ("),
+        "line summary must stay: stdout:\n{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("branches covered 2/2 (100.0%)"),
+        "both arms exercised: stdout:\n{}",
+        out.stdout
+    );
+
+    // Only the true arm runs: one of the two branch outcomes is covered.
+    let one = dir.write(
+        "one.nova",
+        "fn f(x) {\n\
+         \x20   if x > 0 {\n\
+         \x20       return 1;\n\
+         \x20   }\n\
+         \x20   return 0;\n\
+         }\n\
+         print(f(1));\n",
+    );
+    let out = nova(&["run", "--coverage", &one]);
+    assert_eq!(out.code, 0, "stderr:\n{}", out.stderr);
+    assert!(
+        out.stdout.contains("branches covered 1/2 (50.0%)"),
+        "stdout:\n{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn run_coverage_json_includes_branches_and_details() {
+    let dir = TempDir::new("covjson");
+    // No print: stdout must stay a single JSON object.
+    let path = dir.write(
+        "prog.nova",
+        "fn pick(x) {\n\
+         \x20   if x > 0 {\n\
+         \x20       return 1;\n\
+         \x20   } else {\n\
+         \x20       return 2;\n\
+         \x20   }\n\
+         }\n\
+         let r = pick(1) + pick(-1);\n",
+    );
+    let out = nova(&["run", "--coverage", "--json", &path]);
+    assert_eq!(out.code, 0, "stderr:\n{}", out.stderr);
+    let doc = JsonReader::parse(out.stdout.trim());
+
+    // Existing line-coverage members keep their shape.
+    assert_eq!(doc.get("ok").unwrap(), &Json::Bool(true));
+    assert!(doc.get("covered").is_some() && doc.get("total").is_some());
+    assert!(doc.get("lines").is_some());
+
+    let branches = doc.get("branches").expect("branches member");
+    let num = |j: &Json| match j {
+        Json::Num(n) => *n,
+        other => panic!("expected number, got {:?}", other),
+    };
+    assert_eq!(num(branches.get("covered").unwrap()), 2.0);
+    assert_eq!(num(branches.get("total").unwrap()), 2.0);
+    assert_eq!(num(branches.get("percent").unwrap()), 100.0);
+
+    let details = doc
+        .get("branch_details")
+        .expect("branch_details array")
+        .as_arr();
+    assert!(!details.is_empty(), "per-branch detail must be present");
+    let site = details
+        .iter()
+        .map(|d| d.as_obj())
+        .find(|o| {
+            let get = |k: &str| o.iter().find(|(key, _)| key == k).map(|(_, v)| v);
+            match (get("taken"), get("not_taken")) {
+                (Some(Json::Num(t)), Some(Json::Num(n))) => *t > 0.0 && *n > 0.0,
+                _ => false,
+            }
+        })
+        .expect("a branch site with both outcomes");
+    let keys: Vec<&str> = site.iter().map(|(k, _)| k.as_str()).collect();
+    for k in ["chunk", "ip", "target", "line", "taken", "not_taken"] {
+        assert!(keys.contains(&k), "missing {} in {:?}", k, keys);
+    }
+    let chunk = site
+        .iter()
+        .find(|(k, _)| k == "chunk")
+        .map(|(_, v)| v.as_str())
+        .unwrap();
+    assert_eq!(chunk, "pick");
+}
+
+#[test]
+fn test_coverage_includes_branch_numbers_text_and_json() {
+    let dir = TempDir::new("testcovbranches");
+    dir.write(
+        "a_test.nova",
+        "fn f(x) {\n\
+         \x20   if x > 0 {\n\
+         \x20       return 1;\n\
+         \x20   }\n\
+         \x20   return 0;\n\
+         }\n\
+         assert(f(1) == 1, \"positive\");\n\
+         assert(f(-1) == 0, \"negative\");\n",
+    );
+    dir.write("b_test.nova", "let x = 1;\nassert(x == 1, \"plain\");\n");
+
+    let text = nova(&["test", dir.path.to_str().unwrap(), "--coverage"]);
+    assert_eq!(text.code, 0, "stderr:\n{}\nstdout:\n{}", text.stderr, text.stdout);
+    assert!(
+        text.stdout.contains("branches covered 2/2 (100.0%)"),
+        "stdout:\n{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("branches covered 0/0 (0.0%)"),
+        "stdout:\n{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("covered ") && text.stdout.contains(" lines ("),
+        "line summary must stay: stdout:\n{}",
+        text.stdout
+    );
+
+    let json = nova(&["test", dir.path.to_str().unwrap(), "--coverage", "--json"]);
+    assert_eq!(json.code, 0, "stderr:\n{}", json.stderr);
+    let doc = JsonReader::parse(json.stdout.trim());
+    let num = |j: &Json| match j {
+        Json::Num(n) => *n,
+        other => panic!("expected number, got {:?}", other),
+    };
+
+    // Aggregate line coverage shape unchanged, branch summary alongside.
+    let coverage = doc.get("coverage").expect("aggregate coverage");
+    assert!(coverage.get("covered").is_some());
+    assert!(coverage.get("total").is_some());
+    assert!(coverage.get("percent").is_some());
+    let branches = doc.get("branches").expect("aggregate branches");
+    assert_eq!(num(branches.get("covered").unwrap()), 2.0);
+    assert_eq!(num(branches.get("total").unwrap()), 2.0);
+    assert_eq!(num(branches.get("percent").unwrap()), 100.0);
+
+    let tests = doc.get("tests").expect("tests array").as_arr();
+    let mut saw_with = false;
+    let mut saw_without = false;
+    for t in tests {
+        assert!(t.get("coverage").is_some(), "per-test coverage kept");
+        let b = t.get("branches").expect("per-test branches");
+        let covered = num(b.get("covered").unwrap());
+        let total = num(b.get("total").unwrap());
+        match t.get("file").unwrap().as_str() {
+            "a_test.nova" => {
+                assert_eq!((covered, total), (2.0, 2.0));
+                saw_with = true;
+            }
+            "b_test.nova" => {
+                assert_eq!((covered, total), (0.0, 0.0));
+                saw_without = true;
+            }
+            other => panic!("unexpected test file {}", other),
+        }
+    }
+    assert!(saw_with && saw_without);
+}
+
+// ---------------------------------------------------------------------------
 // Minimal JSON reader (no dev-dependencies)
 //
 // Just enough JSON to validate `nova doc --json`: objects, arrays, strings

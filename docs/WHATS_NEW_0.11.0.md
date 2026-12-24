@@ -42,6 +42,20 @@ crates.io-ready project. No language syntax changed.
   the registry); `version_dirs` ignores entries that are not valid names; bare local package
   directories must also have valid names.
 
+## Package manager
+
+- **Git dependencies in `nova pkg`.** `nova pkg add` and `[dependencies]` accept git URLs
+  (`https://`, `http://`, `ssh://`, `git://`, `file://`, scp-style `git@host:org/repo`, a bare
+  repository path, or a `git+`-prefixed URL) with an optional `#<tag|branch|commit>`. The repo
+  is cloned/fetched with the system `git` CLI into `~/.nova/git/<name>-<hash>` (override with
+  `NOVA_GIT_CACHE`), the ref is resolved to a full commit and checked out; `nova.toml` must be
+  at the repository root. `nova.toml` records `name = "git+<url>[#<ref>]"` and `nova.lock`
+  entries gain `git = "<url>"` plus `commit = "<sha>"`. `nova pkg install` re-checks out the
+  locked commit (failing with a `pkg:` error on commit/package/checksum mismatch), `nova pkg
+  list` shows `(git <url>@<commit>)` vs `(registry)`, and `nova pkg remove` drops git deps too.
+  A warm clone cache serves offline installs; `nova pkg` stays a CLI tool and is not gated by
+  `NOVA_SANDBOX`. (Tests: `pkg_lang` 2 → 6, `pkg::tests` 11 → 13.)
+
 ## Runtime
 
 - **Automatic cycle collection is on by default.** The value layer triggers a Bacon–Rajan trial
@@ -50,16 +64,33 @@ crates.io-ready project. No language syntax changed.
 - **`NOVA_GC_THRESHOLD=<n>`** overrides the base threshold (clamped to >= 100) — lower it in
   long-running MCP / embedding sessions that allocate lots of cyclic data.
 
+## Branch coverage
+
+- `nova run --coverage` now counts conditional branches as well as lines: each compiled
+  `JumpIfFalse`/`JumpIfTrue` site (keyed by chunk name + bytecode IP) records `taken` and
+  `not_taken`, so `if`/`elif`/`else` arms, short-circuit `&&`/`||` right-hand sides, match-arm
+  tests, loops, ternary and range bounds are all measured. Output gains a
+  `branches covered A/B (P%)` line; `--json` adds `"branches": {"covered","total","percent"}`
+  and `"branch_details": [{"chunk","ip","target","line","taken","not_taken"}]`.
+- `nova test --coverage` prints per-file branch summaries and adds an aggregate `branches`
+  JSON member (the existing `coverage` member is unchanged).
+- Cost: recording lives in the `COV=true` VM monomorphisation only - `COV=false` runs carry
+  no branch-recording code and no bytecode change. Sites derive from the final
+  post-optimizer chunks, so optimizer-folded branches remove their sites.
+
 ## Verification
 
-- `cargo test --release --no-fail-fast` → **1,380 passed**, 0 failed, 5 ignored
-  (lib 592, bin 656, agent_cli_lang 17, benchcmd_lang 7, cli_lang 50, fuzz_lang 25,
-  io_lang 10, lang 13, optimizer_v2_lang 5, pkg_lang 2, repl_v3_lang 3; 1 doctest ignored).
+- `cargo test --release --no-fail-fast` → **1,399 passed**, 0 failed, 5 ignored
+  (lib 597, bin 663, agent_cli_lang 17, benchcmd_lang 7, cli_lang 53, fuzz_lang 25,
+  io_lang 10, lang 13, optimizer_v2_lang 5, pkg_lang 6, repl_v3_lang 3; 2 ignored unit
+  tests per target + 1 doctest ignored).
 - `nova test tests_nova` → 68 passed; `examples\run_all.ps1` → 61 passed.
 - New tests: `pkg::tests::add_rejects_traversal_versions_from_the_registry`,
   `mcp::tests::nova_check_confines_paths_to_the_workspace`,
   `tests/io_lang.rs::check_with_sandbox_env_blocks_imports` plus `env()` / `path_absolute()`
-  entries in `sandbox_blocks_imports_and_host_metadata`.
+  entries in `sandbox_blocks_imports_and_host_metadata`; plus 5 branch-coverage unit tests in
+  `coverage.rs`, 3 `cli_lang` branch-coverage tests and 2 `pkg::tests` + 4 `pkg_lang`
+  git-dependency tests.
 
 ## Branding
 
@@ -72,6 +103,5 @@ crates.io-ready project. No language syntax changed.
 ## Still open
 
 - Publishing to crates.io and the VS Code Marketplace needs account credentials.
-- Static (compile-time) type checking beyond literal initializers, branch coverage, DAP source
-  maps / attach mode, git registries in `nova pkg`, and the WASM heap-type subset are the
-  planned follow-ups.
+- Static (compile-time) type checking beyond literal initializers, DAP source maps / attach
+  mode, and the WASM heap-type subset are the planned follow-ups.
