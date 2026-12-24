@@ -1,6 +1,6 @@
 # Findings Report
 
-5 findings across 3 hosts ┬╖ 22,558 lines touched
+5 findings across 3 hosts · 22,558 lines touched
 
 | severity | host   | finding           | found (UTC)         |   lines |
 |----------|--------|-------------------|---------------------|---------|

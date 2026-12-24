@@ -28,6 +28,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Decode child stdout as UTF-8 regardless of the host code page: CI runners
+# default to an OEM code page, which garbles non-ASCII output (e.g. the "·"
+# in examples\expected\report_gen.out). Reading uses [Console]::OutputEncoding.
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
+
 # Resolve everything relative to the script location (examples\run_all.ps1).
 $scriptDir = $PSScriptRoot
 if ((Split-Path -Leaf $scriptDir) -ieq "examples") {
