@@ -68,7 +68,9 @@ fn print_usage() {
     println!("  nova cc <file.nova> [-o out.exe] [--emit-c]  transpile to C99 and build a native exe (gcc)");
     println!("  nova wasm <file.nova> [-o out.wasm]  compile to a WASI WebAssembly module");
     println!("  nova lsp                   language server over stdio (LSP 3.17 subset)");
+    println!("  nova dap                   debug adapter over stdio (DAP)");
     println!("  nova mcp                   MCP server over stdio");
+    println!("  nova pkg <init|add|remove|list|install|publish|search>  local package manager");
     println!("  nova repl                  interactive session");
     println!("  nova doc [--json|--html] [-o file]   builtin documentation");
     println!("  nova gen-guide [--html] [-o file]    regenerate the guide");

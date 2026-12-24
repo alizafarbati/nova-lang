@@ -15,12 +15,16 @@
 //! that must be measured independently.
 
 use crate::bytecode::Chunk;
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-/// Whether coverage counting is armed for the next VM run.
-static ENABLED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Whether coverage counting is armed on this thread. Thread-local so a
+    /// parallel test thread or a `thread_run` child never counts into (or
+    /// pollutes) another thread's run.
+    static ENABLED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// One chunk's accumulated counts. Entries are keyed by chunk name plus the
 /// exact line table, so a chunk re-run merges into its own entry while two
@@ -43,18 +47,18 @@ fn lock_store() -> std::sync::MutexGuard<'static, Vec<ChunkEntry>> {
 
 /// Arm coverage counting: the next VM runs record per-instruction counts.
 pub fn enable() {
-    ENABLED.store(true, Ordering::SeqCst);
+    ENABLED.with(|enabled| enabled.set(true));
 }
 
 /// Disarm coverage counting. Counters already collected stay in the store
 /// until [`reset`].
 pub fn disable() {
-    ENABLED.store(false, Ordering::SeqCst);
+    ENABLED.with(|enabled| enabled.set(false));
 }
 
 /// Whether counting is currently armed.
 pub fn is_enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    ENABLED.with(|enabled| enabled.get())
 }
 
 /// Drop everything collected so far.

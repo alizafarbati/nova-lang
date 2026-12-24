@@ -166,6 +166,7 @@ fn b_sleep_ms(args: &[Value]) -> Result<Value, String> {
 
 fn b_env_all(args: &[Value]) -> Result<Value, String> {
     arity("env_all", args, 0)?;
+    env_allowed("env_all")?;
     let mut vars: Vec<(String, String)> = std::env::vars_os()
         .map(|(k, v)| {
             (
@@ -188,6 +189,7 @@ fn b_env_all(args: &[Value]) -> Result<Value, String> {
 
 fn b_hostname(args: &[Value]) -> Result<Value, String> {
     arity("hostname", args, 0)?;
+    env_allowed("hostname")?;
     Ok(str_val(
         env_first(&["COMPUTERNAME", "HOSTNAME"]).unwrap_or_default(),
     ))
@@ -195,6 +197,7 @@ fn b_hostname(args: &[Value]) -> Result<Value, String> {
 
 fn b_username(args: &[Value]) -> Result<Value, String> {
     arity("username", args, 0)?;
+    env_allowed("username")?;
     Ok(str_val(
         env_first(&["USERNAME", "USER"]).unwrap_or_default(),
     ))
@@ -202,6 +205,7 @@ fn b_username(args: &[Value]) -> Result<Value, String> {
 
 fn b_home_dir(args: &[Value]) -> Result<Value, String> {
     arity("home_dir", args, 0)?;
+    env_allowed("home_dir")?;
     let home = if cfg!(windows) {
         env_first(&["USERPROFILE"])
             .or_else(|| {
@@ -224,6 +228,7 @@ fn b_home_dir(args: &[Value]) -> Result<Value, String> {
 
 fn b_exe_path(args: &[Value]) -> Result<Value, String> {
     arity("exe_path", args, 0)?;
+    env_allowed("exe_path")?;
     match std::env::current_exe() {
         Ok(p) => Ok(str_val(p.to_string_lossy().into_owned())),
         Err(e) => Err(format!("exe_path: {}", e)),
@@ -232,7 +237,20 @@ fn b_exe_path(args: &[Value]) -> Result<Value, String> {
 
 fn b_pid(args: &[Value]) -> Result<Value, String> {
     arity("pid", args, 0)?;
+    env_allowed("pid")?;
     Ok(Value::Int(std::process::id() as i64))
+}
+
+/// Sandbox gate for host-introspection builtins: the same `fs` cap that guards
+/// the filesystem also hides environment, identity and path metadata from
+/// sandboxed scripts (otherwise `env_all()` alone leaks every secret in the
+/// process environment).
+fn env_allowed(name: &str) -> Result<(), String> {
+    if crate::capabilities::fs_allowed() {
+        Ok(())
+    } else {
+        Err(format!("{}: io: disabled by NOVA_SANDBOX", name))
+    }
 }
 
 // ---------------------------------------------------------------------------

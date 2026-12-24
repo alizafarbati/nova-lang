@@ -184,6 +184,48 @@ fn sandbox_env_blocks_file_writes() {
 }
 
 #[test]
+fn sandbox_blocks_imports_and_host_metadata() {
+    let dir = tmpdir("sandbox2");
+    let script = write_script(
+        &dir,
+        "imp.nova",
+        "import \"lib.nova\";\nprint(\"unreachable\");\n",
+    );
+    write_script(&dir, "lib.nova", "let x = 1;\n");
+    let out = Command::new(nova_bin())
+        .arg("run")
+        .arg("--sandbox")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr_of(&out);
+    assert!(err.contains("disabled by NOVA_SANDBOX"), "stderr: {}", err);
+
+    for src in [
+        "print(env_all());\n",
+        "print(file_exists(\"x\"));\n",
+        "print(temp_dir());\n",
+        "print(cwd());\n",
+    ] {
+        let s = write_script(&dir, "meta.nova", src);
+        let out = Command::new(nova_bin())
+            .arg("run")
+            .arg("--sandbox")
+            .arg(&s)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "src={} out={}", src, stdout_of(&out));
+        assert!(
+            stderr_of(&out).contains("disabled by NOVA_SANDBOX"),
+            "src={} stderr={}",
+            src,
+            stderr_of(&out)
+        );
+    }
+}
+
+#[test]
 fn missing_file_error_is_clean() {
     let dir = tmpdir("missing");
     let script = write_script(

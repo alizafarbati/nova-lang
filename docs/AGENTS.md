@@ -6,6 +6,24 @@ How an agent (an LLM, an MCP client, or a harness) uses Nova as its execution la
 - **`(v0.9)` means the feature is not in this tree.** It is landing in parallel, so it is named for orientation but never demonstrated with invented output. Where a `(v0.9)` flag exists today only as an inert argument, the real current behaviour is shown instead.
 - Paths: examples use `demo.nova`, `tests\`, `data\`; `nova` stands for the CLI binary (`target\release\nova.exe` in this repo). Shell examples are PowerShell 5.1 (no `&&`; use `;` and `$LASTEXITCODE`). Inside Nova string literals use `/` in paths - `\` is an escape character.
 
+> **Update for nova 0.10.x.** This document was written against 0.8.0; sections
+> marked `(v0.9)` are historical. In 0.10 `run`/`check`/`disasm --json` exist,
+> `--sandbox`, `--allow-fs`, `--allow-net`, `--limit-ops N`, `--timeout MS` are
+> real flags (put them before the file), `nova mcp` is a real stdio MCP server,
+> `nova dap` and `nova pkg` exist, and `nova explain <CODE>` covers the error
+> registry. See README and `nova help` for the current CLI.
+>
+> **MCP trust model.** `nova_run` runs sandboxed by default (`--sandbox
+> --limit-ops 50000000 --timeout 15000`), accepts `path` files only inside the
+> workspace root (`NOVA_MCP_ROOT`, default the server's cwd), and writes inline
+> source with `create_new` so an existing file is never overwritten.
+> `NOVA_MCP_UNSAFE=1` restores the old unrestricted behavior.
+>
+> **Sandbox scope (0.10.x).** `--sandbox` / `NOVA_SANDBOX=1` blocks the fs and
+> net builtins, the host-metadata builtins (`env_all`, `hostname`, `username`,
+> `home_dir`, `exe_path`, `pid`, `cwd`, `temp_dir`, `file_exists`) and
+> compile-time `import` reads.
+
 ---
 
 ## 0. TL;DR for agents

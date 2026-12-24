@@ -39,7 +39,7 @@ The same crate also carries the toolchain around that core: formatter,
                                                closures, handlers)      with CRC-32 + validation)
                                                         │
                                                         ▼
-                                              builtins*.rs (145 names; 10 native in vm.rs)
+                                              builtins*.rs (192 catalog names; 10 native in vm.rs)
 
    parallel paths:
      fmt.rs        source ─► canonical source        (nova fmt)
@@ -330,12 +330,13 @@ Builtins are ordinary `Value::Builtin(u8)` globals (`src/vm.rs:52-67`).
   id and name can never drift. The core module owns 32 names; the extension
   modules (`builtins_map`, `builtins_encode`, `builtins_json`,
   `builtins_crypto`, `builtins_mathx`, `builtins_io`, `builtins_re`,
-  `builtins_fmtx`, `builtins_path`, `builtins_time`) are appended in a fixed
-  order in `names()` (`:111-127`) and chained in the same order in `call()`
-  (`:157-208`).
+  `builtins_fmtx`, `builtins_path`, `builtins_time`, `builtins_system`,
+  `builtins_bits`, `builtins_net`, `builtins_misc`, `builtins_http`,
+  `builtins_threads`, `builtins_zip`) are appended in a fixed order in
+  `names()` and chained in the same order in `call()`.
 
-That yields **145 callable builtin names** (`10` native + `135` extended,
-`nova doc --json` prints the 135 extended ones). Each extension module keeps
+That yields **202 callable builtin names** (`10` native + `192` extended,
+`nova doc --json` prints the 192 extended ones). Each extension module keeps
 `names()`/`docs()` index-aligned and implements `call(rel, args)`.
 
 Four call forms are compiler desugarings rather than ordinary calls: `map`,
@@ -390,11 +391,13 @@ self-contained C99 file. The generated program embeds a runtime prelude
 arithmetic and comparison semantics, plus a builtin table
 (`BUILTINS`, `:19-69`) that must mirror `builtins.rs` order.
 
-It is deliberately a subset: `compile_to_c` validates the AST first
-(`validate_stmts`, `:1919`) and rejects `match`, closures, `try`/`catch`
-(verified: `error: cc: match expressions are not supported by the C backend yet`,
-etc.) and builtins beyond id 47. Function hoisting and global/local analysis
-mirror the bytecode compiler (`:2827-2853`).
+It compiles the full language: `match` (including range and binding patterns),
+closures, `try`/`catch`/`throw`, maps, labeled loops and destructuring all have
+C implementations in the prelude, and the builtin table mirrors the full
+catalog. Known gaps: `http_request` supports plaintext HTTP only on this
+backend, and Unicode tables beyond Latin-1 / `{:.N}` rounding follow the
+prelude's documented limits (see README → Limits). Function hoisting and
+global/local analysis mirror the bytecode compiler (`:2827-2853`).
 
 ## 11. LSP, REPL, test runner and friends
 

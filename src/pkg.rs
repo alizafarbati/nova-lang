@@ -308,6 +308,7 @@ fn cmd_install(p: &Pkg) -> Result<String, String> {
         return Ok("pkg: nothing to install".to_string());
     }
     let mut count = 0usize;
+    let skip: &[&str] = &[MODULES_DIR, LOCKFILE, ".git"];
     for entry in &lock {
         let src = p.registry.join(&entry.name).join(&entry.version);
         if !src.is_dir() {
@@ -319,7 +320,21 @@ fn cmd_install(p: &Pkg) -> Result<String, String> {
             ));
         }
         let dest = p.project.join(MODULES_DIR).join(&entry.name);
-        replace_dir(&src, &dest, &[MODULES_DIR, LOCKFILE, ".git"])?;
+        // Check the registry copy's digest before removing anything from the
+        // project. A skip-listed top-level entry (nova_modules, nova.lock,
+        // .git) is dropped by the copy, so its digest is only comparable after
+        // the copy; in every other case a mismatch aborts without touching
+        // the destination.
+        if !entry.sha256.is_empty() {
+            let src_digest = dir_digest(&src)?;
+            if src_digest != entry.sha256 && !has_skipped_entry(&src, skip) {
+                return Err(format!(
+                    "checksum mismatch for '{}' {} (lock {}, got {})",
+                    entry.name, entry.version, entry.sha256, src_digest
+                ));
+            }
+        }
+        replace_dir(&src, &dest, skip)?;
         let got = dir_digest(&dest)?;
         if !entry.sha256.is_empty() && got != entry.sha256 {
             let _ = fs::remove_dir_all(&dest);
@@ -331,6 +346,20 @@ fn cmd_install(p: &Pkg) -> Result<String, String> {
         count += 1;
     }
     Ok(format!("pkg: installed {} package(s)", count))
+}
+
+/// True when `src` has a top-level entry that `copy_dir` would skip.
+fn has_skipped_entry(src: &Path, skip: &[&str]) -> bool {
+    fs::read_dir(src)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|n| skip.contains(&n))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// `nova pkg publish <dir>` - copy a package directory into
@@ -345,8 +374,7 @@ fn cmd_publish(p: &Pkg, arg: &str) -> Result<String, String> {
         return Err(format!("no {} in '{}'", MANIFEST, dir.display()));
     }
     let doc = read_doc(&manifest)?;
-    let (name, version) = manifest_id(&doc)
-        .ok_or_else(|| format!("'{}' has no [package] name", manifest.display()))?;
+    let (name, version) = checked_manifest_id(&doc, &manifest)?;
     let dst = p.registry.join(&name).join(&version);
     if dst.exists() {
         return Err(format!("'{}' {} is already published", name, version));
@@ -418,8 +446,7 @@ fn resolve_spec(p: &Pkg, spec: &str) -> Result<(String, String, PathBuf), String
         let manifest = local.join(MANIFEST);
         if manifest.is_file() {
             let doc = read_doc(&manifest)?;
-            let (name, version) = manifest_id(&doc)
-                .ok_or_else(|| format!("'{}' has no [package] name", manifest.display()))?;
+            let (name, version) = checked_manifest_id(&doc, &manifest)?;
             return Ok((name, version, local));
         }
         let name = local
@@ -559,6 +586,28 @@ fn manifest_id(doc: &TomlDoc) -> Option<(String, String)> {
     Some((name, version))
 }
 
+/// `manifest_id` plus the path-component checks every caller that joins the
+/// name/version onto a directory needs (`publish`, `add`).
+fn checked_manifest_id(doc: &TomlDoc, manifest: &Path) -> Result<(String, String), String> {
+    let (name, version) = manifest_id(doc)
+        .ok_or_else(|| format!("'{}' has no [package] name", manifest.display()))?;
+    if !valid_name(&name) {
+        return Err(format!(
+            "'{}': invalid package name '{}'",
+            manifest.display(),
+            name
+        ));
+    }
+    if !valid_name(&version) {
+        return Err(format!(
+            "'{}': invalid package version '{}'",
+            manifest.display(),
+            version
+        ));
+    }
+    Ok((name, version))
+}
+
 /// `[dependencies]` as sorted `(name, version)` pairs.
 fn dependencies(doc: &TomlDoc) -> Vec<(String, String)> {
     let mut deps: Vec<(String, String)> = doc
@@ -602,6 +651,18 @@ fn read_lock(project: &Path) -> Result<Vec<LockEntry>, String> {
         let version = sec
             .get_str("version")
             .ok_or_else(|| format!("{}: [[package]] '{}' without 'version'", LOCKFILE, name))?;
+        // Both fields become path components (`<registry>/<name>/<version>`
+        // and `nova_modules/<name>`) and are used in `remove_dir_all`, so a
+        // hand-written lockfile must not smuggle in `..`, `.` or separators.
+        if !valid_name(name) {
+            return Err(format!("{}: invalid package name '{}'", LOCKFILE, name));
+        }
+        if !valid_name(version) {
+            return Err(format!(
+                "{}: invalid version '{}' for '{}'",
+                LOCKFILE, version, name
+            ));
+        }
         let sha256 = sec.get_str("sha256").unwrap_or("").to_string();
         out.push(LockEntry {
             name: name.to_string(),
@@ -703,6 +764,10 @@ impl TomlSection {
 }
 
 fn parse_toml(text: &str) -> Result<TomlDoc, String> {
+    // A UTF-8 BOM (PowerShell 5.1 `Set-Content -Encoding utf8` writes one)
+    // would otherwise glue itself to the first line and turn a `[package]`
+    // header into Raw text.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut doc = TomlDoc::default();
     let mut cur: Option<usize> = None;
     for (idx, raw) in text.lines().enumerate() {
@@ -936,8 +1001,27 @@ fn write_doc(path: &Path, doc: &TomlDoc) -> Result<(), String> {
 // Filesystem helpers
 // ---------------------------------------------------------------------------
 
+/// True for a symlink or (on Windows) a junction / any other reparse point,
+/// which `is_dir`/`is_file` would silently follow.
+fn is_link_like(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Recursively copy `src` into `dst` (created). Top-level entries whose name
-/// is in `skip` are ignored; nested directories are copied in full.
+/// is in `skip` are ignored; nested directories are copied in full. Symlinks
+/// and junctions are refused rather than followed, so a package cannot pull
+/// in files from outside its own tree.
 fn copy_dir(src: &Path, dst: &Path, skip: &[&str]) -> Result<(), String> {
     fs::create_dir_all(dst)
         .map_err(|e| format!("cannot create '{}': {}", dst.display(), e))?;
@@ -954,10 +1038,18 @@ fn copy_dir(src: &Path, dst: &Path, skip: &[&str]) -> Result<(), String> {
         if skip.contains(&name) {
             continue;
         }
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("cannot read '{}': {}", path.display(), e))?;
+        if is_link_like(&meta) {
+            return Err(format!(
+                "cannot copy '{}': refusing to follow a symlink or junction",
+                path.display()
+            ));
+        }
         let target = dst.join(name);
-        if path.is_dir() {
+        if meta.is_dir() {
             copy_dir(&path, &target, &[])?;
-        } else if path.is_file() {
+        } else if meta.is_file() {
             fs::copy(&path, &target).map_err(|e| {
                 format!(
                     "cannot copy '{}' to '{}': {}",
@@ -1396,5 +1488,78 @@ mod tests {
         // remove/name validation.
         let err = cmd_remove(&p, "../escape").unwrap_err();
         assert!(err.contains("invalid package name"), "{}", err);
+    }
+
+    #[test]
+    fn lockfile_names_are_validated_before_any_path_is_touched() {
+        let root = tmp_dir("lockval");
+        let project = root.join("app");
+        fs::create_dir_all(&project).unwrap();
+        let p = pkg(&project, &root.join("registry"));
+        write(
+            &project.join("nova.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
+        fs::write(project.join("keepme.txt"), "keep").unwrap();
+        for bad in ["..", "../../victim", "a/b", ".", ""] {
+            write(
+                &project.join("nova.lock"),
+                &format!(
+                    "[[package]]\nname = \"{}\"\nversion = \"1.0.0\"\nsha256 = \"\"\n",
+                    bad
+                ),
+            );
+            let err = cmd_install(&p).unwrap_err();
+            assert!(
+                err.contains("invalid package name"),
+                "bad name {:?}: {}",
+                bad,
+                err
+            );
+            assert!(
+                project.join("keepme.txt").is_file(),
+                "project touched for {:?}",
+                bad
+            );
+        }
+        // The version is a path component too.
+        write(
+            &project.join("nova.lock"),
+            "[[package]]\nname = \"greet\"\nversion = \"../x\"\nsha256 = \"\"\n",
+        );
+        let err = cmd_install(&p).unwrap_err();
+        assert!(err.contains("invalid version"), "{}", err);
+    }
+
+    #[test]
+    fn publish_and_local_add_reject_unsafe_manifest_names() {
+        let root = tmp_dir("pubval");
+        let project = root.join("app");
+        fs::create_dir_all(&project).unwrap();
+        write(
+            &project.join("nova.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
+        let p = pkg(&project, &root.join("registry"));
+        let src = root.join("evil");
+        write(
+            &src.join("nova.toml"),
+            "[package]\nname = \"..\"\nversion = \"1.0.0\"\n",
+        );
+        write(&src.join("evil.nova"), "fn f() { return 1; }\n");
+        let err = cmd_publish(&p, src.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("invalid package name"), "{}", err);
+        let err = cmd_add(&p, src.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("invalid package name"), "{}", err);
+    }
+
+    #[test]
+    fn parse_toml_strips_a_utf8_bom() {
+        let doc =
+            parse_toml("\u{feff}[package]\nname = \"bom\"\nversion = \"0.1.0\"\n").unwrap();
+        assert_eq!(doc.get_str("package", "name"), Some("bom"));
+        let lock =
+            parse_toml("\u{feff}[[package]]\nname = \"x\"\nversion = \"1.0.0\"\n").unwrap();
+        assert!(lock.sections.iter().any(|s| s.array && s.name == "package"));
     }
 }

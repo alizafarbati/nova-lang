@@ -1,11 +1,12 @@
 ﻿[package]
 name = "nova"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2021"
 description = "A small, complete scripting language and toolchain written from scratch in Rust: compiler, bytecode VM, C and WASM backends, LSP, DAP, MCP and package manager. Zero dependencies."
 repository = "https://github.com/alizafarbati/nova-lang"
 keywords = ["language", "compiler", "bytecode", "vm", "scripting"]
 categories = ["command-line-utilities", "compilers"]
+license = "MIT"
 
 [[bin]]
 name = "nova"

@@ -102,8 +102,7 @@ fn expand_inner(stmts: Vec<Stmt>, base: &Path, ctx: &mut Ctx) -> Result<Vec<Stmt
                 if !ctx.visited.insert(canon) {
                     continue; // already inlined
                 }
-                let src = std::fs::read_to_string(&p)
-                    .map_err(|e| format!("line {}: cannot import '{}': {}", line, path, e))?;
+                let src = read_import(&p, line, &path)?;
                 let toks = lex(&src)
                     .map_err(|e| format!("line {}: in import '{}': {}", line, path, e))?;
                 let parsed = parse_program(toks)
@@ -168,8 +167,7 @@ fn expand_namespaced(
             line, path
         ));
     }
-    let src = std::fs::read_to_string(&p)
-        .map_err(|e| format!("line {}: cannot import '{}': {}", line, path, e))?;
+    let src = read_import(&p, line, path)?;
     let toks = lex(&src).map_err(|e| format!("line {}: in import '{}': {}", line, path, e))?;
     let parsed = parse_program(toks)
         .map_err(|e| format!("line {}: in import '{}': {}", line, path, e))?;
@@ -201,6 +199,20 @@ fn expand_namespaced(
 
     let body = rename_stmts(expanded, &renames);
     Ok((own, renames, body))
+}
+
+/// Read an imported file. Under the sandbox (`--sandbox` / `NOVA_SANDBOX=1`)
+/// imports are compile-time file reads, so they are refused: otherwise a
+/// sandboxed script could use `import` as a file-existence or content oracle.
+fn read_import(p: &Path, line: usize, path: &str) -> Result<String, String> {
+    if !crate::capabilities::fs_allowed() {
+        return Err(format!(
+            "line {}: cannot import '{}': io: disabled by NOVA_SANDBOX",
+            line, path
+        ));
+    }
+    std::fs::read_to_string(p)
+        .map_err(|e| format!("line {}: cannot import '{}': {}", line, path, e))
 }
 
 /// `let ns = map(["name", __ns0_name, ...]);` - the namespace map.

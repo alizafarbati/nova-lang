@@ -38,6 +38,11 @@
 //!
 //! Limits: 16 MiB message body, 8 KiB header line, 100 header lines per
 //! message, 128 levels of JSON nesting, 60 s per spawned Nova program.
+//!
+//! `nova_run` runs sandboxed by default (`--sandbox --limit-ops 50000000
+//! --timeout 15000`) and only accepts `path` files inside the workspace root
+//! (cwd or `NOVA_MCP_ROOT`). Set `NOVA_MCP_UNSAFE=1` in the server's
+//! environment to drop the sandbox and limits.
 
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -60,6 +65,16 @@ const MAX_JSON_DEPTH: usize = 128;
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Poll interval while waiting for a spawned program.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// VM resource limits passed to every `nova_run` child by default. Set
+/// `NOVA_MCP_UNSAFE=1` in the server's environment to drop `--sandbox` and
+/// these limits (the pre-0.11 behavior: full host access).
+const RUN_LIMIT_OPS: &str = "50000000";
+const RUN_TIMEOUT_MS: &str = "15000";
+
+/// True when the operator opted out of the default sandbox for `nova_run`.
+fn unsafe_opt_out() -> bool {
+    std::env::var("NOVA_MCP_UNSAFE").ok().as_deref() == Some("1")
+}
 
 // ---------------------------------------------------------------------------
 // Minimal JSON (zero-dependency; the language server keeps its own private
@@ -847,8 +862,39 @@ fn tool_nova_run(args: &Json) -> (String, bool) {
             Ok(tmp) => run_file_captured(&tmp.path),
             Err(e) => (e, true),
         },
-        (None, Some(p)) => run_file_captured(Path::new(p)),
+        (None, Some(p)) => match confine_to_workspace(p) {
+            Ok(path) => run_file_captured(&path),
+            Err(e) => (e, true),
+        },
     }
+}
+
+/// Resolve `nova_run`'s `path` argument, refusing anything outside the
+/// workspace root (the server's working directory, or `NOVA_MCP_ROOT`).
+fn confine_to_workspace(raw: &str) -> Result<PathBuf, String> {
+    let root = match std::env::var_os("NOVA_MCP_ROOT") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let candidate = {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    let canon = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("nova_run: cannot open '{}': {}", raw, e))?;
+    if !canon.starts_with(&root) {
+        return Err(format!(
+            "nova_run: '{}' is outside the workspace root ({})",
+            raw,
+            root.display()
+        ));
+    }
+    Ok(canon)
 }
 
 fn tool_nova_check(args: &Json) -> (String, bool) {
@@ -929,8 +975,7 @@ fn run_via_cli(path: &Path) -> Option<(String, bool)> {
         return None;
     }
     let path_str = path.to_string_lossy();
-    let (stdout, stderr, code) =
-        run_child_captured(&exe, &["run", path_str.as_ref()], RUN_TIMEOUT).ok()?;
+    let (stdout, stderr, code) = run_child_captured(&exe, &run_cli_args(&path_str), RUN_TIMEOUT).ok()?;
     let mut text = stdout;
     if !stderr.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -951,6 +996,24 @@ fn run_via_cli(path: &Path) -> Option<(String, bool)> {
     Some((text, !ok))
 }
 
+/// Build the `nova run` argument vector for `nova_run`: sandboxed by default
+/// (no filesystem/network/import reads, bounded ops and time), unless
+/// `NOVA_MCP_UNSAFE=1` asks for the old unrestricted behavior.
+fn run_cli_args(path: &str) -> Vec<&str> {
+    let mut args: Vec<&str> = vec!["run"];
+    if !unsafe_opt_out() {
+        args.extend_from_slice(&[
+            "--sandbox",
+            "--limit-ops",
+            RUN_LIMIT_OPS,
+            "--timeout",
+            RUN_TIMEOUT_MS,
+        ]);
+    }
+    args.push(path);
+    args
+}
+
 fn is_nova_cli(exe: &Path) -> bool {
     exe.file_stem()
         .map(|stem| stem.to_string_lossy().eq_ignore_ascii_case("nova"))
@@ -960,6 +1023,10 @@ fn is_nova_cli(exe: &Path) -> bool {
 /// Fallback when `nova_run` cannot spawn the CLI (embedders, unit tests):
 /// execute in-process. Program output goes to this process's stdout and
 /// cannot be captured, so only errors are surfaced in the result.
+///
+/// Note: this path does not apply the default sandbox (capabilities are
+/// process-global and cannot be toggled around a single in-process call
+/// safely); the shipped `nova` binary always takes the sandboxed CLI path.
 fn run_in_process_file(path: &Path) -> (String, bool) {
     let src = match std::fs::read_to_string(path) {
         Ok(src) => src,
@@ -1052,19 +1119,41 @@ struct TempNovaFile {
 
 impl TempNovaFile {
     fn create(source: &str) -> Result<TempNovaFile, String> {
+        use std::io::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let name = format!(".nova_mcp_{}_{}.nova", std::process::id(), n);
-        let mut path = std::env::current_dir()
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join(&name);
-        if std::fs::write(&path, source).is_err() {
-            path = std::env::temp_dir().join(&name);
-            std::fs::write(&path, source)
-                .map_err(|e| format!("cannot write temporary source file: {}", e))?;
+        let dirs: [PathBuf; 2] = [
+            std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()),
+            std::env::temp_dir(),
+        ];
+        for dir in dirs.iter() {
+            for _ in 0..64 {
+                let n = SEQ.fetch_add(1, Ordering::Relaxed);
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as u64)
+                    .unwrap_or(0);
+                let mix = nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((std::process::id() as u64) << 32);
+                let name = format!(".nova_mcp_{}_{:x}.nova", std::process::id(), mix);
+                let path = dir.join(&name);
+                // `create_new` (O_EXCL) so a pre-created file is never
+                // overwritten and the name guess is not a TOCTOU window.
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut f) => {
+                        f.write_all(source.as_bytes())
+                            .map_err(|e| format!("cannot write temporary source file: {}", e))?;
+                        return Ok(TempNovaFile { path });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(_) => break,
+                }
+            }
         }
-        Ok(TempNovaFile { path })
+        Err("cannot create temporary source file".to_string())
     }
 }
 
@@ -1504,5 +1593,39 @@ mod tests {
         let input = "Content-Length: nope\r\n\r\n";
         let mut reader = std::io::BufReader::new(input.as_bytes());
         assert!(matches!(read_frame(&mut reader), Frame::Skip));
+    }
+
+    #[test]
+    fn nova_run_cli_args_are_sandboxed_by_default() {
+        if std::env::var("NOVA_MCP_UNSAFE").ok().as_deref() == Some("1") {
+            return;
+        }
+        let args = run_cli_args("x.nova");
+        assert_eq!(
+            args,
+            vec![
+                "run",
+                "--sandbox",
+                "--limit-ops",
+                RUN_LIMIT_OPS,
+                "--timeout",
+                RUN_TIMEOUT_MS,
+                "x.nova"
+            ]
+        );
+    }
+
+    #[test]
+    fn confine_to_workspace_blocks_paths_outside_the_root() {
+        // cwd is the crate root under `cargo test`: an existing repo file is
+        // inside the workspace, a file in the system temp dir is not.
+        let ok = confine_to_workspace("Cargo.toml").unwrap();
+        assert!(ok.ends_with("Cargo.toml"));
+        let dir = tmp_dir("confine");
+        let outside = dir.join("x.nova");
+        std::fs::write(&outside, "print(1);\n").unwrap();
+        let err = confine_to_workspace(&outside.to_string_lossy()).unwrap_err();
+        assert!(err.contains("outside the workspace root"), "{}", err);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

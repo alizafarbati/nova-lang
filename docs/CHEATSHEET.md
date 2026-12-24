@@ -184,8 +184,10 @@ Bitwise precedence is C-like: `==` binds tighter than `&`, so `1 | 2 == 3` parse
   prints title, cause and fix; `nova explain` alone prints the whole table. Branch on the code, not the prose.
 - v0.9 capabilities: fs + net are gated process-wide. Default both on; `NOVA_SANDBOX=1` starts both off;
   `--sandbox` forces both off; `--allow-fs`/`--allow-net` re-enable the named one for that run (they win
-  over `--sandbox` and the env var). Gated: `read_file write_file append_file remove_file list_dir mkdir`
-  and every net builtin - `file_exists`, `args`, `cwd`, `temp_dir` are not gated. Errors:
+  over `--sandbox` and the env var). Gated with fs: `read_file write_file append_file remove_file list_dir mkdir`,
+  `file_exists`, `cwd`, `temp_dir`, the host-metadata builtins (`env_all`, `hostname`, `username`, `home_dir`,
+  `exe_path`, `pid`) and compile-time `import` reads; net builtins are net-gated. `args`, `read_line`, `read_all`,
+  `exit`, `platform`, `arch`, `cpu_count`, `sleep_ms` are not gated. Errors:
   `read_file: io: disabled by NOVA_SANDBOX` / `dns_lookup: net: disabled by NOVA_SANDBOX` (envelope E0400/E0401).
 - v0.9 limits: `--limit-ops N` → `operation limit exceeded (N ops)` (fires at ops >= N); `--timeout MS` →
   `time limit exceeded (N ms)` with the ELAPSED ms (checked every 1024 instructions, so it can read a few
@@ -209,13 +211,13 @@ Bitwise precedence is C-like: `==` binds tighter than `&`, so `1 | 2 == 3` parse
 | `print(4.0)` prints `4.0` | Integral floats print without a decimal point: `4.0` → `4`, `2.0 + 2.0` → `4`; `0.1 + 0.2` → `0.30000000000000004` |
 | `{ "a": 1 };` at statement start | `{` in statement position is a BLOCK: parse error `expected ';', found Colon`. Use `let m = { "a": 1 };` |
 | `match` arms can be blocks | Arms are expressions only. `_ => { ... }` parses as a MAP literal, not a block |
-| `match 2 { 1..5 => ... }` matches 2 | v0.8: range patterns test membership, so yes (`match 4 { 1..5 => ... }` matches; `match 5 { 1..5 }` does not - end-exclusive - but `5..=7` includes 5 and 7). Bounds are expressions evaluated in the enclosing scope: `let lo = 10; lo..20` starts at 10. Floats work too (`4.999` matches `1..5`). Other patterns are still equality tests |
-| `match 5 { n if n > 2 => ... }` binds 5 | No: `n` is the outer variable, not a binding. Guards cannot bind either |
+| `match 2 { 1..5 => ... }` matches 2 | Yes: range patterns test membership (`match 4 { 1..5 => ... }` matches; `1..5` is end-exclusive; `5..=7` includes 5 and 7). Bounds are expressions evaluated in the enclosing scope: `let lo = 10; lo..20` starts at 10. Floats work too (`4.999` matches `1..5`). Literal patterns compare with `==`; any other identifier is a binding (v0.6+) |
+| `match 5 { n if n > 2 => ... }` binds 5 | Yes (v0.6+): an identifier pattern binds an arm-scoped name that shadows outer variables, and guards can use it. `_` is the wildcard. Bindings must agree across `\|` alternatives (else a compile error) |
 | No wildcard is fine | Without `_`, an unmatched value raises `assertion failed: no matching arm in match` at runtime |
 | `import` is per-file | Plain `import "x.nova";` is textual inlining: paths resolve relative to the importing file, each canonical file inlines once, cycles are harmless. `as ns` / `{a, b as c} from` bind only the namespace map / the listed names (no unprefixed leak) |
 | `ns` from `as` is special | It is a plain map of the file's top-level definitions: `type(ns) == "map"`, `ns.fn(x)` is sugar for `ns["fn"](x)`, `keys(ns)` works. A bare `fn(x)` after `import "x" as ns;` errors `undefined variable` at runtime |
 | `nova fmt` leaves imports alone | It normalizes `ns.member` to `ns["member"]` (the dot is sugar), collapses whitespace in import statements (`import   "x.nova"  as  ns;` -> `import "x.nova" as ns;`), and keeps `1..=5` as written |
-| `cc` handles everything | v0.8 `nova cc` compiles match, closures, try/catch/throw, maps and ranges to a native exe. Still rejected: destructuring lets (`cc: destructuring lets are not supported by the C backend yet`) and builtins beyond the C prelude set (ids 0-47) - `pad_left`, `format`, `json_*`, `re_*` build but fail at runtime (`undefined variable 'pad_left'`). `..=` in cc behaves as exclusive |
+| `cc` handles everything | v0.10 `nova cc` compiles match (range patterns, bindings, guards, block arms), closures, try/catch/throw, maps, inclusive ranges, labeled loops, destructuring lets and most builtins to a native exe. Not in the C prelude: the concurrency (`thread_*`), `zip_*`/`gzip_*` and `http_request` builtins (they fail at runtime). HTTPS is VM-only (C backend HTTP is plaintext); Unicode tables stop at Latin-1 |
 | `try { }` | `try` needs a `catch e { }` block: `try { ... } catch e { ... }`. Uncaught errors abort the run |
 | Old `.novac` runs | v1 bytecode is rejected: `corrupt bytecode: unsupported version 1 (rebuild with nova build)` |
 | `&&` / `\|\|` return bools | Mixed: `a && b` → `false` if `a` is falsy, else `b`; `a \|\| b` → `true` if `a` is truthy, else `b`. So `1 && 2 == 2`, `0 && 2 == false`, `0 \|\| 7 == 7`, `1 \|\| 2 == true` |
@@ -223,12 +225,12 @@ Bitwise precedence is C-like: `==` binds tighter than `&`, so `1 | 2 == 3` parse
 | `for i, x` on a map gives the key as index | No: `i` is the 0-based position, `x` is the key (strings/ranges: `i` is the 0-based index) |
 | `a[1]` is 1-based / no negatives | Indexing is 0-based and negative indexes count from the end (`a[-1]` = last) |
 | Deep nesting crashes the parser | v0.7 caps at 320: `error: line 1: nesting too deep (max 320)`. Display/equality cap at depth 100 and print `...` |
-| `nova doc` header describes the current version | The markdown guide header is stale (`Version: 0.2.0`, old CLI list). Builtin sections are current; `nova help` is the CLI truth |
+| `nova doc` header describes the current version | Since 0.10.1 the markdown guide header prints the real version and a current CLI table. `nova help` is the CLI truth |
 | `--json` suppresses the program's output | No: `nova run --json` still prints program stdout - the envelope is the FINAL stdout line (`Hello from Nova!` then `{"ok":true}`) |
 | Flags after the file still configure the run | No: everything after the file is a script argument - `nova run p.nova --json` leaves `args()` == `[--json]` and no envelope is emitted |
 | `try`/`catch` can swallow a limit error | No: `operation limit exceeded (N ops)` and `time limit exceeded (N ms)` bypass the runtime error path - uncatchable |
 | `--sandbox --allow-fs` stays fully sandboxed | No: `--sandbox` sets both off, then `--allow-fs` re-enables fs (net stays off). Same for `--allow-net`, and both override `NOVA_SANDBOX=1` |
-| `file_exists` is blocked under the sandbox | No: only `read_file write_file append_file remove_file list_dir mkdir` and net builtins are gated; `file_exists`, `args`, `cwd`, `temp_dir` are not |
+| `file_exists` is blocked under the sandbox | Yes (since 0.10.1): `file_exists`, `cwd`, `temp_dir` and the host-metadata builtins (`env_all`, `hostname`, `username`, `home_dir`, `exe_path`, `pid`) are gated with the fs builtins, and `import` is blocked too. `args`, `platform`, `arch`, `cpu_count`, `sleep_ms` stay available |
 | `NOVA_SANDBOX` can be flipped at runtime | No: it is read exactly once (first capability use), process-wide; only the run flags (`--sandbox`/`--allow-fs`/`--allow-net`) change it per run |
 | `nova explain` with no code exits 0 | No: it prints the full code table and exits 1 |
 | `nova ast` prints JSON | No: it is a pretty-printed Rust debug tree (AGENTS.md's old `(v0.9)` marker said JSON; the real output is `ExprStmt { ... }`) |

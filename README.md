@@ -1,8 +1,8 @@
 ﻿# Nova
 
-[![version](https://img.shields.io/badge/nova-0.10.0-blue)](https://github.com/alizafarbati/nova-lang)
+[![version](https://img.shields.io/badge/nova-0.10.1-blue)](https://github.com/alizafarbati/nova-lang)
 [![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
-[![tests](https://img.shields.io/badge/cargo%20tests-1%2C371%20passing-brightgreen)](CONTRIBUTING.md)
+[![tests](https://img.shields.io/badge/cargo%20tests-1%2C377%20passing-brightgreen)](CONTRIBUTING.md)
 
 **A complete scripting language, compiler and toolchain in one zero-dependency Rust binary.**
 
@@ -59,8 +59,8 @@ cargo build --release
 Verify the install:
 
 ```powershell
-.\target\release\nova.exe version     # nova 0.10.0
-cargo test --release                  # 1,371 passed, 0 failed, 5 ignored
+.\target\release\nova.exe version     # nova 0.10.1
+cargo test --release                  # 1,377 passed, 0 failed, 5 ignored
 ```
 
 ---
@@ -160,7 +160,9 @@ Run `nova help` for the built-in summary.
 
 | Variable | Effect |
 |---|---|
-| `NOVA_SANDBOX=1` | Default-deny filesystem + network access (`--allow-fs` / `--allow-net` re-enable per run) |
+| `NOVA_SANDBOX=1` | Default-deny filesystem + network access (`--allow-fs` / `--allow-net` re-enable per run); also blocks host-metadata builtins and compile-time `import` reads |
+| `NOVA_MCP_ROOT` | Workspace root for the `nova mcp` `nova_run` `path` argument (default: server cwd) |
+| `NOVA_MCP_UNSAFE=1` | Drop the sandbox and limits that `nova mcp` `nova_run` applies by default |
 | `NOVA_NO_OPT=1` | Disable the bytecode optimizer |
 | `NOVA_OPT_TRACE=1` | Print optimizer statistics to stderr |
 | `NOVA_REGISTRY` | Override the local package registry directory (default `~/.nova/registry`) |
@@ -207,8 +209,9 @@ category). `nova doc --html -o catalog.html` produces a searchable offline page.
   `for_each(iter, fn)`, `reduce(iter, fn)` and `reduce(iter, init, fn)`. Callbacks can be named
   functions, lambdas/closures or builtins. (`map` is also a catalog builtin that builds a map
   value from pairs — arity decides which form is used.)
-- **Sandbox-gated groups**: filesystem (`io`), network (`net`, `http`), and concurrency entry
-  points honour the capability flags.
+- **Sandbox-gated groups**: filesystem (`io`), network (`net`, `http`), metadata builtins
+  (`env_all`, `hostname`, `username`, `home_dir`, `exe_path`, `pid`, `cwd`, `temp_dir`,
+  `file_exists`) and compile-time `import` reads all honour the capability flags.
 
 Explore with `nova doc`, `nova doc --json`, or `nova explain <CODE>`.
 
@@ -224,7 +227,10 @@ Nova was shaped around machine consumers as much as humans.
   `nova test --json`, `nova bench --json`, `nova run --json --coverage` all append (or emit) a
   single-line JSON envelope.
 - **MCP server** — `nova mcp` speaks JSON-RPC 2.0 over stdio with Content-Length framing and
-  exposes four tools: `nova_run`, `nova_check`, `nova_test`, `nova_doc`.
+  exposes four tools: `nova_run`, `nova_check`, `nova_test`, `nova_doc`. `nova_run` executes
+  sandboxed by default (`--sandbox --limit-ops 50000000 --timeout 15000`) and only reads `path`
+  files inside the workspace root (`NOVA_MCP_ROOT`, default cwd); set `NOVA_MCP_UNSAFE=1` to
+  opt out.
 - **Capabilities & limits** — `--sandbox` (or `NOVA_SANDBOX=1`), `--allow-fs`, `--allow-net`,
   `--limit-ops N`, `--timeout MS`. Limit violations are uncatchable by `try`/`catch`.
 - **LSP** (`nova lsp`) and **DAP** (`nova dap`) plug into editors; the VS Code extension is in
@@ -334,7 +340,7 @@ $ nova disasm examples/hello.nova
 
 | Suite | Command | Result |
 |---|---|---|
-| Cargo test suite (unit ×2 targets + 10 integration suites + doctest) | `cargo test --release` | **1,371 passed**, 0 failed, 5 ignored |
+| Cargo test suite (unit ×2 targets + 10 integration suites + doctest) | `cargo test --release` | **1,377 passed**, 0 failed, 5 ignored |
 | Language test files (`*_test.nova`) | `nova test tests_nova` | **68 / 68 passed** |
 | Golden examples (stdout diff) | `powershell examples\run_all.ps1` | **61 / 61 passed** (68 examples total) |
 | Fuzz suite (token soup, mutations, `.novac` corruption, deep nesting, REPL junk) | `cargo test --release --test fuzz_lang` | **25 / 25 passed**, no panics/hangs |
@@ -384,6 +390,8 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
   quantifiers (greedy and lazy), `\d \w \s` and friends. No `\b`, inline flags, or backreferences.
 - **Package manager (`nova pkg`)** works with local paths and a local registry directory
   (`~/.nova/registry`, override with `NOVA_REGISTRY`); there is no hosted registry.
+  `nova pkg install` validates lockfile `name`/`version` fields, verifies the recorded SHA-256
+  before replacing anything, and `copy_dir` refuses symlinks and junctions.
 - **Cycle collection**: reference counting frees acyclic data immediately; cyclic structures
   require the host to call `value::collect_cycles(roots)` — the VM does not trigger it
   automatically.
@@ -393,7 +401,8 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 - **DAP** has no attach; debugging runs the file fresh, and line numbers refer to post-import
   expanded code.
 - **Bytecode files**: `.novac` format v1 is rejected — rebuild with `nova build`.
-- **Not included yet**: SQLite bindings, a timezone database, and a declared license.
+- **Not included yet**: SQLite bindings and a timezone database.
+- **License**: MIT — see [`LICENSE`](LICENSE).
 
 ---
 
@@ -411,7 +420,8 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 | [`docs/LLM_TASKS.md`](docs/LLM_TASKS.md) + [`docs/llm_tasks/`](docs/llm_tasks) | 60 graded tasks with solutions and goldens |
 | [`docs/EMBEDDING.md`](docs/EMBEDDING.md) | Using Nova as a Rust library |
 | [`docs/COMPILER_INTERNALS.md`](docs/COMPILER_INTERNALS.md) | Bytecode, disassembly walkthroughs, optimizer, extension guide |
-| [`docs/WHATS_NEW_0.10.md`](docs/WHATS_NEW_0.10.md) | Latest release notes (plus `0.2`–`0.9` history alongside it) |
+| [`docs/WHATS_NEW_0.10.1.md`](docs/WHATS_NEW_0.10.1.md) | Security hardening release notes (current) |
+| [`docs/WHATS_NEW_0.10.md`](docs/WHATS_NEW_0.10.md) | 0.10 feature release notes (plus `0.2`–`0.9` history alongside it) |
 | [`spec/nova.ebnf`](spec/nova.ebnf) | Grammar (EBNF + lexical rules) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build, test, style and PR checklist |
 | [`editors/vscode`](editors/vscode) · [`tree-sitter-nova`](tree-sitter-nova) | Editor support and grammar |

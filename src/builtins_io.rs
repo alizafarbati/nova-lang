@@ -136,6 +136,7 @@ fn b_append_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_file_exists(args: &[Value]) -> Result<Value, String> {
     arity("file_exists", args, 1)?;
+    fs_allowed("file_exists")?;
     let path = str_arg("file_exists", &args[0])?;
     Ok(Value::Bool(Path::new(path.as_str()).exists()))
 }
@@ -224,6 +225,7 @@ fn b_exit(args: &[Value]) -> Result<Value, String> {
 
 fn b_cwd(args: &[Value]) -> Result<Value, String> {
     arity("cwd", args, 0)?;
+    fs_allowed("cwd")?;
     let dir = std::env::current_dir().map_err(|e| format!("cwd: {}", e))?;
     Ok(Value::Str(Rc::new(dir.to_string_lossy().into_owned())))
 }
@@ -239,6 +241,7 @@ fn b_mkdir(args: &[Value]) -> Result<Value, String> {
 
 fn b_temp_dir(args: &[Value]) -> Result<Value, String> {
     arity("temp_dir", args, 0)?;
+    fs_allowed("temp_dir")?;
     Ok(Value::Str(Rc::new(
         std::env::temp_dir().to_string_lossy().into_owned(),
     )))
