@@ -1,5 +1,5 @@
 ﻿<p align="center">
-  <img src="assets/logo-card.png" width="420" alt="Nova logo">
+  <img src="assets/logo.png" width="420" alt="Nova logo">
 </p>
 
 # Nova
