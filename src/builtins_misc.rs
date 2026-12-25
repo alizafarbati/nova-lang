@@ -103,7 +103,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     let name = match NAMES.get(rel as usize) {
         Some(n) => *n,
         None => return Err(format!("unknown builtin id {}", rel)),

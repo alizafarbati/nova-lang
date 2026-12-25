@@ -2,6 +2,7 @@
 
 mod ast;
 mod benchcmd;
+mod builtin_types;
 mod builtins;
 mod builtins_crypto;
 mod builtins_encode;
@@ -39,6 +40,7 @@ mod pkg;
 mod repl;
 mod serialize;
 mod testrunner;
+mod typecheck;
 mod value;
 mod vm;
 
@@ -54,7 +56,8 @@ fn print_usage() {
     println!();
     println!("USAGE:");
     println!("  nova run [flags] <file>    compile and run a .nova program (or a .novac bytecode file)");
-    println!("      flags: --json  --coverage  --limit-ops N  --timeout MS  --sandbox  --allow-fs  --allow-net");
+    println!("  --typecheck[=MODE]         opt-in static type check (gradual or strict); also NOVA_TYPECHECK / nova.toml [types] mode");
+    println!("      flags: --json  --coverage  --limit-ops N  --timeout MS  --sandbox  --allow-fs  --allow-fs-read  --allow-fs-write  --allow-net  --allow-env  --allow-process  --allow-threads  --audit-caps");
     println!("  nova profile <file>        run once and print the hottest source lines (top 20) + total ops");
     println!("  nova check [--json] <file.nova>  parse + compile + optimize only");
     println!("  nova ast <file.nova>       print the parsed AST");
@@ -64,7 +67,7 @@ fn print_usage() {
     println!("  nova fmt [--check] <file.nova>         format source");
     println!("  nova test [dir|file] [--json]          run *_test.nova files");
     println!("      flags: --json  --coverage  --filter S  --list  --fail-fast");
-    println!("  nova bench [pattern] [--runs N] [--json]  time bench/**/*.nova");
+    println!("  nova bench [pattern] [--runs N] [--json] [--compare <base>]  time bench/**/*.nova");
     println!("  nova cc <file.nova> [-o out.exe] [--emit-c]  transpile to C99 and build a native exe (gcc)");
     println!("  nova wasm <file.nova> [-o out.wasm]  compile to a WASI WebAssembly module");
     println!("  nova lsp                   language server over stdio (LSP 3.17 subset)");
@@ -102,6 +105,14 @@ fn compile_source(src: &str, base: &std::path::Path) -> Result<bytecode::Program
     let tokens = lexer::lex(src)?;
     let stmts = parser::parse_program(tokens)?;
     let stmts = modules::expand(stmts, base)?;
+    if let Some(mode) = Some(typecheck::effective_mode()) {
+        if mode != typecheck::Mode::Dynamic {
+            let diags = typecheck::check(&stmts, mode);
+            if let Some(d) = diags.first() {
+                return Err(d.text());
+            }
+        }
+    }
     let mut program = compiler::compile(&stmts)?;
     if env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
         optimizer::optimize(&mut program);
@@ -129,7 +140,14 @@ struct RunOpts {
     timeout_ms: Option<u64>,
     sandbox: bool,
     allow_fs: bool,
+    allow_fs_read: bool,
+    allow_fs_write: bool,
     allow_net: bool,
+    allow_env: bool,
+    allow_process: bool,
+    allow_threads: bool,
+    audit_caps: bool,
+    stats: bool,
     file: String,
     /// Everything after the file, handed to the `args()` builtin.
     script_args: Vec<String>,
@@ -157,7 +175,14 @@ fn parse_run_args(rest: &[String]) -> Result<RunOpts, String> {
             "--coverage" => opts.coverage = true,
             "--sandbox" => opts.sandbox = true,
             "--allow-fs" => opts.allow_fs = true,
+            "--allow-fs-read" => opts.allow_fs_read = true,
+            "--allow-fs-write" => opts.allow_fs_write = true,
             "--allow-net" => opts.allow_net = true,
+            "--allow-env" => opts.allow_env = true,
+            "--allow-process" => opts.allow_process = true,
+            "--allow-threads" => opts.allow_threads = true,
+            "--audit-caps" => opts.audit_caps = true,
+            "--stats" => opts.stats = true,
             "--limit-ops" => {
                 i += 1;
                 let v = rest.get(i).ok_or("--limit-ops requires a value")?;
@@ -198,24 +223,49 @@ fn parse_run_args(rest: &[String]) -> Result<RunOpts, String> {
     Ok(opts)
 }
 
-/// Apply the capability flags for this run. `--sandbox` drops to no access;
-/// explicit `--allow-fs` / `--allow-net` re-enable the named capability.
+/// Apply the capability flags for this run. `--sandbox` drops to least
+/// privilege (all 6 capabilities denied); explicit `--allow-*` flags grant
+/// individual capabilities. `--audit-caps` enables observable event recording.
 fn apply_caps(opts: &RunOpts) {
-    if !(opts.sandbox || opts.allow_fs || opts.allow_net) {
+    if opts.audit_caps {
+        capabilities::set_audit_enabled(true);
+    }
+    let any_cap = opts.sandbox
+        || opts.allow_fs
+        || opts.allow_fs_read
+        || opts.allow_fs_write
+        || opts.allow_net
+        || opts.allow_env
+        || opts.allow_process
+        || opts.allow_threads;
+    if !any_cap {
         return;
     }
     let mut caps = capabilities::get();
     if opts.sandbox {
-        caps = capabilities::Caps {
-            fs: false,
-            net: false,
-        };
+        caps = capabilities::Caps::none();
     }
     if opts.allow_fs {
-        caps.fs = true;
+        caps.fs_read = true;
+        caps.fs_write = true;
+    }
+    if opts.allow_fs_read {
+        caps.fs_read = true;
+    }
+    if opts.allow_fs_write {
+        caps.fs_write = true;
     }
     if opts.allow_net {
-        caps.net = true;
+        caps.net_connect = true;
+    }
+    if opts.allow_env {
+        caps.env_read = true;
+    }
+    if opts.allow_process {
+        caps.process_spawn = true;
+    }
+    if opts.allow_threads {
+        caps.threads_create = true;
     }
     capabilities::set(caps);
 }
@@ -291,14 +341,32 @@ fn print_coverage_json(program: &bytecode::Program) {
     );
 }
 
-fn run_path_opts(path: &str, opts: &RunOpts) -> Result<(), String> {
-    let (program, source) = if is_bytecode_path(path) {
-        (serialize::decode_file(path)?, None)
+#[derive(Default)]
+struct RunStats {
+    ops: u64,
+    duration_ms: u64,
+    chunks: usize,
+    functions: usize,
+    instructions: usize,
+}
+
+fn run_path_opts(path: &str, opts: &RunOpts) -> (Result<(), String>, RunStats) {
+    let started = Instant::now();
+    let mut stats = RunStats::default();
+    let (program, source) = match if is_bytecode_path(path) {
+        serialize::decode_file(path).map(|p| (p, None))
     } else {
-        let src = read_file_res(path)?;
-        let program = compile_source(&src, base_of(path))?;
-        (program, Some(src))
+        read_file_res(path).and_then(|src| compile_source(&src, base_of(path)).map(|p| (p, Some(src))))
+    } {
+        Ok(v) => v,
+        Err(e) => {
+            stats.duration_ms = started.elapsed().as_millis() as u64;
+            return (Err(e), stats);
+        }
     };
+    stats.chunks = program.chunks.len();
+    stats.functions = program.functions.len();
+    stats.instructions = program.chunks.iter().map(|c| c.code.len()).sum();
     let instrumented = opts.coverage || opts.profile;
     let mut machine = vm_for(opts);
     if instrumented {
@@ -306,6 +374,8 @@ fn run_path_opts(path: &str, opts: &RunOpts) -> Result<(), String> {
         vm::coverage::enable();
     }
     let result = machine.run_program(&program);
+    stats.ops = machine.ops_executed();
+    stats.duration_ms = started.elapsed().as_millis() as u64;
     if instrumented {
         vm::coverage::disable();
         if opts.profile {
@@ -314,8 +384,6 @@ fn run_path_opts(path: &str, opts: &RunOpts) -> Result<(), String> {
                 vm::coverage::render_profile(20, source.as_deref(), machine.ops_executed())
             );
         } else if opts.json {
-            // JSON mode keeps a single object on stdout: on error the usual
-            // envelope is printed by `report_run` instead.
             if result.is_ok() {
                 print_coverage_json(&program);
             }
@@ -324,42 +392,86 @@ fn run_path_opts(path: &str, opts: &RunOpts) -> Result<(), String> {
         }
         vm::coverage::reset();
     }
-    result
+    (result, stats)
 }
 
-/// Report a `run` outcome. In JSON mode stdout gets one envelope line
-/// (`{"ok":true}` / `{"ok":false,"error":{...}}`); exit codes are unchanged.
+/// Report a `run` outcome. In JSON mode stdout gets one envelope line; exit
+/// codes are unchanged.
 fn report_run(result: Result<(), String>, json: bool) -> i32 {
+    report_run_stats(result, json, None, &RunStats::default(), false)
+}
+
+fn report_run_stats(
+    result: Result<(), String>,
+    json: bool,
+    file: Option<&str>,
+    stats: &RunStats,
+    audit_caps: bool,
+) -> i32 {
+    let perms_fragment = if audit_caps {
+        format!(",\"permissions\":{}", capabilities::audit_json())
+    } else {
+        String::new()
+    };
     match result {
         Ok(()) => {
             if json {
-                println!("{{\"ok\":true}}");
+                let f = match file {
+                    Some(p) => format!("\"{}\"", json_escape(p)),
+                    None => "null".to_string(),
+                };
+                println!(
+                    "{{\"ok\":true,\"status\":\"success\",\"summary\":{{\"file\":{},\"chunks\":{},\"functions\":{},\"instructions\":{},\"exit_code\":0}},\"resources\":{{\"ops\":{},\"duration_ms\":{}}}{}}}",
+                    f, stats.chunks, stats.functions, stats.instructions, stats.ops, stats.duration_ms, perms_fragment
+                );
+            } else if audit_caps {
+                eprintln!("permissions: {}", capabilities::audit_json());
             }
             0
         }
         Err(e) => {
             if json {
-                println!("{}", error_envelope(&e));
+                let code = diagnostics::code_for(&e);
+                let kind = diagnostics::kind_for(code, &e);
+                println!(
+                    "{{\"ok\":false,\"status\":\"{}\",\"error\":{},\"resources\":{{\"ops\":{},\"duration_ms\":{}}}{}}}",
+                    kind,
+                    diagnostics::error_json_rich(&e, file),
+                    stats.ops,
+                    stats.duration_ms,
+                    perms_fragment
+                );
             } else {
                 eprintln!("error: {}", e);
+                if audit_caps {
+                    eprintln!("permissions: {}", capabilities::audit_json());
+                }
             }
             1
         }
     }
 }
 
-/// [`report_run`] for a parsed `run`: with `--coverage --json` the coverage
-/// object already carries `"ok":true`, so success prints nothing extra and
-/// stdout stays a single JSON object.
-fn report_run_opts(result: Result<(), String>, opts: &RunOpts) -> i32 {
+/// [`report_run_stats`] for a parsed `run`: with `--coverage --json` the
+/// coverage object already carries `"ok":true`, so success prints nothing extra
+/// and stdout stays a single JSON object.
+fn report_run_opts(result: Result<(), String>, stats: &RunStats, opts: &RunOpts) -> i32 {
     if opts.coverage && opts.json && result.is_ok() {
         return 0;
     }
-    report_run(result, opts.json)
+    let code = report_run_stats(result, opts.json, Some(&opts.file), stats, opts.audit_caps);
+    if opts.stats && !opts.json {
+        eprintln!(
+            "stats: ops={} duration_ms={} chunks={} functions={} instructions={}",
+            stats.ops, stats.duration_ms, stats.chunks, stats.functions, stats.instructions
+        );
+    }
+    code
 }
 
 fn run_path(path: &str) -> i32 {
-    report_run(run_path_opts(path, &RunOpts::default()), false)
+    let (res, stats) = run_path_opts(path, &RunOpts::default());
+    report_run_stats(res, false, Some(path), &stats, false)
 }
 
 fn load_for_inspection(path: &str) -> Result<bytecode::Program, String> {
@@ -394,9 +506,12 @@ fn json_escape(s: &str) -> String {
 /// Failure envelope shared by the JSON modes: the `error` member is the
 /// diagnostics module's own single-line JSON object.
 fn error_envelope(message: &str) -> String {
+    let code = diagnostics::code_for(message);
+    let kind = diagnostics::kind_for(code, message);
     format!(
-        "{{\"ok\":false,\"error\":{}}}",
-        diagnostics::error_json(message)
+        "{{\"ok\":false,\"status\":\"{}\",\"error\":{}}}",
+        kind,
+        diagnostics::error_json_rich(message, None)
     )
 }
 
@@ -434,15 +549,69 @@ fn disasm_json(program: &bytecode::Program) -> String {
 // ---------------------------------------------------------------------------
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();
         exit(1);
     }
 
+    // Global `--typecheck[=MODE]` flag (CLI > NOVA_TYPECHECK > nova.toml > dynamic).
+    let mut cli_mode: Option<typecheck::Mode> = None;
+    {
+        let mut i = if args[1].starts_with('-') { 1 } else { 2 };
+        while i < args.len() {
+            let a = args[i].clone();
+            if a == "--" {
+                break;
+            }
+            if a == "--typecheck" {
+                cli_mode = Some(typecheck::Mode::Gradual);
+                args.remove(i);
+                continue;
+            }
+            if let Some(rest) = a.strip_prefix("--typecheck=") {
+                match typecheck::Mode::parse(rest) {
+                    Some(m) => cli_mode = Some(m),
+                    None => {
+                        eprintln!(
+                            "error: unknown typecheck mode '{}' (expected dynamic, gradual or strict)",
+                            rest
+                        );
+                        exit(1);
+                    }
+                }
+                args.remove(i);
+                continue;
+            }
+            if a.starts_with("--") {
+                if matches!(
+                    a.as_str(),
+                    "--limit-ops" | "--timeout" | "--runs" | "--filter" | "-o"
+                ) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if a.starts_with('-') && a.len() > 1 {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+    }
+    if let Some(m) = cli_mode {
+        typecheck::set_cli_mode(m);
+    }
+
     // User arguments for the `args()` builtin: everything after the script.
     // `run` sets this itself once the file position is known (flags may come
     // first); every other command passes its own trailing arguments.
+    if args.len() < 2 {
+        print_usage();
+        exit(1);
+    }
     if args[1] != "run" {
         builtins_io::set_argv(args.iter().skip(2).cloned().collect());
     }
@@ -452,8 +621,8 @@ fn main() {
             Ok(opts) => {
                 builtins_io::set_argv(opts.script_args.clone());
                 apply_caps(&opts);
-                let result = run_path_opts(&opts.file, &opts);
-                report_run_opts(result, &opts)
+                let (result, stats) = run_path_opts(&opts.file, &opts);
+                report_run_opts(result, &stats, &opts)
             }
             Err(e) => report_run(Err(e), args[2..].iter().any(|a| a == "--json")),
         },
@@ -467,7 +636,8 @@ fn main() {
                 file: path.clone(),
                 ..RunOpts::default()
             };
-            report_run(run_path_opts(path, &opts), false)
+            let (res, stats) = run_path_opts(path, &opts);
+            report_run_stats(res, false, Some(path), &stats, false)
         }
         "check" => {
             let json = args.iter().any(|a| a == "--json");

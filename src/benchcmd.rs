@@ -38,18 +38,30 @@ struct Options {
     pattern: Option<String>,
     runs: usize,
     json: bool,
+    compare: Option<String>,
 }
 
-/// Entry point for `nova bench [pattern] [--runs N] [--json]`.
+/// Entry point for `nova bench [pattern] [--runs N] [--json] [--compare <baseline>]`.
 /// Returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
     let opts = match parse_args(args) {
         Ok(o) => o,
         Err(msg) => {
             eprintln!("error: {}", msg);
-            eprintln!("usage: nova bench [pattern] [--runs N] [--json]");
+            eprintln!("usage: nova bench [pattern] [--runs N] [--json] [--compare <baseline>]");
             return 1;
         }
+    };
+
+    let baseline = match &opts.compare {
+        Some(path) => match load_baseline(path) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("error: cannot read baseline '{}': {}", path, e);
+                return 1;
+            }
+        },
+        None => None,
     };
 
     let root = PathBuf::from("bench");
@@ -86,7 +98,7 @@ pub fn run(args: &[String]) -> i32 {
     if opts.json {
         print_json(&results, failed);
     } else {
-        print_text(&results, failed);
+        print_text(&results, failed, baseline.as_ref());
     }
 
     if failed > 0 {
@@ -100,11 +112,20 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut pattern: Option<String> = None;
     let mut runs: usize = 3;
     let mut json = false;
+    let mut compare: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         if a == "--json" {
             json = true;
+        } else if a == "--compare" {
+            let v = args
+                .get(i + 1)
+                .ok_or_else(|| "--compare requires a file path".to_string())?;
+            compare = Some(v.clone());
+            i += 1;
+        } else if let Some(v) = a.strip_prefix("--compare=") {
+            compare = Some(v.to_string());
         } else if a == "--runs" {
             let v = args
                 .get(i + 1)
@@ -122,7 +143,49 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         }
         i += 1;
     }
-    Ok(Options { pattern, runs, json })
+    Ok(Options {
+        pattern,
+        runs,
+        json,
+        compare,
+    })
+}
+
+/// Parse a baseline `nova bench` text file (UTF-8 or UTF-16LE from PowerShell Tee-Object)
+/// into a map of benchmark name -> median_ms.
+fn load_baseline(path: &str) -> Result<std::collections::HashMap<String, f64>, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let text = if bytes.starts_with(&[0xff, 0xfe]) {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Some(pos) = line.find("median=") else {
+            continue;
+        };
+        let name = line.split_whitespace().next().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let rest = line[pos + "median=".len()..].trim_start();
+        let num_tok = rest.split_whitespace().next().unwrap_or("");
+        if let Ok(ms) = num_tok.parse::<f64>() {
+            map.insert(name, ms);
+        }
+    }
+    Ok(map)
 }
 
 fn parse_runs(v: &str) -> Result<usize, String> {
@@ -183,10 +246,11 @@ fn error_row(name: &str, path: &str, error: String, runs: Vec<f64>) -> BenchResu
     }
 }
 
-/// lex -> parse -> compile -> optimize (unless NOVA_NO_OPT=1).
-fn compile_source(src: &str) -> Result<crate::bytecode::Program, String> {
+/// lex -> parse -> expand imports -> compile -> optimize (unless NOVA_NO_OPT=1).
+fn compile_source(src: &str, base: &Path) -> Result<crate::bytecode::Program, String> {
     let tokens = crate::lexer::lex(src)?;
     let stmts = crate::parser::parse_program(tokens)?;
+    let stmts = crate::modules::expand(stmts, base)?;
     let mut program = crate::compiler::compile(&stmts)?;
     if env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
         crate::optimizer::optimize(&mut program);
@@ -206,7 +270,8 @@ fn bench_file(path: &Path, runs: usize) -> BenchResult {
             return error_row(&name, &display, format!("cannot read file: {}", e), Vec::new())
         }
     };
-    let program = match compile_source(&src) {
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let program = match compile_source(&src, base) {
         Ok(p) => p,
         Err(e) => return error_row(&name, &display, e, Vec::new()),
     };
@@ -240,7 +305,11 @@ fn bench_file(path: &Path, runs: usize) -> BenchResult {
     }
 }
 
-fn print_text(results: &[BenchResult], failed: usize) {
+fn print_text(
+    results: &[BenchResult],
+    failed: usize,
+    baseline: Option<&std::collections::HashMap<String, f64>>,
+) {
     let name_w = results
         .iter()
         .map(|r| r.name.chars().count())
@@ -257,11 +326,31 @@ fn print_text(results: &[BenchResult], failed: usize) {
         .max()
         .unwrap_or(1);
 
+    let mut total_base = 0.0f64;
+    let mut total_now = 0.0f64;
+    let mut compared = 0usize;
+
     for r in results {
         let (med, min) = if r.ok {
             (format!("{:.3}", r.median_ms), format!("{:.3}", r.min_ms))
         } else {
             ("n/a".to_string(), "n/a".to_string())
+        };
+        let cmp = if let (Some(base), true) = (baseline, r.ok) {
+            if let Some(&bms) = base.get(&r.name) {
+                if bms > 0.0 && r.median_ms > 0.0 {
+                    total_base += bms;
+                    total_now += r.median_ms;
+                    compared += 1;
+                    format!("  vs {:>8.3} ms ({:.2}x)", bms, bms / r.median_ms)
+                } else {
+                    String::new()
+                }
+            } else {
+                "  (new)".to_string()
+            }
+        } else {
+            String::new()
         };
         let status = if r.ok {
             "ok".to_string()
@@ -272,13 +361,14 @@ fn print_text(results: &[BenchResult], failed: usize) {
             }
         };
         println!(
-            "{:<nw$}  {:<pw$}  median={:>9} ms  min={:>9} ms  runs={:<rw$}  {}",
+            "{:<nw$}  {:<pw$}  median={:>9} ms  min={:>9} ms  runs={:<rw$}  {}{}",
             r.name,
             r.path,
             med,
             min,
             r.runs.len(),
             status,
+            cmp,
             nw = name_w,
             pw = path_w,
             rw = runs_w
@@ -291,6 +381,15 @@ fn print_text(results: &[BenchResult], failed: usize) {
         println!("bench: {} {}, all ok", total, noun);
     } else {
         println!("bench: {} {}, {} failed", total, noun, failed);
+    }
+    if compared > 0 && total_now > 0.0 {
+        println!(
+            "compare: {} common, {:.3} ms -> {:.3} ms ({:.2}x overall)",
+            compared,
+            total_base,
+            total_now,
+            total_base / total_now
+        );
     }
 }
 

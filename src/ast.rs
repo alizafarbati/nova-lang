@@ -80,6 +80,13 @@ pub enum Expr {
         index: Box<Expr>,
         line: usize,
     },
+    /// Optional chaining `target?.field` or `target?.[index]`: returns `nil`
+    /// without evaluating `index` when `target` is `nil`.
+    OptIndex {
+        target: Box<Expr>,
+        index: Box<Expr>,
+        line: usize,
+    },
     Array(Vec<Expr>),
     /// Map literal `{ k: v, ... }` (key/value pairs, source line).
     MapLit(Vec<(Expr, Expr)>, usize),
@@ -252,6 +259,17 @@ impl TypeHint {
     }
 }
 
+/// Type hints attached to a `fn` declaration: one optional hint per parameter
+/// plus the optional return hint (`-> T`).
+///
+/// Hints are erased before bytecode generation; only the optional type
+/// checker and the formatter read them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FnHints {
+    pub params: Vec<Option<TypeHint>>,
+    pub ret: Option<TypeHint>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
@@ -286,6 +304,8 @@ pub enum BinOp {
     Shl,
     /// `a >> b` arithmetic shift right (ints only).
     Shr,
+    /// `a ?? b` null coalescing (short-circuits when `a` is not `nil`).
+    Coalesce,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +317,11 @@ pub enum AssignOp {
     Div,
     Mod,
     Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 #[derive(Debug, Clone)]
@@ -465,12 +490,18 @@ pub enum Stmt {
         init: Expr,
         line: usize,
         kind: LetKind,
+        /// Optional `: TYPE` annotation written after the name/pattern
+        /// (`None` when unannotated). Consumed by the type checker and the
+        /// formatter only; ignored by code generation.
+        hint: Option<TypeHint>,
     },
     Fn {
         name: String,
         params: Vec<String>,
         body: Vec<Stmt>,
         line: usize,
+        /// Optional parameter and return hints (`fn f(a: int) -> int`).
+        hints: FnHints,
     },
     If {
         cond: Expr,
@@ -483,6 +514,13 @@ pub enum Stmt {
         body: Vec<Stmt>,
         line: usize,
         /// Optional `'label:` prefix, targeted by `break 'label`/`continue 'label`.
+        label: Option<String>,
+    },
+    /// `do { ... } while cond;` — runs `body` at least once; `continue` checks `cond`.
+    DoWhile {
+        body: Vec<Stmt>,
+        cond: Expr,
+        line: usize,
         label: Option<String>,
     },
     For {
@@ -530,6 +568,7 @@ pub enum Stmt {
         body: Vec<Stmt>,
         catch_name: String,
         catch_body: Vec<Stmt>,
+        finally_body: Option<Vec<Stmt>>,
         line: usize,
     },
     Block(Vec<Stmt>),

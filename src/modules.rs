@@ -137,6 +137,7 @@ fn expand_inner(stmts: Vec<Stmt>, base: &Path, ctx: &mut Ctx) -> Result<Vec<Stmt
                                 init: Expr::Var(target.clone()),
                                 line,
                                 kind: LetKind::Plain,
+                                hint: None,
                             });
                         }
                     }
@@ -205,11 +206,8 @@ fn expand_namespaced(
 /// imports are compile-time file reads, so they are refused: otherwise a
 /// sandboxed script could use `import` as a file-existence or content oracle.
 fn read_import(p: &Path, line: usize, path: &str) -> Result<String, String> {
-    if !crate::capabilities::fs_allowed() {
-        return Err(format!(
-            "line {}: cannot import '{}': io: disabled by NOVA_SANDBOX",
-            line, path
-        ));
+    if let Err(err) = crate::capabilities::check(crate::capabilities::Perm::FsRead, "import") {
+        return Err(format!("line {}: cannot import '{}': {}", line, path, err.strip_prefix("import: ").unwrap_or(&err)));
     }
     std::fs::read_to_string(p)
         .map_err(|e| format!("line {}: cannot import '{}': {}", line, path, e))
@@ -294,6 +292,7 @@ fn namespace_binding(
         init,
         line,
         kind: LetKind::Plain,
+        hint: None,
     }
 }
 
@@ -430,7 +429,7 @@ impl<'a> Renamer<'a> {
                     self.block(e);
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
                 self.expr(cond);
                 self.block(body);
             }
@@ -467,12 +466,16 @@ impl<'a> Renamer<'a> {
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
                 ..
             } => {
                 self.block(body);
                 self.push_scope(std::iter::once(catch_name.clone()));
                 self.stmts(catch_body);
                 self.pop_scope();
+                if let Some(f) = finally_body {
+                    self.block(f);
+                }
             }
             Stmt::Block(b) => self.block(b),
             // Nested imports are not expanded (same as before), and this pass
@@ -525,7 +528,7 @@ impl<'a> Renamer<'a> {
                     self.expr(a);
                 }
             }
-            Expr::Index { target, index, .. } => {
+            Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
                 self.expr(target);
                 self.expr(index);
             }
@@ -665,7 +668,7 @@ fn collect_stmt(s: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
-        Stmt::While { cond, body, .. } => {
+        Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
             collect_expr(cond, out);
             for s in body {
                 collect_stmt(s, out);
@@ -711,6 +714,7 @@ fn collect_stmt(s: &Stmt, out: &mut HashSet<String>) {
             body,
             catch_name,
             catch_body,
+            finally_body,
             ..
         } => {
             out.insert(catch_name.clone());
@@ -719,6 +723,11 @@ fn collect_stmt(s: &Stmt, out: &mut HashSet<String>) {
             }
             for s in catch_body {
                 collect_stmt(s, out);
+            }
+            if let Some(f) = finally_body {
+                for s in f {
+                    collect_stmt(s, out);
+                }
             }
         }
         Stmt::Block(b) => {
@@ -761,7 +770,7 @@ fn collect_expr(e: &Expr, out: &mut HashSet<String>) {
                 collect_expr(a, out);
             }
         }
-        Expr::Index { target, index, .. } => {
+        Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             collect_expr(target, out);
             collect_expr(index, out);
         }

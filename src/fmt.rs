@@ -700,6 +700,7 @@ const PREC_PRIMARY: u8 = 15;
 
 fn binop_prec(op: BinOp) -> u8 {
     match op {
+        BinOp::Coalesce => PREC_OR - 1,
         BinOp::Or => PREC_OR,
         BinOp::And => PREC_AND,
         BinOp::BitOr => PREC_BIT_OR,
@@ -729,6 +730,7 @@ fn binop_str(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::And => "&&",
         BinOp::Or => "||",
+        BinOp::Coalesce => "??",
         BinOp::BitOr => "|",
         BinOp::BitXor => "^",
         BinOp::BitAnd => "&",
@@ -752,7 +754,7 @@ fn expr_prec(e: &Expr) -> u8 {
         | Expr::MapLit(..) => PREC_PRIMARY,
         Expr::Unary { .. } => PREC_UNARY,
         Expr::Binary { op, .. } => binop_prec(*op),
-        Expr::Call { .. } | Expr::Index { .. } => PREC_POSTFIX,
+        Expr::Call { .. } | Expr::Index { .. } | Expr::OptIndex { .. } => PREC_POSTFIX,
         Expr::Range(_, _) => PREC_RANGE,
         Expr::Ternary { .. } => PREC_TERNARY,
     }
@@ -888,6 +890,19 @@ fn fmt_expr_bare(e: &Expr, cx: &mut ExprCtx) -> String {
                 rendered.push(fmt_expr(a, cx));
             }
             format!("{}({})", c, rendered.join(", "))
+        }
+        Expr::OptIndex { target, index, .. } => {
+            let t = fmt_expr_prec(target, PREC_POSTFIX, cx);
+            if let Expr::Str(field) = index.as_ref() {
+                let mut cs = field.chars();
+                let ok_ident = matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+                    && cs.all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if ok_ident {
+                    return format!("{}?.{}", t, field);
+                }
+            }
+            let i = fmt_expr(index, cx);
+            format!("{}?.[{}]", t, i)
         }
         Expr::Index { target, index, .. } => {
             let t = fmt_expr_prec(target, PREC_POSTFIX, cx);
@@ -1187,6 +1202,7 @@ fn stmt_start_line(s: &Stmt) -> usize {
         | Stmt::Fn { line, .. }
         | Stmt::If { line, .. }
         | Stmt::While { line, .. }
+        | Stmt::DoWhile { line, .. }
         | Stmt::For { line, .. }
         | Stmt::Return { line, .. }
         | Stmt::Break { line, .. }
@@ -1358,6 +1374,7 @@ impl Fmt {
                 init,
                 line,
                 kind,
+                ..
             } => {
                 let ann = self.take_annotation(*line, name);
                 let hint = match ann.as_ref().and_then(|a| a.hint.as_ref()) {
@@ -1376,7 +1393,7 @@ impl Fmt {
                 self.emit_line(*line, &text);
             }
             Stmt::Fn {
-                name, params, body, line,
+                name, params, body, line, ..
             } => {
                 let ann = self.take_annotation(*line, name);
                 let param_hints = ann
@@ -1468,6 +1485,11 @@ impl Fmt {
                     AssignOp::Div => "/=",
                     AssignOp::Mod => "%=",
                     AssignOp::Pow => "**=",
+                    AssignOp::BitAnd => "&=",
+                    AssignOp::BitOr => "|=",
+                    AssignOp::BitXor => "^=",
+                    AssignOp::Shl => "<<=",
+                    AssignOp::Shr => ">>=",
                 };
                 let target_s = fmt_assign_target(target, &mut self.expr_cx());
                 let value_s = self.expr(value);
@@ -1514,10 +1536,27 @@ impl Fmt {
                 let text = format!("throw {};", value_s);
                 self.emit_line(*line, &text);
             }
+            Stmt::DoWhile {
+                body,
+                cond,
+                line,
+                label,
+            } => {
+                let (_open, close) = self.open_block();
+                let hdr = match label {
+                    Some(l) => format!("'{}: do {{", l),
+                    None => "do {".to_string(),
+                };
+                self.emit_line(*line, &hdr);
+                self.block_body(body, close);
+                let cond_s = self.expr(cond);
+                self.emit_line(close, &format!("}} while {};", cond_s));
+            }
             Stmt::Try {
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
                 line,
             } => {
                 let (_open, close) = self.open_block();
@@ -1527,7 +1566,14 @@ impl Fmt {
                 let hdr = if close > 0 { close } else { *line };
                 self.emit_line(hdr, &format!("}} catch {} {{", catch_name));
                 self.block_body(catch_body, cclose);
-                self.emit_line(cclose, "}");
+                if let Some(fin) = finally_body {
+                    let (_fopen, fclose) = self.open_block();
+                    self.emit_line(cclose, "} finally {");
+                    self.block_body(fin, fclose);
+                    self.emit_line(fclose, "}");
+                } else {
+                    self.emit_line(cclose, "}");
+                }
             }
             Stmt::Block(body) => {
                 let (open, close) = self.open_block();
@@ -2436,8 +2482,9 @@ print("done", total);
 
     #[test]
     fn type_annotations_are_gradual() {
-        // Only literal initializers are checked: anything else is accepted,
-        // and the annotation is runtime-inert (the AST has no trace of it).
+        // Only literal initializers are checked at parse time: anything else is
+        // accepted. Hints stay on the AST for the optional static type checker,
+        // but are runtime-inert (the compiler never emits them).
         assert_fmt("let x: int = f();", "let x: int = f();\n");
         roundtrip("let x: int = a + b;");
         roundtrip("let m: map = make();");
@@ -2445,7 +2492,12 @@ print("done", total);
         roundtrip("let x: any = \"s\";");
         let a = parse("let x: int = 5;");
         let b = parse("let x = 5;");
-        assert_eq!(debug_normalized(&a), debug_normalized(&b));
+        assert_ne!(debug_normalized(&a), debug_normalized(&b));
+        assert!(
+            debug_normalized(&a).contains("Some(TypeHint"),
+            "type hint should be kept on the AST: {}",
+            debug_normalized(&a)
+        );
     }
 
     #[test]

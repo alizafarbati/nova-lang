@@ -77,6 +77,8 @@ pub enum Tok {
     OrOr,
     /// Single `|`: bitwise or in expressions, pattern separator in matches.
     Pipe,
+    /// `|>` pipe operator (`x |> f(a)` desugars to `f(x, a)`).
+    PipeArrow,
     /// Single `&`: bitwise and.
     Amp,
     /// `^`: bitwise xor.
@@ -95,7 +97,18 @@ pub enum Tok {
     StarStar,
     /// Power-assign `**=`
     StarStarEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     Question,
+    /// `??` null coalescing.
+    QuestionQuestion,
+    /// `?.` optional chaining.
+    QuestionDot,
+    Do,
+    Finally,
     Colon,
     Eof,
 }
@@ -161,6 +174,35 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             continue;
         }
 
+        // raw string literal: r"..." keeps backslashes literal
+        if c == 'r' && i + 1 < n && chars[i + 1] == '"' {
+            let start_line = line;
+            i += 2;
+            let mut cur = String::new();
+            let mut closed = false;
+            while i < n {
+                let ch = chars[i];
+                if ch == '"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                if ch == '\n' {
+                    return Err(format!("line {}: unterminated raw string literal", start_line));
+                }
+                cur.push(ch);
+                i += 1;
+            }
+            if !closed {
+                return Err(format!("line {}: unterminated raw string literal", start_line));
+            }
+            out.push(Token {
+                kind: Tok::Str(cur),
+                line,
+            });
+            continue;
+        }
+
         // string literal; f"a {expr} b" is an interpolated (f-)string, plain
         // "..." strings keep braces literal. \{ \} escape literal braces.
         if c == '"' || (c == 'f' && i + 1 < n && chars[i + 1] == '"') {
@@ -200,6 +242,41 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         '\'' => '\'',
                         '{' => '{',
                         '}' => '}',
+                        'x' => {
+                            if i + 2 >= n {
+                                return Err(format!("line {}: incomplete '\\x' escape", line));
+                            }
+                            let h1 = chars[i + 1];
+                            let h2 = chars[i + 2];
+                            let mut hs = String::with_capacity(2);
+                            hs.push(h1);
+                            hs.push(h2);
+                            let code = u32::from_str_radix(&hs, 16)
+                                .map_err(|_| format!("line {}: invalid '\\x{}' escape", line, hs))?;
+                            i += 2;
+                            char::from_u32(code).ok_or_else(|| {
+                                format!("line {}: invalid '\\x{}' escape", line, hs)
+                            })?
+                        }
+                        'u' => {
+                            if i + 1 >= n || chars[i + 1] != '{' {
+                                return Err(format!("line {}: expected '{{' after '\\u'", line));
+                            }
+                            i += 2;
+                            let mut hs = String::new();
+                            while i < n && chars[i] != '}' {
+                                hs.push(chars[i]);
+                                i += 1;
+                            }
+                            if i >= n || chars[i] != '}' || hs.is_empty() || hs.len() > 6 {
+                                return Err(format!("line {}: invalid '\\u{{{}}}' escape", line, hs));
+                            }
+                            let code = u32::from_str_radix(&hs, 16)
+                                .map_err(|_| format!("line {}: invalid '\\u{{{}}}' escape", line, hs))?;
+                            char::from_u32(code).ok_or_else(|| {
+                                format!("line {}: invalid Unicode scalar '\\u{{{}}}'", line, hs)
+                            })?
+                        }
                         other => {
                             return Err(format!("line {}: unknown escape '\\{}'", line, other));
                         }
@@ -296,18 +373,63 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             continue;
         }
 
-        // number literal
+        // number literal (decimal, 0x hex, 0b binary, 0o octal, with `_` separators)
         if c.is_ascii_digit() {
+            if c == '0' && i + 1 < n && matches!(chars[i + 1], 'x' | 'X' | 'b' | 'B' | 'o' | 'O') {
+                let prefix = chars[i + 1];
+                let (radix, label, valid): (u32, &str, fn(char) -> bool) = match prefix {
+                    'x' | 'X' => (16, "hex", |ch: char| ch.is_ascii_hexdigit()),
+                    'b' | 'B' => (2, "binary", |ch: char| ch == '0' || ch == '1'),
+                    _ => (8, "octal", |ch: char| ('0'..='7').contains(&ch)),
+                };
+                let start = i;
+                i += 2;
+                let mut digits = String::new();
+                while i < n && (valid(chars[i]) || chars[i] == '_') {
+                    if chars[i] != '_' {
+                        digits.push(chars[i]);
+                    }
+                    i += 1;
+                }
+                if i < n && chars[i].is_ascii_alphanumeric() {
+                    let bad = chars[i];
+                    return Err(format!(
+                        "line {}: invalid digit '{}' in {} literal",
+                        line, bad, label
+                    ));
+                }
+                if digits.is_empty() || chars[i - 1] == '_' {
+                    let raw: String = chars[start..i].iter().collect();
+                    return Err(format!("line {}: invalid {} literal '{}'", line, label, raw));
+                }
+                let u = u64::from_str_radix(&digits, radix).map_err(|_| {
+                    let raw: String = chars[start..i].iter().collect();
+                    format!("line {}: invalid {} literal '{}'", line, label, raw)
+                })?;
+                out.push(Token {
+                    kind: Tok::Int(u as i64),
+                    line,
+                });
+                continue;
+            }
             let start = i;
-            while i < n && chars[i].is_ascii_digit() {
+            while i < n && (chars[i].is_ascii_digit() || chars[i] == '_') {
                 i += 1;
+            }
+            if chars[i - 1] == '_' {
+                let raw: String = chars[start..i].iter().collect();
+                return Err(format!("line {}: invalid integer '{}'", line, raw));
             }
             let mut is_float = false;
             if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                 is_float = true;
                 i += 1;
-                while i < n && chars[i].is_ascii_digit() {
+                while i < n && (chars[i].is_ascii_digit() || chars[i] == '_') {
                     i += 1;
+                }
+                if chars[i - 1] == '_' {
+                    let raw: String = chars[start..i].iter().collect();
+                    return Err(format!("line {}: invalid float '{}'", line, raw));
                 }
             }
             // Exponent part: `1e3`, `2.5E-2`, `1e+6`. Only consumed when `e`/`E`
@@ -321,12 +443,16 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 if j < n && chars[j].is_ascii_digit() {
                     is_float = true;
                     i = j;
-                    while i < n && chars[i].is_ascii_digit() {
+                    while i < n && (chars[i].is_ascii_digit() || chars[i] == '_') {
                         i += 1;
+                    }
+                    if chars[i - 1] == '_' {
+                        let raw: String = chars[start..i].iter().collect();
+                        return Err(format!("line {}: invalid float '{}'", line, raw));
                     }
                 }
             }
-            let text: String = chars[start..i].iter().collect();
+            let text: String = chars[start..i].iter().filter(|&&ch| ch != '_').collect();
             if is_float {
                 let f: f64 = text
                     .parse()
@@ -362,6 +488,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 "else" => Tok::Else,
                 "elif" => Tok::Elif,
                 "while" => Tok::While,
+                "do" => Tok::Do,
                 "loop" => Tok::Loop,
                 "for" => Tok::For,
                 "in" => Tok::In,
@@ -376,6 +503,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 "throw" => Tok::Throw,
                 "try" => Tok::Try,
                 "catch" => Tok::Catch,
+                "finally" => Tok::Finally,
                 "struct" => Tok::Struct,
                 "and" => Tok::AndAnd,
                 "or" => Tok::OrOr,
@@ -398,7 +526,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             ']' => (Tok::RBracket, 1),
             ',' => (Tok::Comma, 1),
             ';' => (Tok::Semi, 1),
-            '?' => (Tok::Question, 1),
+            '?' => {
+                if two == Some('?') {
+                    (Tok::QuestionQuestion, 2)
+                } else if two == Some('.') {
+                    (Tok::QuestionDot, 2)
+                } else {
+                    (Tok::Question, 1)
+                }
+            }
             ':' => (Tok::Colon, 1),
             '.' => {
                 if two == Some('.') {
@@ -469,7 +605,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 }
             }
             '<' => {
-                if two == Some('<') {
+                if two == Some('<') && three == Some('=') {
+                    (Tok::ShlEq, 3)
+                } else if two == Some('<') {
                     (Tok::Shl, 2)
                 } else if two == Some('=') {
                     (Tok::Le, 2)
@@ -478,7 +616,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 }
             }
             '>' => {
-                if two == Some('>') {
+                if two == Some('>') && three == Some('=') {
+                    (Tok::ShrEq, 3)
+                } else if two == Some('>') {
                     (Tok::Shr, 2)
                 } else if two == Some('=') {
                     (Tok::Ge, 2)
@@ -489,6 +629,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             '&' => {
                 if two == Some('&') {
                     (Tok::AndAnd, 2)
+                } else if two == Some('=') {
+                    (Tok::AmpEq, 2)
                 } else {
                     (Tok::Amp, 1)
                 }
@@ -496,11 +638,21 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             '|' => {
                 if two == Some('|') {
                     (Tok::OrOr, 2)
+                } else if two == Some('=') {
+                    (Tok::PipeEq, 2)
+                } else if two == Some('>') {
+                    (Tok::PipeArrow, 2)
                 } else {
                     (Tok::Pipe, 1)
                 }
             }
-            '^' => (Tok::Caret, 1),
+            '^' => {
+                if two == Some('=') {
+                    (Tok::CaretEq, 2)
+                } else {
+                    (Tok::Caret, 1)
+                }
+            }
             '~' => (Tok::Tilde, 1),
             '\'' => {
                 // `'label` - Nova has no char literals, so `'` only starts a

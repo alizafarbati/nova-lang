@@ -43,7 +43,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     match rel {
         0 => b_now_ms(&args),
         1 => b_date_parts(&args),
@@ -202,6 +207,7 @@ fn b_date_parts(args: &[Value]) -> Result<Value, String> {
 /// strftime-lite: `%Y %m %d %H %M %S %j %w %%` expand, anything else after a
 /// `%` (including a trailing lone `%`) is emitted literally.
 fn format_time(unix_secs: i64, fmt: &str) -> String {
+    use std::fmt::Write;
     let p = parts_of(unix_secs);
     let mut out = String::with_capacity(fmt.len() + 16);
     let mut chars = fmt.chars();
@@ -211,14 +217,14 @@ fn format_time(unix_secs: i64, fmt: &str) -> String {
             continue;
         }
         match chars.next() {
-            Some('Y') => out.push_str(&format!("{:04}", p.year)),
-            Some('m') => out.push_str(&format!("{:02}", p.month)),
-            Some('d') => out.push_str(&format!("{:02}", p.day)),
-            Some('H') => out.push_str(&format!("{:02}", p.hour)),
-            Some('M') => out.push_str(&format!("{:02}", p.min)),
-            Some('S') => out.push_str(&format!("{:02}", p.sec)),
-            Some('j') => out.push_str(&format!("{:03}", p.doy)),
-            Some('w') => out.push_str(&p.weekday.to_string()),
+            Some('Y') => { let _ = write!(out, "{:04}", p.year); }
+            Some('m') => { let _ = write!(out, "{:02}", p.month); }
+            Some('d') => { let _ = write!(out, "{:02}", p.day); }
+            Some('H') => { let _ = write!(out, "{:02}", p.hour); }
+            Some('M') => { let _ = write!(out, "{:02}", p.min); }
+            Some('S') => { let _ = write!(out, "{:02}", p.sec); }
+            Some('j') => { let _ = write!(out, "{:03}", p.doy); }
+            Some('w') => out.push((b'0' + p.weekday as u8) as char),
             Some('%') => out.push('%'),
             Some(other) => {
                 out.push('%');

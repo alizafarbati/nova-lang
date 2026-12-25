@@ -95,7 +95,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     let name = match NAMES.get(rel as usize) {
         Some(n) => *n,
         None => return Err(format!("unknown builtin id {}", rel)),
@@ -507,6 +512,7 @@ fn run_thread_source(src: &str) -> String {
 }
 
 fn b_thread_run(args: &[Value]) -> Result<Value, String> {
+    crate::capabilities::check(crate::capabilities::Perm::ThreadsCreate, "thread_run")?;
     if args.is_empty() || args.len() > 2 {
         return Err("thread_run expects 1 or 2 argument(s)".to_string());
     }

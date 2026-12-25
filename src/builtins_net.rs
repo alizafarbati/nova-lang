@@ -74,7 +74,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     let name = match NAMES.get(rel as usize) {
         Some(n) => *n,
         None => return Err(format!("unknown builtin id {}", rel)),
@@ -147,11 +152,7 @@ fn need_int(name: &str, v: &Value) -> Result<i64, String> {
 
 /// Capability gate: a disabled network capability blocks every operation.
 fn net_allowed(name: &str) -> Result<(), String> {
-    if crate::capabilities::net_allowed() {
-        Ok(())
-    } else {
-        Err(format!("{}: net: disabled by NOVA_SANDBOX", name))
-    }
+    crate::capabilities::check(crate::capabilities::Perm::NetConnect, name)
 }
 
 /// Map an I/O error to `<name>: <reason>`, naming timeouts explicitly.
@@ -629,7 +630,7 @@ mod tests {
     fn with_caps<T>(f: impl FnOnce() -> T) -> T {
         let _guard = CAPS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let restore = CapsRestore(crate::capabilities::get());
-        crate::capabilities::set(crate::capabilities::Caps { fs: true, net: true });
+        crate::capabilities::set(crate::capabilities::Caps::all());
         let out = f();
         drop(restore);
         out
@@ -933,7 +934,7 @@ mod tests {
     #[test]
     fn sandbox_gates_network_ops() {
         with_caps(|| {
-            crate::capabilities::set(crate::capabilities::Caps { fs: true, net: false });
+            crate::capabilities::set(crate::capabilities::Caps { net_connect: false, ..crate::capabilities::Caps::all() });
             let probes: Vec<(&str, Vec<Value>)> = vec![
                 ("tcp_connect", vec![s("127.0.0.1"), i(1)]),
                 ("tcp_send", vec![i(1), s("x")]),

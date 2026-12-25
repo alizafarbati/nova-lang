@@ -7427,6 +7427,7 @@ fn collect_fn_stmt(s: &Stmt, out: &mut Vec<FnInfo>) -> Result<(), String> {
             params,
             body,
             line,
+            ..
         } => {
             if out.iter().any(|f| &f.name == name) {
                 return Err(format!("line {}: duplicate function '{}'", line, name));
@@ -7451,13 +7452,19 @@ fn collect_fn_stmt(s: &Stmt, out: &mut Vec<FnInfo>) -> Result<(), String> {
                 collect_fns(e, out)?;
             }
         }
-        Stmt::While { body, .. } => collect_fns(body, out)?,
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => collect_fns(body, out)?,
         Stmt::For { body, .. } => collect_fns(body, out)?,
         Stmt::Try {
-            body, catch_body, ..
+            body,
+            catch_body,
+            finally_body,
+            ..
         } => {
             collect_fns(body, out)?;
             collect_fns(catch_body, out)?;
+            if let Some(f) = finally_body {
+                collect_fns(f, out)?;
+            }
         }
         Stmt::Block(b) => collect_fns(b, out)?,
         _ => {}
@@ -7575,7 +7582,7 @@ fn validate_stmts(stmts: &[Stmt], in_fn: bool, loops: usize, out: &mut Option<St
                     validate_stmts(e, in_fn, loops, out);
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
                 validate_expr(cond, in_fn, loops, out);
                 validate_stmts(body, in_fn, loops + 1, out);
             }
@@ -7617,10 +7624,16 @@ fn validate_stmts(stmts: &[Stmt], in_fn: bool, loops: usize, out: &mut Option<St
             Stmt::ExprStmt { expr, .. } => validate_expr(expr, in_fn, loops, out),
             Stmt::Throw { value, .. } => validate_expr(value, in_fn, loops, out),
             Stmt::Try {
-                body, catch_body, ..
+                body,
+                catch_body,
+                finally_body,
+                ..
             } => {
                 validate_stmts(body, in_fn, loops, out);
                 validate_stmts(catch_body, in_fn, loops, out);
+                if let Some(f) = finally_body {
+                    validate_stmts(f, in_fn, loops, out);
+                }
             }
             Stmt::Block(b) => validate_stmts(b, in_fn, loops, out),
         }
@@ -7679,7 +7692,7 @@ fn analyze_stmts(
                     scopes.pop();
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
                 analyze_expr(cond, in_fn, scopes, globals);
                 scopes.push(HashSet::new());
                 analyze_stmts(body, in_fn, scopes, globals);
@@ -7712,6 +7725,7 @@ fn analyze_stmts(
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
                 ..
             } => {
                 scopes.push(HashSet::new());
@@ -7721,6 +7735,11 @@ fn analyze_stmts(
                 scopes.last_mut().unwrap().insert(catch_name.clone());
                 analyze_stmts(catch_body, in_fn, scopes, globals);
                 scopes.pop();
+                if let Some(f) = finally_body {
+                    scopes.push(HashSet::new());
+                    analyze_stmts(f, in_fn, scopes, globals);
+                    scopes.pop();
+                }
             }
             Stmt::Block(b) => {
                 scopes.push(HashSet::new());
@@ -7761,7 +7780,7 @@ fn analyze_expr(
                 analyze_expr(a, in_fn, scopes, globals);
             }
         }
-        Expr::Index { target, index, .. } => {
+        Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             analyze_expr(target, in_fn, scopes, globals);
             analyze_expr(index, in_fn, scopes, globals);
         }
@@ -7851,6 +7870,8 @@ struct Cg {
     unsupported: Option<String>,
     /// Catch labels of the try blocks lexically enclosing the current point.
     catch_labels: Vec<String>,
+    /// Enclosing finally blocks: (catch_labels depth including fin_err handler, statements).
+    finally_stack: Vec<(usize, Vec<Stmt>)>,
     /// Handler depth at the entry of each enclosing loop (for break/continue).
     loop_try_depths: Vec<usize>,
     /// Active loops for labeled break/continue: (label, break label, continue
@@ -8028,6 +8049,24 @@ impl Cg {
                 right,
                 line,
             } => self.emit_binary(*op, left, right, *line),
+            Expr::OptIndex {
+                target,
+                index,
+                line,
+            } => {
+                let tv = self.expr(target, *line);
+                let tvn = self.temp();
+                let res = self.temp();
+                let ctx = self.errctx(*line);
+                self.emit(&format!("NvVal {} = {};", tvn, tv));
+                self.emit(&format!("NvVal {} = nv_nil();", res));
+                self.emit(&format!("if ({}.tag != NV_NIL) {{", tvn));
+                let iv = self.expr(index, *line);
+                self.emit(&format!("{} = nv_get_index({}, {}, {});", res, tvn, iv, ctx));
+                self.check_exc();
+                self.emit("}");
+                res
+            }
             Expr::Ternary {
                 cond,
                 then_expr,
@@ -8200,6 +8239,7 @@ impl Cg {
         let saved_in_lambda = std::mem::replace(&mut self.in_lambda, true);
         let saved_scopes = std::mem::take(&mut self.scopes);
         let saved_catch = std::mem::take(&mut self.catch_labels);
+        let saved_fin = std::mem::take(&mut self.finally_stack);
         let saved_loops = std::mem::take(&mut self.loop_try_depths);
         let saved_loop_labels = std::mem::take(&mut self.loop_labels);
 
@@ -8241,6 +8281,7 @@ impl Cg {
         self.in_lambda = saved_in_lambda;
         self.scopes = saved_scopes;
         self.catch_labels = saved_catch;
+        self.finally_stack = saved_fin;
         self.loop_try_depths = saved_loops;
         self.loop_labels = saved_loop_labels;
         body_src
@@ -8395,6 +8436,16 @@ impl Cg {
                 let t = self.temp();
                 self.emit(&format!("NvVal {} = nv_bool(1);", t));
                 self.emit(&format!("if (!nv_truthy({})) {{", l));
+                let r = self.expr(right, line);
+                self.emit(&format!("{} = {};", t, r));
+                self.emit("}");
+                t
+            }
+            BinOp::Coalesce => {
+                let l = self.expr(left, line);
+                let t = self.temp();
+                self.emit(&format!("NvVal {} = {};", t, l));
+                self.emit(&format!("if ({}.tag == NV_NIL) {{", t));
                 let r = self.expr(right, line);
                 self.emit(&format!("{} = {};", t, r));
                 self.emit("}");
@@ -8802,6 +8853,7 @@ impl Cg {
                 init,
                 line,
                 kind,
+                ..
             } => {
                 match kind {
                     ast::LetKind::Plain | ast::LetKind::Const => {
@@ -8874,6 +8926,25 @@ impl Cg {
                 self.emit("}");
                 self.emit(&format!("{}: ;", brk));
             }
+            Stmt::DoWhile {
+                body, cond, line, label,
+            } => {
+                let lid = self.tmp;
+                self.tmp += 1;
+                let brk = format!("Lbrk_{}", lid);
+                let cnt = format!("Lcnt_{}", lid);
+                self.emit("for (;;) {");
+                self.loop_try_depths.push(self.catch_labels.len());
+                self.loop_labels.push((label.clone(), brk.clone(), cnt.clone(), self.catch_labels.len()));
+                self.block(body);
+                self.loop_labels.pop();
+                self.loop_try_depths.pop();
+                self.emit(&format!("{}: ;", cnt));
+                let c = self.expr(cond, *line);
+                self.emit(&format!("if (!nv_truthy({})) break;", c));
+                self.emit("}");
+                self.emit(&format!("{}: ;", brk));
+            }
             Stmt::For {
                 index,
                 var,
@@ -8934,12 +9005,7 @@ impl Cg {
                     Some(v) => Some(self.expr(v, *line)),
                     None => None,
                 };
-                // A return out of a try pops the handlers registered by this
-                // frame (mirrors Op::Return in vm.rs).
-                let k = self.catch_labels.len();
-                if k > 0 {
-                    self.emit(&format!("nv_handler_depth -= {};", k));
-                }
+                self.emit_unwind_to(0);
                 match v {
                     Some(t) => self.emit(&format!("return {};", t)),
                     None => self.emit("return nv_nil();"),
@@ -8955,19 +9021,13 @@ impl Cg {
                         }
                     }
                     if let Some((dest, depth)) = target {
-                        let k = self.catch_labels.len().saturating_sub(depth);
-                        if k > 0 {
-                            self.emit(&format!("nv_handler_depth -= {};", k));
-                        }
+                        self.emit_unwind_to(depth);
                         self.emit(&format!("goto {};", dest));
                         return;
                     }
                 }
-                let k = self.catch_labels.len()
-                    - self.loop_try_depths.last().copied().unwrap_or(0);
-                if k > 0 {
-                    self.emit(&format!("nv_handler_depth -= {};", k));
-                }
+                let depth = self.loop_try_depths.last().copied().unwrap_or(0);
+                self.emit_unwind_to(depth);
                 self.emit("break;");
             }
             Stmt::Continue { label, .. } => {
@@ -8980,19 +9040,13 @@ impl Cg {
                         }
                     }
                     if let Some((dest, depth)) = target {
-                        let k = self.catch_labels.len().saturating_sub(depth);
-                        if k > 0 {
-                            self.emit(&format!("nv_handler_depth -= {};", k));
-                        }
+                        self.emit_unwind_to(depth);
                         self.emit(&format!("goto {};", dest));
                         return;
                     }
                 }
-                let k = self.catch_labels.len()
-                    - self.loop_try_depths.last().copied().unwrap_or(0);
-                if k > 0 {
-                    self.emit(&format!("nv_handler_depth -= {};", k));
-                }
+                let depth = self.loop_try_depths.last().copied().unwrap_or(0);
+                self.emit_unwind_to(depth);
                 self.emit("continue;");
             }
             Stmt::Assign {
@@ -9015,34 +9069,74 @@ impl Cg {
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
                 ..
             } => {
-                self.tmp += 1; // reserve a unique id for the catch/end labels
+                self.tmp += 1;
                 let base = self.tmp;
                 let catch_l = format!("Lcatch_{}", base);
                 let end_l = format!("Lend_{}", base);
-                self.emit("nv_handler_depth++;");
-                self.catch_labels.push(catch_l.clone());
-                self.block(body);
-                self.catch_labels.pop();
-                self.emit("nv_handler_depth--;");
-                self.emit(&format!("goto {};", end_l));
-                // Catch entry: the message is bound to the catch variable and
-                // the pending exception is cleared.
-                self.emit(&format!("{}: ;", catch_l));
-                self.emit("nv_handler_depth--;");
-                self.scopes.push(HashMap::new());
-                self.var += 1;
-                let cname = format!("v_{}_{}", catch_name, self.var);
-                self.emit(&format!("NvVal {} = nv_exc_val;", cname));
-                self.emit("nv_exc = 0;");
-                self.scopes
-                    .last_mut()
-                    .unwrap()
-                    .insert(catch_name.clone(), cname);
-                self.stmts(catch_body);
-                self.scopes.pop();
-                self.emit(&format!("{}: ;", end_l));
+                if let Some(fin) = finally_body {
+                    let fin_err_l = format!("Lfinerr_{}", base);
+                    let fin_end_l = format!("Lfinend_{}", base);
+                    self.emit("nv_handler_depth++;");
+                    self.catch_labels.push(fin_err_l.clone());
+                    self.finally_stack.push((self.catch_labels.len(), fin.clone()));
+                    self.emit("nv_handler_depth++;");
+                    self.catch_labels.push(catch_l.clone());
+                    self.block(body);
+                    self.catch_labels.pop();
+                    self.emit("nv_handler_depth--;");
+                    self.emit(&format!("goto {};", end_l));
+                    self.emit(&format!("{}: ;", catch_l));
+                    self.emit("nv_handler_depth--;");
+                    self.scopes.push(HashMap::new());
+                    self.var += 1;
+                    let cname = format!("v_{}_{}", catch_name, self.var);
+                    self.emit(&format!("NvVal {} = nv_exc_val;", cname));
+                    self.emit("nv_exc = 0;");
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .insert(catch_name.clone(), cname);
+                    self.stmts(catch_body);
+                    self.scopes.pop();
+                    self.emit(&format!("{}: ;", end_l));
+                    self.finally_stack.pop();
+                    self.catch_labels.pop();
+                    self.emit("nv_handler_depth--;");
+                    self.block(fin);
+                    self.emit(&format!("goto {};", fin_end_l));
+                    self.emit(&format!("{}: ;", fin_err_l));
+                    self.emit("nv_handler_depth--;");
+                    let saved = self.temp();
+                    self.emit(&format!("NvVal {} = nv_exc_val; nv_exc = 0;", saved));
+                    self.block(fin);
+                    self.emit(&format!("nv_exc_val = {}; nv_exc = 1;", saved));
+                    self.check_exc();
+                    self.emit(&format!("{}: ;", fin_end_l));
+                } else {
+                    self.emit("nv_handler_depth++;");
+                    self.catch_labels.push(catch_l.clone());
+                    self.block(body);
+                    self.catch_labels.pop();
+                    self.emit("nv_handler_depth--;");
+                    self.emit(&format!("goto {};", end_l));
+                    self.emit(&format!("{}: ;", catch_l));
+                    self.emit("nv_handler_depth--;");
+                    self.scopes.push(HashMap::new());
+                    self.var += 1;
+                    let cname = format!("v_{}_{}", catch_name, self.var);
+                    self.emit(&format!("NvVal {} = nv_exc_val;", cname));
+                    self.emit("nv_exc = 0;");
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .insert(catch_name.clone(), cname);
+                    self.stmts(catch_body);
+                    self.scopes.pop();
+                    self.emit(&format!("{}: ;", end_l));
+                }
             }
             Stmt::Block(b) => {
                 self.emit("{");
@@ -9050,6 +9144,30 @@ impl Cg {
                 self.emit("}");
             }
         }
+    }
+
+    fn emit_unwind_to(&mut self, target_depth: usize) {
+        let saved_catch = self.catch_labels.clone();
+        let saved_fin = self.finally_stack.clone();
+        while let Some((fin_depth, _)) = self.finally_stack.last() {
+            if *fin_depth <= target_depth {
+                break;
+            }
+            let (fd, fin_stmts) = self.finally_stack.pop().unwrap();
+            let cur = self.catch_labels.len();
+            let delta = cur.saturating_sub(fd - 1);
+            if delta > 0 {
+                self.emit(&format!("nv_handler_depth -= {};", delta));
+            }
+            self.catch_labels.truncate(fd - 1);
+            self.block(&fin_stmts);
+        }
+        let rem = self.catch_labels.len().saturating_sub(target_depth);
+        if rem > 0 {
+            self.emit(&format!("nv_handler_depth -= {};", rem));
+        }
+        self.catch_labels = saved_catch;
+        self.finally_stack = saved_fin;
     }
 
     fn emit_assign(&mut self, target: &AssignTarget, op: AssignOp, value: &Expr, line: usize) {
@@ -9262,6 +9380,7 @@ impl Cg {
         self.in_function = true;
         self.in_lambda = false;
         self.catch_labels.clear();
+        self.finally_stack.clear();
         self.loop_try_depths.clear();
         self.loop_labels.clear();
         self.scopes.clear();
@@ -9295,6 +9414,7 @@ impl Cg {
         self.in_function = false;
         self.in_lambda = false;
         self.catch_labels.clear();
+        self.finally_stack.clear();
         self.loop_try_depths.clear();
         self.scopes.clear();
         self.scopes.push(HashMap::new());
@@ -9335,6 +9455,11 @@ fn assign_op_fn(op: AssignOp) -> &'static str {
         AssignOp::Mul => "nv_mul",
         AssignOp::Div => "nv_div",
         AssignOp::Mod => "nv_mod",
+        AssignOp::BitAnd => "nv_bitand",
+        AssignOp::BitOr => "nv_bitor",
+        AssignOp::BitXor => "nv_bitxor",
+        AssignOp::Shl => "nv_shl",
+        AssignOp::Shr => "nv_shr",
         AssignOp::Set => "nv_add",
         AssignOp::Pow => unreachable!("pow assign is emitted via the pow builtin"),
     }
@@ -9388,6 +9513,7 @@ pub fn compile_to_c(stmts: &[ast::Stmt], source_name: &str) -> Result<String, St
         globals_written: globals_written.clone(),
         unsupported: None,
         catch_labels: Vec::new(),
+        finally_stack: Vec::new(),
         loop_try_depths: Vec::new(),
         loop_labels: Vec::new(),
         closures: Vec::new(),

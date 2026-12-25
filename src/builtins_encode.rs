@@ -85,7 +85,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 ///
 /// Dispatch is keyed off `NAMES` so index/name mapping can never drift out
 /// of order with the published name table.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     let name = match NAMES.get(rel as usize) {
         Some(n) => *n,
         None => return Err(format!("unknown builtin id {}", rel)),

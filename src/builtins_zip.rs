@@ -64,7 +64,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     let name = match NAMES.get(rel as usize) {
         Some(n) => *n,
         None => return Err(format!("unknown builtin id {}", rel)),
@@ -84,6 +89,8 @@ pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
 
 /// Largest expanded size any decoder will produce for one stream.
 const MAX_INFLATE: usize = 64 * 1024 * 1024;
+/// Aggregate cap across all entries extracted by one `zip_extract` call.
+const MAX_TOTAL_INFLATE: usize = 256 * 1024 * 1024;
 
 fn str_val(s: String) -> Value {
     Value::Str(Rc::new(s))
@@ -108,13 +115,9 @@ fn need_str(name: &str, v: &Value) -> Result<Rc<String>, String> {
         .ok_or_else(|| format!("{} expects a string, got {}", name, v.type_name()))
 }
 
-/// Capability gate: file access can be disabled by NOVA_SANDBOX.
-fn fs_allowed(name: &str) -> Result<(), String> {
-    if crate::capabilities::fs_allowed() {
-        Ok(())
-    } else {
-        Err(format!("{}: io: disabled by NOVA_SANDBOX", name))
-    }
+/// Capability gate: zip creation requires fs.write, extraction requires fs.read.
+fn fs_perm(perm: crate::capabilities::Perm, name: &str) -> Result<(), String> {
+    crate::capabilities::check(perm, name)
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +543,12 @@ fn inflate_block(
     loop {
         let sym = lit.decode(br)?;
         match sym {
-            0..=255 => out.push(sym as u8),
+            0..=255 => {
+                if out.len() >= MAX_INFLATE {
+                    return Err(format!("expanded data too large (>{} bytes)", MAX_INFLATE));
+                }
+                out.push(sym as u8);
+            }
             256 => return Ok(()),
             257..=285 => {
                 let idx = (sym - 257) as usize;
@@ -659,7 +667,7 @@ fn b_zip_create(args: &[Value]) -> Result<Value, String> {
             args[1].type_name()
         )
     })?;
-    fs_allowed("zip_create")?;
+    fs_perm(crate::capabilities::Perm::FsWrite, "zip_create")?;
 
     let mut out: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
@@ -757,7 +765,7 @@ fn b_zip_create(args: &[Value]) -> Result<Value, String> {
 fn b_zip_extract(args: &[Value]) -> Result<Value, String> {
     arity("zip_extract", args, 1)?;
     let path = need_str("zip_extract", &args[0])?;
-    fs_allowed("zip_extract")?;
+    fs_perm(crate::capabilities::Perm::FsRead, "zip_extract")?;
     let bytes = std::fs::read(path.as_str()).map_err(|e| format!("zip_extract: {}", e))?;
     let eocd = find_eocd(&bytes)
         .ok_or_else(|| "zip_extract: end of central directory not found".to_string())?;
@@ -771,8 +779,52 @@ fn b_zip_extract(args: &[Value]) -> Result<Value, String> {
         return Err("zip_extract: central directory out of range".to_string());
     }
 
+    // Pre-scan central directory to enforce per-entry and aggregate size caps
+    // before allocating or inflating any entry data.
+    {
+        let mut scan = cd_offset;
+        let mut declared_total: usize = 0;
+        for _ in 0..count {
+            if scan + 46 > bytes.len() || rd_u32(&bytes, scan) != ZIP_CENTRAL {
+                return Err("zip_extract: bad central directory entry".to_string());
+            }
+            let usize_field = rd_u32(&bytes, scan + 24) as usize;
+            let name_len = rd_u16(&bytes, scan + 28) as usize;
+            let extra_len = rd_u16(&bytes, scan + 30) as usize;
+            let comment_len = rd_u16(&bytes, scan + 32) as usize;
+            let name_end = scan + 46 + name_len + extra_len + comment_len;
+            if name_end > bytes.len() {
+                return Err("zip_extract: truncated central directory".to_string());
+            }
+            let name = String::from_utf8_lossy(&bytes[scan + 46..scan + 46 + name_len]);
+            scan = name_end;
+            if name.ends_with('/') {
+                continue;
+            }
+            if usize_field == 0xffff_ffff {
+                return Err(format!("zip_extract: entry '{}' is zip64", name));
+            }
+            if usize_field > MAX_INFLATE {
+                return Err(format!(
+                    "zip_extract: entry '{}' expanded size {} exceeds limit ({} bytes)",
+                    name, usize_field, MAX_INFLATE
+                ));
+            }
+            declared_total = declared_total
+                .checked_add(usize_field)
+                .filter(|&t| t <= MAX_TOTAL_INFLATE)
+                .ok_or_else(|| {
+                    format!(
+                        "zip_extract: archive total expanded size exceeds limit ({} bytes)",
+                        MAX_TOTAL_INFLATE
+                    )
+                })?;
+        }
+    }
+
     let (out, cell) = map_new();
     let mut pos = cd_offset;
+    let mut actual_total: usize = 0;
     for _ in 0..count {
         if pos + 46 > bytes.len() || rd_u32(&bytes, pos) != ZIP_CENTRAL {
             return Err("zip_extract: bad central directory entry".to_string());
@@ -807,6 +859,12 @@ fn b_zip_extract(args: &[Value]) -> Result<Value, String> {
         if csize == 0xffff_ffff || usize_field == 0xffff_ffff {
             return Err(format!("zip_extract: entry '{}' is zip64", name));
         }
+        if usize_field > MAX_INFLATE {
+            return Err(format!(
+                "zip_extract: entry '{}' expanded size {} exceeds limit ({} bytes)",
+                name, usize_field, MAX_INFLATE
+            ));
+        }
         if local + 30 > bytes.len() || rd_u32(&bytes, local) != ZIP_LOCAL {
             return Err(format!("zip_extract: bad local header for '{}'", name));
         }
@@ -825,6 +883,15 @@ fn b_zip_extract(args: &[Value]) -> Result<Value, String> {
                 .map_err(|e| format!("zip_extract: entry '{}': {}", name, e))?
                 .0
         };
+        actual_total = actual_total
+            .checked_add(content.len())
+            .filter(|&t| t <= MAX_TOTAL_INFLATE)
+            .ok_or_else(|| {
+                format!(
+                    "zip_extract: archive total expanded size exceeds limit ({} bytes)",
+                    MAX_TOTAL_INFLATE
+                )
+            })?;
         if content.len() != usize_field {
             return Err(format!(
                 "zip_extract: entry '{}' size mismatch (expected {}, got {})",

@@ -10,6 +10,7 @@
 //! ```
 
 pub mod ast;
+pub mod builtin_types;
 pub mod builtins;
 pub mod builtins_crypto;
 pub mod builtins_encode;
@@ -43,6 +44,7 @@ pub mod parser;
 pub mod repl;
 pub mod serialize;
 pub mod testrunner;
+pub mod typecheck;
 pub mod value;
 pub mod vm;
 
@@ -64,6 +66,7 @@ fn compile_with_base(src: &str, base: &std::path::Path) -> Result<bytecode::Prog
     let tokens = lexer::lex(src)?;
     let stmts = parser::parse_program(tokens)?;
     let stmts = modules::expand(stmts, base)?;
+    typecheck::check_or_error(&stmts)?;
     let mut program = compiler::compile(&stmts)?;
     if std::env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
         optimizer::optimize(&mut program);

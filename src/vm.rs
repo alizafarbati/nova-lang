@@ -419,6 +419,14 @@ impl VM {
         // instruction. The flag is read once per run.
         if coverage::is_enabled() {
             self.execute_loop::<true>(entry, ops)
+        } else if self.debug_hook.is_none() {
+            let limited =
+                self.op_limit.is_some() || self.deadline.is_some() || self.interrupt.is_some();
+            if limited {
+                self.execute_fast::<true>(entry, ops)
+            } else {
+                self.execute_fast::<false>(entry, ops)
+            }
         } else {
             self.execute_loop::<false>(entry, ops)
         }
@@ -1478,6 +1486,2208 @@ impl VM {
                 }
             }
         }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Fast internal dispatch engine (flat global slots + superinstructions + TCO)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum CmpKind {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+#[derive(Clone, Copy)]
+enum BinKind {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+}
+
+#[derive(Clone, Copy)]
+struct FastExtra {
+    a: u32,
+    b: u32,
+    c: u32,
+    imm1: i64,
+    imm2: i64,
+    target: u32,
+    cmp: CmpKind,
+    bin: BinKind,
+}
+
+impl Default for FastExtra {
+    fn default() -> Self {
+        FastExtra {
+            a: 0,
+            b: 0,
+            c: 0,
+            imm1: 0,
+            imm2: 0,
+            target: 0,
+            cmp: CmpKind::Eq,
+            bin: BinKind::Add,
+        }
+    }
+}
+
+/// Compact 12-byte internal opcode (down from 32 bytes; 2.7x better I/D-cache density).
+/// Rare multi-word superinstructions keep their descriptors in `FastChunk::extra`.
+#[derive(Clone, Copy)]
+enum FastOp {
+    Const(u32),
+    ConstI32(i32),
+    Pop,
+    True,
+    False,
+    Nil,
+    GetGlobal(u32),
+    SetGlobal(u32),
+    GetLocal(u16),
+    SetLocal(u16),
+    IncGlobalInt(u32, i32),
+    DecGlobalInt(u32, i32),
+    IncLocalInt(u16, i32),
+    DecLocalInt(u16, i32),
+    AddGlobalToGlobal(u32, u32),
+    AddLocalToLocal(u16, u16),
+    GetGlobalConstBin(u32),
+    GetLocalConstBin(u32),
+    GetGlobalGetGlobalBin(u16, u16, BinKind),
+    GetLocalGetLocalBin(u16, u16, BinKind),
+    GetGlobalConstCmpJif(u32),
+    GetGlobalGetGlobalCmpJif(u32),
+    GetLocalConstCmpJif(u32),
+    GetLocalGetLocalCmpJif(u32),
+    GetGlobalField(u32),
+    GetLocalField(u32),
+    AddLocalFieldInt(u32),
+    GetGlobalIdxGet(u32, u32),
+    GetLocalIdxGet(u16, u16),
+    GetGlobalIdxConstEqJif(u32),
+    GlobalModConstEqJif(u32),
+    GlobalBitAndConstEqJif(u32),
+    GlobalMulAddConstSet(u32),
+    GlobalBinConstSet(u32),
+    SetGlobalIdxConst(u32),
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Neg,
+    Not,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    BitNot,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Jump(u32),
+    JumpIfFalse(u32),
+    JumpIfTrue(u32),
+    Call(u8, u32),
+    TailCall(u8, u32),
+    Return,
+    MakeArray(u16),
+    MakeRange,
+    GetIndex(u32),
+    SetIndex(u32),
+    IterLen,
+    IterGet,
+    Dup,
+    MakeClosure(u32, u8),
+    Try(u32),
+    EndTry,
+    Throw,
+    UnpackArray(u16),
+    UnpackMap(u32),
+}
+
+const _: () = assert!(std::mem::size_of::<FastOp>() <= 12);
+
+struct FastChunk {
+    code: Vec<FastOp>,
+    lines: Vec<u32>,
+    weights: Vec<u16>,
+    extra: Vec<FastExtra>,
+}
+
+#[inline(always)]
+fn eval_cmp_int(x: i64, y: i64, k: CmpKind) -> bool {
+    match k {
+        CmpKind::Lt => x < y,
+        CmpKind::Le => x <= y,
+        CmpKind::Gt => x > y,
+        CmpKind::Ge => x >= y,
+        CmpKind::Eq => x == y,
+        CmpKind::Ne => x != y,
+    }
+}
+
+#[inline(always)]
+fn eval_cmp_vals(a: &Value, b: &Value, k: CmpKind) -> Result<bool, String> {
+    match k {
+        CmpKind::Eq => Ok(a.eq_value(b)),
+        CmpKind::Ne => Ok(!a.eq_value(b)),
+        CmpKind::Lt => compare_values(a, b).map(|o| o == Ordering::Less),
+        CmpKind::Le => compare_values(a, b).map(|o| o != Ordering::Greater),
+        CmpKind::Gt => compare_values(a, b).map(|o| o == Ordering::Greater),
+        CmpKind::Ge => compare_values(a, b).map(|o| o != Ordering::Less),
+    }
+}
+
+#[inline(always)]
+fn eval_bin_int(x: i64, y: i64, k: BinKind) -> Result<i64, String> {
+    match k {
+        BinKind::Add => Ok(x.wrapping_add(y)),
+        BinKind::Sub => Ok(x.wrapping_sub(y)),
+        BinKind::Mul => Ok(x.wrapping_mul(y)),
+        BinKind::Div => {
+            if y == 0 {
+                return Err("division by zero".to_string());
+            }
+            x.checked_div(y).ok_or_else(|| "division overflow".to_string())
+        }
+        BinKind::Mod => {
+            if y == 0 {
+                return Err("modulo by zero".to_string());
+            }
+            Ok(x.wrapping_rem(y))
+        }
+    }
+}
+
+#[inline(always)]
+fn eval_bin_vals(a: Value, b: Value, k: BinKind) -> Result<Value, String> {
+    match k {
+        BinKind::Add => add_values(a, b),
+        BinKind::Sub => sub_values(a, b),
+        BinKind::Mul => mul_values(a, b),
+        BinKind::Div => div_values(a, b),
+        BinKind::Mod => modulo_values(a, b),
+    }
+}
+
+fn cmp_kind_of(op: Op) -> Option<CmpKind> {
+    match op {
+        Op::Lt => Some(CmpKind::Lt),
+        Op::Le => Some(CmpKind::Le),
+        Op::Gt => Some(CmpKind::Gt),
+        Op::Ge => Some(CmpKind::Ge),
+        Op::Eq => Some(CmpKind::Eq),
+        Op::Ne => Some(CmpKind::Ne),
+        _ => None,
+    }
+}
+
+fn bin_kind_of(op: Op) -> Option<BinKind> {
+    match op {
+        Op::Add => Some(BinKind::Add),
+        Op::Sub => Some(BinKind::Sub),
+        Op::Mul => Some(BinKind::Mul),
+        Op::Div => Some(BinKind::Div),
+        Op::Mod => Some(BinKind::Mod),
+        _ => None,
+    }
+}
+
+fn compile_fast_chunks(
+    chunks: &[Chunk],
+    existing_globals: &HashMap<String, Value>,
+) -> (Vec<FastChunk>, Vec<String>, Vec<Value>, Vec<bool>, usize) {
+    let mut gmap: HashMap<String, u32> = HashMap::new();
+    let mut gnames: Vec<String> = Vec::new();
+    let mut gvals: Vec<Value> = Vec::new();
+    let mut gset: Vec<bool> = Vec::new();
+
+    // First pass: collect every global name referenced by any chunk.
+    for ch in chunks {
+        for &op in &ch.code {
+            let idx = match op {
+                Op::GetGlobal(i) | Op::SetGlobal(i) => i,
+                _ => continue,
+            };
+            if let Some(name) = ch.consts.get(idx as usize).and_then(|v| v.as_str_ref()) {
+                if !gmap.contains_key(name) {
+                    let slot = gnames.len() as u32;
+                    gmap.insert(name.to_string(), slot);
+                    gnames.push(name.to_string());
+                    match existing_globals.get(name) {
+                        Some(v) => {
+                            gvals.push(v.clone());
+                            gset.push(true);
+                        }
+                        None => {
+                            gvals.push(Value::Nil);
+                            gset.push(false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ic_count: u32 = 0;
+    let mut fast_chunks = Vec::with_capacity(chunks.len());
+
+    for ch in chunks {
+        let n = ch.code.len();
+        let mut targeted = vec![false; n + 1];
+        for &op in &ch.code {
+            match op {
+                Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::Try(t) => {
+                    let ti = t as usize;
+                    if ti <= n {
+                        targeted[ti] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let gslot_of = |ci: u32| -> Option<u32> {
+            let name = ch.consts.get(ci as usize)?.as_str_ref()?;
+            gmap.get(name).copied()
+        };
+        let int_of = |ci: u32| -> Option<i64> { ch.consts.get(ci as usize)?.as_int() };
+        let is_str_const = |ci: u32| -> bool {
+            ch.consts
+                .get(ci as usize)
+                .and_then(|v| v.as_str_ref())
+                .is_some()
+        };
+        let no_targets = |from: usize, to: usize| -> bool {
+            for k in from..=to {
+                if targeted[k] {
+                    return false;
+                }
+            }
+            true
+        };
+
+        let mut code: Vec<FastOp> = Vec::with_capacity(n);
+        let mut lines: Vec<u32> = Vec::with_capacity(n);
+        let mut weights: Vec<u16> = Vec::with_capacity(n);
+        let mut extra: Vec<FastExtra> = Vec::new();
+        let mut ip_map: Vec<u32> = vec![0; n + 1];
+        let mut fixups: Vec<(usize, u32)> = Vec::new();
+        let mut i = 0usize;
+
+        while i < n {
+            ip_map[i] = code.len() as u32;
+            let line = ch.lines.get(i).copied().unwrap_or(0);
+            let op = ch.code[i];
+
+            // 9-op pattern: GetLocal(ts); GetLocal(is); GetLocal(ts); GetLocal(is); GetIndex; Const(int); Add; SetIndex; Pop
+            if i + 8 < n && no_targets(i + 1, i + 8) {
+                if let (
+                    Op::GetLocal(ts),
+                    Op::GetLocal(is),
+                    Op::GetLocal(ts2),
+                    Op::GetLocal(is2),
+                    Op::GetIndex,
+                    Op::Const(kc),
+                    Op::Add,
+                    Op::SetIndex,
+                    Op::Pop,
+                ) = (
+                    ch.code[i],
+                    ch.code[i + 1],
+                    ch.code[i + 2],
+                    ch.code[i + 3],
+                    ch.code[i + 4],
+                    ch.code[i + 5],
+                    ch.code[i + 6],
+                    ch.code[i + 7],
+                    ch.code[i + 8],
+                ) {
+                    if ts == ts2 && is == is2 {
+                        if let Some(imm) = int_of(kc) {
+                            let site = ic_count;
+                            ic_count += 1;
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: ts as u32, b: is as u32, c: site, imm1: imm, ..Default::default() }); code.push(FastOp::AddLocalFieldInt(ex));
+                            lines.push(ch.lines.get(i + 7).copied().unwrap_or(line));
+                            weights.push(9);
+                            for k in 1..9 {
+                                ip_map[i + k] = code.len() as u32;
+                            }
+                            i += 9;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 6-op pattern: GetGlobal(ga); GetGlobal(gi); GetIndex; Const(int); Eq; JumpIfFalse(t)
+            if i + 5 < n && no_targets(i + 1, i + 5) {
+                match (
+                    ch.code[i],
+                    ch.code[i + 1],
+                    ch.code[i + 2],
+                    ch.code[i + 3],
+                    ch.code[i + 4],
+                    ch.code[i + 5],
+                ) {
+                    (
+                        Op::GetGlobal(ga),
+                        Op::GetGlobal(gi),
+                        Op::GetIndex,
+                        Op::Const(kc),
+                        Op::Eq,
+                        Op::JumpIfFalse(t),
+                    ) => {
+                        if let (Some(a), Some(idx), Some(imm)) =
+                            (gslot_of(ga), gslot_of(gi), int_of(kc))
+                        {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a, b: idx, imm1: imm, target: t, ..Default::default() }); code.push(FastOp::GetGlobalIdxConstEqJif(ex));
+                            lines.push(line);
+                            weights.push(6);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    (
+                        Op::GetGlobal(gs),
+                        Op::Const(km),
+                        Op::Mod,
+                        Op::Const(ke),
+                        Op::Eq,
+                        Op::JumpIfFalse(t),
+                    ) => {
+                        if let (Some(a), Some(modv), Some(eqv)) =
+                            (gslot_of(gs), int_of(km), int_of(ke))
+                        {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a, imm1: modv, imm2: eqv, target: t, ..Default::default() }); code.push(FastOp::GlobalModConstEqJif(ex));
+                            lines.push(line);
+                            weights.push(6);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    (
+                        Op::GetGlobal(gs),
+                        Op::Const(km),
+                        Op::BitAnd,
+                        Op::Const(ke),
+                        Op::Eq,
+                        Op::JumpIfFalse(t),
+                    ) => {
+                        if let (Some(a), Some(mask), Some(eqv)) =
+                            (gslot_of(gs), int_of(km), int_of(ke))
+                        {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a, imm1: mask, imm2: eqv, target: t, ..Default::default() }); code.push(FastOp::GlobalBitAndConstEqJif(ex));
+                            lines.push(line);
+                            weights.push(6);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    (
+                        Op::GetGlobal(src),
+                        Op::Const(km),
+                        Op::Mul,
+                        Op::Const(ka),
+                        Op::Add,
+                        Op::SetGlobal(dst),
+                    ) => {
+                        if let (Some(d), Some(s), Some(mv), Some(av)) =
+                            (gslot_of(dst), gslot_of(src), int_of(km), int_of(ka))
+                        {
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: d, b: s, imm1: mv, imm2: av, ..Default::default() }); code.push(FastOp::GlobalMulAddConstSet(ex));
+                            lines.push(line);
+                            weights.push(6);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 5-op pattern: GetGlobal(ga); GetGlobal(gi); Const(int); SetIndex; Pop
+            if i + 4 < n && no_targets(i + 1, i + 4) {
+                if let (
+                    Op::GetGlobal(ga),
+                    Op::GetGlobal(gi),
+                    Op::Const(kc),
+                    Op::SetIndex,
+                    Op::Pop,
+                ) = (
+                    ch.code[i],
+                    ch.code[i + 1],
+                    ch.code[i + 2],
+                    ch.code[i + 3],
+                    ch.code[i + 4],
+                ) {
+                    if let (Some(a), Some(idx), Some(imm)) =
+                        (gslot_of(ga), gslot_of(gi), int_of(kc))
+                    {
+                        let ex = extra.len() as u32; extra.push(FastExtra { a, b: idx, imm1: imm, ..Default::default() }); code.push(FastOp::SetGlobalIdxConst(ex));
+                        lines.push(ch.lines.get(i + 3).copied().unwrap_or(line));
+                        weights.push(5);
+                        i += 5;
+                        continue;
+                    }
+                }
+            }
+
+            // 4-op patterns
+            if i + 3 < n && no_targets(i + 1, i + 3) {
+                match (ch.code[i], ch.code[i + 1], ch.code[i + 2], ch.code[i + 3]) {
+                    (Op::GetGlobal(g1), Op::Const(kc), Op::Add, Op::SetGlobal(g2))
+                        if gslot_of(g1) == gslot_of(g2) =>
+                    {
+                        if let (Some(gs), Some(imm)) = (gslot_of(g1), int_of(kc).and_then(|v| i32::try_from(v).ok())) {
+                            code.push(FastOp::IncGlobalInt(gs, imm));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetGlobal(g1), Op::Const(kc), Op::Sub, Op::SetGlobal(g2))
+                        if gslot_of(g1) == gslot_of(g2) =>
+                    {
+                        if let (Some(gs), Some(imm)) = (gslot_of(g1), int_of(kc).and_then(|v| i32::try_from(v).ok())) {
+                            code.push(FastOp::DecGlobalInt(gs, imm));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetGlobal(g1), Op::GetGlobal(g2), Op::Add, Op::SetGlobal(g3))
+                        if gslot_of(g1) == gslot_of(g3) =>
+                    {
+                        if let (Some(dst), Some(src)) = (gslot_of(g1), gslot_of(g2)) {
+                            code.push(FastOp::AddGlobalToGlobal(dst, src));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::Const(kc), Op::Add, Op::SetLocal(l2)) if l1 == l2 => {
+                        if let Some(imm) = int_of(kc).and_then(|v| i32::try_from(v).ok()) {
+                            code.push(FastOp::IncLocalInt(l1, imm));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::Const(kc), Op::Sub, Op::SetLocal(l2)) if l1 == l2 => {
+                        if let Some(imm) = int_of(kc).and_then(|v| i32::try_from(v).ok()) {
+                            code.push(FastOp::DecLocalInt(l1, imm));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::GetLocal(l2), Op::Add, Op::SetLocal(l3)) if l1 == l3 => {
+                        code.push(FastOp::AddLocalToLocal(l1, l2));
+                        lines.push(line);
+                        weights.push(4);
+                        i += 4;
+                        continue;
+                    }
+                    (Op::GetGlobal(g1), Op::Const(kc), cop, Op::JumpIfFalse(t)) => {
+                        if let (Some(gs), Some(imm), Some(ck)) =
+                            (gslot_of(g1), int_of(kc), cmp_kind_of(cop))
+                        {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: gs, imm1: imm, cmp: ck, target: t, ..Default::default() }); code.push(FastOp::GetGlobalConstCmpJif(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetGlobal(g1), Op::GetGlobal(g2), cop, Op::JumpIfFalse(t)) => {
+                        if let (Some(a), Some(b), Some(ck)) =
+                            (gslot_of(g1), gslot_of(g2), cmp_kind_of(cop))
+                        {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a, b, cmp: ck, target: t, ..Default::default() }); code.push(FastOp::GetGlobalGetGlobalCmpJif(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::Const(kc), cop, Op::JumpIfFalse(t)) => {
+                        if let (Some(imm), Some(ck)) = (int_of(kc), cmp_kind_of(cop)) {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: l1 as u32, imm1: imm, cmp: ck, target: t, ..Default::default() }); code.push(FastOp::GetLocalConstCmpJif(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::GetLocal(l2), cop, Op::JumpIfFalse(t)) => {
+                        if let Some(ck) = cmp_kind_of(cop) {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: l1 as u32, b: l2 as u32, cmp: ck, target: t, ..Default::default() }); code.push(FastOp::GetLocalGetLocalCmpJif(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetGlobal(src), Op::Const(kc), bop, Op::SetGlobal(dst)) => {
+                        if let (Some(d), Some(s), Some(imm), Some(bk)) =
+                            (gslot_of(dst), gslot_of(src), int_of(kc), bin_kind_of(bop))
+                        {
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: d, b: s, imm1: imm, bin: bk, ..Default::default() }); code.push(FastOp::GlobalBinConstSet(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 3-op patterns
+            if i + 2 < n && no_targets(i + 1, i + 2) {
+                match (ch.code[i], ch.code[i + 1], ch.code[i + 2]) {
+                    (Op::GetGlobal(g1), Op::Const(kc), Op::GetIndex) if is_str_const(kc) => {
+                        if let Some(gs) = gslot_of(g1) {
+                            let site = ic_count;
+                            ic_count += 1;
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: gs, b: kc, c: site, ..Default::default() }); code.push(FastOp::GetGlobalField(ex));
+                            lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                            weights.push(3);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::Const(kc), Op::GetIndex) if is_str_const(kc) => {
+                        let site = ic_count;
+                        ic_count += 1;
+                        let ex = extra.len() as u32; extra.push(FastExtra { a: l1 as u32, b: kc, c: site, ..Default::default() }); code.push(FastOp::GetLocalField(ex));
+                        lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                        weights.push(3);
+                        i += 3;
+                        continue;
+                    }
+                    (Op::GetGlobal(ga), Op::GetGlobal(gi), Op::GetIndex) => {
+                        if let (Some(a), Some(idx)) = (gslot_of(ga), gslot_of(gi)) {
+                            code.push(FastOp::GetGlobalIdxGet(a, idx));
+                            lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                            weights.push(3);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(la), Op::GetLocal(li), Op::GetIndex) => {
+                        code.push(FastOp::GetLocalIdxGet(la, li));
+                        lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                        weights.push(3);
+                        i += 3;
+                        continue;
+                    }
+                    (Op::GetGlobal(g1), Op::Const(kc), bop) => {
+                        if let (Some(gs), Some(imm), Some(bk)) =
+                            (gslot_of(g1), int_of(kc), bin_kind_of(bop))
+                        {
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: gs, imm1: imm, bin: bk, ..Default::default() }); code.push(FastOp::GetGlobalConstBin(ex));
+                            lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                            weights.push(3);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::Const(kc), bop) => {
+                        if let (Some(imm), Some(bk)) = (int_of(kc), bin_kind_of(bop)) {
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: l1 as u32, imm1: imm, bin: bk, ..Default::default() }); code.push(FastOp::GetLocalConstBin(ex));
+                            lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                            weights.push(3);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    (Op::GetGlobal(g1), Op::GetGlobal(g2), bop) => {
+                        if let (Some(a), Some(b), Some(bk)) =
+                            (gslot_of(g1).and_then(|v| u16::try_from(v).ok()), gslot_of(g2).and_then(|v| u16::try_from(v).ok()), bin_kind_of(bop))
+                        {
+                            code.push(FastOp::GetGlobalGetGlobalBin(a, b, bk));
+                            lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                            weights.push(3);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(l1), Op::GetLocal(l2), bop) => {
+                        if let Some(bk) = bin_kind_of(bop) {
+                            code.push(FastOp::GetLocalGetLocalBin(l1, l2, bk));
+                            lines.push(ch.lines.get(i + 2).copied().unwrap_or(line));
+                            weights.push(3);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 2-op pattern: TailCall (Call followed immediately by Return)
+            if i + 1 < n && !targeted[i + 1] {
+                if let (Op::Call(argc), Op::Return) = (op, ch.code[i + 1]) {
+                    let site = ic_count;
+                    ic_count += 1;
+                    code.push(FastOp::TailCall(argc, site));
+                    lines.push(line);
+                    weights.push(1);
+                    // Fallback Return immediately after TailCall (used when callee
+                    // is a builtin or when an exception handler belongs to this frame).
+                    code.push(FastOp::Return);
+                    lines.push(ch.lines.get(i + 1).copied().unwrap_or(line));
+                    weights.push(1);
+                    ip_map[i + 1] = code.len() as u32 - 1;
+                    i += 2;
+                    continue;
+                }
+            }
+
+            // Single instruction translation
+            let fop = match op {
+                Op::Const(k) => match ch.consts.get(k as usize).and_then(|v| v.as_int()).and_then(|v| i32::try_from(v).ok()) {
+                    Some(imm) => FastOp::ConstI32(imm),
+                    None => FastOp::Const(k),
+                },
+                Op::Pop => FastOp::Pop,
+                Op::True => FastOp::True,
+                Op::False => FastOp::False,
+                Op::Nil => FastOp::Nil,
+                Op::GetGlobal(k) => FastOp::GetGlobal(gslot_of(k).unwrap_or(0)),
+                Op::SetGlobal(k) => FastOp::SetGlobal(gslot_of(k).unwrap_or(0)),
+                Op::GetLocal(s) => FastOp::GetLocal(s),
+                Op::SetLocal(s) => FastOp::SetLocal(s),
+                Op::Add => FastOp::Add,
+                Op::Sub => FastOp::Sub,
+                Op::Mul => FastOp::Mul,
+                Op::Div => FastOp::Div,
+                Op::Mod => FastOp::Mod,
+                Op::Neg => FastOp::Neg,
+                Op::Not => FastOp::Not,
+                Op::BitAnd => FastOp::BitAnd,
+                Op::BitOr => FastOp::BitOr,
+                Op::BitXor => FastOp::BitXor,
+                Op::Shl => FastOp::Shl,
+                Op::Shr => FastOp::Shr,
+                Op::BitNot => FastOp::BitNot,
+                Op::Eq => FastOp::Eq,
+                Op::Ne => FastOp::Ne,
+                Op::Lt => FastOp::Lt,
+                Op::Le => FastOp::Le,
+                Op::Gt => FastOp::Gt,
+                Op::Ge => FastOp::Ge,
+                Op::Jump(t) => {
+                    fixups.push((code.len(), t));
+                    FastOp::Jump(t)
+                }
+                Op::JumpIfFalse(t) => {
+                    fixups.push((code.len(), t));
+                    FastOp::JumpIfFalse(t)
+                }
+                Op::JumpIfTrue(t) => {
+                    fixups.push((code.len(), t));
+                    FastOp::JumpIfTrue(t)
+                }
+                Op::Call(argc) => {
+                    let site = ic_count;
+                    ic_count += 1;
+                    FastOp::Call(argc, site)
+                }
+                Op::Return => FastOp::Return,
+                Op::MakeArray(m) => FastOp::MakeArray(m),
+                Op::MakeRange => FastOp::MakeRange,
+                Op::GetIndex => {
+                    let site = ic_count;
+                    ic_count += 1;
+                    FastOp::GetIndex(site)
+                }
+                Op::SetIndex => {
+                    let site = ic_count;
+                    ic_count += 1;
+                    FastOp::SetIndex(site)
+                }
+                Op::IterLen => FastOp::IterLen,
+                Op::IterGet => FastOp::IterGet,
+                Op::Dup => FastOp::Dup,
+                Op::MakeClosure(rel, ncap) => FastOp::MakeClosure(rel, ncap),
+                Op::Try(t) => {
+                    fixups.push((code.len(), t));
+                    FastOp::Try(t)
+                }
+                Op::EndTry => FastOp::EndTry,
+                Op::Throw => FastOp::Throw,
+                Op::UnpackArray(m) => FastOp::UnpackArray(m),
+                Op::UnpackMap(k) => FastOp::UnpackMap(k),
+            };
+            code.push(fop);
+            lines.push(line);
+            weights.push(1);
+            i += 1;
+        }
+        ip_map[n] = code.len() as u32;
+
+        // Patch all jump / try targets to the fused instruction indices.
+        for (fi, old_t) in fixups {
+            let nt = ip_map.get(old_t as usize).copied().unwrap_or(code.len() as u32);
+            match &mut code[fi] {
+                FastOp::Jump(t)
+                | FastOp::JumpIfFalse(t)
+                | FastOp::JumpIfTrue(t)
+                | FastOp::Try(t) => *t = nt,
+                FastOp::GetGlobalConstCmpJif(ex)
+                | FastOp::GetGlobalGetGlobalCmpJif(ex)
+                | FastOp::GetLocalConstCmpJif(ex)
+                | FastOp::GetLocalGetLocalCmpJif(ex)
+                | FastOp::GetGlobalIdxConstEqJif(ex)
+                | FastOp::GlobalModConstEqJif(ex)
+                | FastOp::GlobalBitAndConstEqJif(ex) => extra[*ex as usize].target = nt,
+                _ => {}
+            }
+        }
+
+        fast_chunks.push(FastChunk {
+            code,
+            lines,
+            weights,
+            extra,
+        });
+    }
+
+    (fast_chunks, gnames, gvals, gset, ic_count as usize)
+}
+
+fn sync_globals_back(
+    globals: &mut HashMap<String, Value>,
+    gnames: &[String],
+    gvals: Vec<Value>,
+    gset: &[bool],
+) {
+    for (i, v) in gvals.into_iter().enumerate() {
+        if gset[i] {
+            if let Some(slot) = globals.get_mut(&gnames[i]) {
+                *slot = v;
+            } else {
+                globals.insert(gnames[i].clone(), v);
+            }
+        }
+    }
+}
+
+impl VM {
+    fn execute_fast<const LIM: bool>(
+        &mut self,
+        entry: usize,
+        ops: &mut u64,
+    ) -> Result<(), String> {
+        let op_limit = self.op_limit;
+        let deadline = self.deadline;
+        let interrupt_flag = self.interrupt.clone();
+        let started = Instant::now();
+
+        let (fast_chunks, gnames, mut gvals, mut gset, ic_count) =
+            compile_fast_chunks(&self.chunks, &self.globals);
+
+        let chunks = &self.chunks;
+        let globals = &mut self.globals;
+        let closures = &mut self.closures;
+        let output_capture = &self.output_capture;
+
+        let mut frames: Vec<Frame> = Vec::with_capacity(64);
+        let mut stack: Vec<Value> = Vec::with_capacity(256);
+        let mut locals: Vec<Value> = Vec::with_capacity(256);
+        let mut handlers: Vec<Handler> = Vec::new();
+        let mut map_ic: Vec<Option<(usize, u32)>> = vec![None; ic_count];
+        let mut call_ic: Vec<Option<CallIc>> = vec![None; ic_count];
+
+        let mut cid = entry;
+        let mut ip: usize = 0;
+        let mut base: usize = 0;
+        let mut chunk = &chunks[cid];
+        let mut fchunk = &fast_chunks[cid];
+
+        locals.resize(chunk.nlocals as usize, Value::Nil);
+
+        macro_rules! frterr {
+            ($line:expr, $msg:expr) => {{
+                let msg: String = $msg;
+                if let Some(h) = handlers.pop() {
+                    stack.truncate(h.stack_len);
+                    locals.truncate(h.locals_len);
+                    frames.truncate(h.frames_len);
+                    cid = h.cid;
+                    ip = h.ip;
+                    base = h.base;
+                    chunk = &chunks[cid];
+                    fchunk = &fast_chunks[cid];
+                    stack.push(Value::Str(Rc::new(msg)));
+                    continue;
+                }
+                let name = chunks[cid].name.clone();
+                sync_globals_back(globals, &gnames, gvals, &gset);
+                return cold_runtime_error(&name, $line, msg);
+            }};
+        }
+
+        let res: Result<(), String> = loop {
+            if ip >= fchunk.code.len() {
+                locals.truncate(base);
+                match frames.pop() {
+                    Some(f) => {
+                        cid = f.chunk;
+                        ip = f.ip;
+                        base = f.base;
+                        chunk = &chunks[cid];
+                        fchunk = &fast_chunks[cid];
+                        while handlers
+                            .last()
+                            .map_or(false, |h| h.frames_len > frames.len())
+                        {
+                            handlers.pop();
+                        }
+                        stack.push(Value::Nil);
+                        continue;
+                    }
+                    None => break Ok(()),
+                }
+            }
+            let op = fchunk.code[ip];
+            let line = fchunk.lines[ip];
+            if LIM {
+                let prev = *ops;
+                let w = fchunk.weights[ip] as u64;
+                let next = prev + w;
+                *ops = next;
+                if let Some(limit) = op_limit {
+                    if next >= limit {
+                        sync_globals_back(globals, &gnames, gvals, &gset);
+                        return Err(format!("operation limit exceeded ({} ops)", limit));
+                    }
+                }
+                if (prev >> 10) != (next >> 10) {
+                    if let Some(dl) = deadline {
+                        if Instant::now() >= dl {
+                            sync_globals_back(globals, &gnames, gvals, &gset);
+                            return Err(format!(
+                                "time limit exceeded ({} ms)",
+                                started.elapsed().as_millis()
+                            ));
+                        }
+                    }
+                    if let Some(flag) = &interrupt_flag {
+                        if flag.load(AtomicOrdering::SeqCst) {
+                            sync_globals_back(globals, &gnames, gvals, &gset);
+                            return Err("interrupted".to_string());
+                        }
+                    }
+                }
+            } else {
+                *ops += fchunk.weights[ip] as u64;
+            }
+            ip += 1;
+
+            match op {
+                FastOp::Const(i) => stack.push(chunk.consts[i as usize].clone()),
+                FastOp::ConstI32(imm) => stack.push(Value::Int(imm as i64)),
+                FastOp::Pop => {
+                    stack.pop();
+                }
+                FastOp::True => stack.push(Value::Bool(true)),
+                FastOp::False => stack.push(Value::Bool(false)),
+                FastOp::Nil => stack.push(Value::Nil),
+                FastOp::GetGlobal(gs) => {
+                    let s = gs as usize;
+                    if gset[s] {
+                        stack.push(gvals[s].clone());
+                    } else {
+                        let name = &gnames[s];
+                        let msg = undefined_var_msg(name, globals);
+                        frterr!(line, msg);
+                    }
+                }
+                FastOp::SetGlobal(gs) => {
+                    let v = stack.pop().unwrap_or(Value::Nil);
+                    let s = gs as usize;
+                    gvals[s] = v;
+                    gset[s] = true;
+                }
+                FastOp::GetLocal(s) => stack.push(locals[base + s as usize].clone()),
+                FastOp::SetLocal(s) => {
+                    let v = stack.pop().unwrap_or(Value::Nil);
+                    locals[base + s as usize] = v;
+                }
+                FastOp::IncGlobalInt(gs, imm) => {
+                    let imm = imm as i64;
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    if let Some(x) = gvals[s].as_int() {
+                        gvals[s] = Value::Int(x.wrapping_add(imm));
+                    } else {
+                        let a = std::mem::replace(&mut gvals[s], Value::Nil);
+                        match add_values(a, Value::Int(imm)) {
+                            Ok(r) => gvals[s] = r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::DecGlobalInt(gs, imm) => {
+                    let imm = imm as i64;
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    if let Some(x) = gvals[s].as_int() {
+                        gvals[s] = Value::Int(x.wrapping_sub(imm));
+                    } else {
+                        let a = std::mem::replace(&mut gvals[s], Value::Nil);
+                        match sub_values(a, Value::Int(imm)) {
+                            Ok(r) => gvals[s] = r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::IncLocalInt(ls, imm) => {
+                    let imm = imm as i64;
+                    let idx = base + ls as usize;
+                    if let Some(x) = locals[idx].as_int() {
+                        locals[idx] = Value::Int(x.wrapping_add(imm));
+                    } else {
+                        let a = std::mem::replace(&mut locals[idx], Value::Nil);
+                        match add_values(a, Value::Int(imm)) {
+                            Ok(r) => locals[idx] = r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::DecLocalInt(ls, imm) => {
+                    let imm = imm as i64;
+                    let idx = base + ls as usize;
+                    if let Some(x) = locals[idx].as_int() {
+                        locals[idx] = Value::Int(x.wrapping_sub(imm));
+                    } else {
+                        let a = std::mem::replace(&mut locals[idx], Value::Nil);
+                        match sub_values(a, Value::Int(imm)) {
+                            Ok(r) => locals[idx] = r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::AddGlobalToGlobal(gd, gs) => {
+                    let (d, s) = (gd as usize, gs as usize);
+                    if !gset[d] {
+                        let msg = undefined_var_msg(&gnames[d], globals);
+                        frterr!(line, msg);
+                    }
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    if let (Some(x), Some(y)) = (gvals[d].as_int(), gvals[s].as_int()) {
+                        gvals[d] = Value::Int(x.wrapping_add(y));
+                    } else {
+                        let b = gvals[s].clone();
+                        let a = std::mem::replace(&mut gvals[d], Value::Nil);
+                        match add_values(a, b) {
+                            Ok(r) => gvals[d] = r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::AddLocalToLocal(ld, ls) => {
+                    let (d, s) = (base + ld as usize, base + ls as usize);
+                    if let (Some(x), Some(y)) = (locals[d].as_int(), locals[s].as_int()) {
+                        locals[d] = Value::Int(x.wrapping_add(y));
+                    } else {
+                        let b = locals[s].clone();
+                        let a = std::mem::replace(&mut locals[d], Value::Nil);
+                        match add_values(a, b) {
+                            Ok(r) => locals[d] = r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetGlobalConstBin(ex) => {
+                    let FastExtra { a: gs, imm1: imm, bin: bk, .. } = fchunk.extra[ex as usize];
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    if let Some(x) = gvals[s].as_int() {
+                        match eval_bin_int(x, imm, bk) {
+                            Ok(r) => stack.push(Value::Int(r)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    } else {
+                        match eval_bin_vals(gvals[s].clone(), Value::Int(imm), bk) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetLocalConstBin(ex) => {
+                    let FastExtra { a: ls, imm1: imm, bin: bk, .. } = fchunk.extra[ex as usize];
+                    let v = &locals[base + ls as usize];
+                    if let Some(x) = v.as_int() {
+                        match eval_bin_int(x, imm, bk) {
+                            Ok(r) => stack.push(Value::Int(r)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    } else {
+                        match eval_bin_vals(v.clone(), Value::Int(imm), bk) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetGlobalGetGlobalBin(g1, g2, bk) => {
+                    let (a, b) = (g1 as usize, g2 as usize);
+                    if !gset[a] {
+                        let msg = undefined_var_msg(&gnames[a], globals);
+                        frterr!(line, msg);
+                    }
+                    if !gset[b] {
+                        let msg = undefined_var_msg(&gnames[b], globals);
+                        frterr!(line, msg);
+                    }
+                    if let (Some(x), Some(y)) = (gvals[a].as_int(), gvals[b].as_int()) {
+                        match eval_bin_int(x, y, bk) {
+                            Ok(r) => stack.push(Value::Int(r)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    } else {
+                        match eval_bin_vals(gvals[a].clone(), gvals[b].clone(), bk) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetLocalGetLocalBin(l1, l2, bk) => {
+                    let a = &locals[base + l1 as usize];
+                    let b = &locals[base + l2 as usize];
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        match eval_bin_int(x, y, bk) {
+                            Ok(r) => stack.push(Value::Int(r)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    } else {
+                        match eval_bin_vals(a.clone(), b.clone(), bk) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetGlobalConstCmpJif(ex) => {
+                    let FastExtra { a: gs, imm1: imm, cmp: ck, target, .. } = fchunk.extra[ex as usize];
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let cond = if let Some(x) = gvals[s].as_int() {
+                        eval_cmp_int(x, imm, ck)
+                    } else {
+                        match eval_cmp_vals(&gvals[s], &Value::Int(imm), ck) {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if !cond {
+                        ip = target as usize;
+                    }
+                }
+                FastOp::GetGlobalGetGlobalCmpJif(ex) => {
+                    let FastExtra { a: g1, b: g2, cmp: ck, target, .. } = fchunk.extra[ex as usize];
+                    let (a, b) = (g1 as usize, g2 as usize);
+                    if !gset[a] {
+                        let msg = undefined_var_msg(&gnames[a], globals);
+                        frterr!(line, msg);
+                    }
+                    if !gset[b] {
+                        let msg = undefined_var_msg(&gnames[b], globals);
+                        frterr!(line, msg);
+                    }
+                    let cond = if let (Some(x), Some(y)) = (gvals[a].as_int(), gvals[b].as_int()) {
+                        eval_cmp_int(x, y, ck)
+                    } else {
+                        match eval_cmp_vals(&gvals[a], &gvals[b], ck) {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if !cond {
+                        ip = target as usize;
+                    }
+                }
+                FastOp::GetLocalConstCmpJif(ex) => {
+                    let FastExtra { a: ls, imm1: imm, cmp: ck, target, .. } = fchunk.extra[ex as usize];
+                    let v = &locals[base + ls as usize];
+                    let cond = if let Some(x) = v.as_int() {
+                        eval_cmp_int(x, imm, ck)
+                    } else {
+                        match eval_cmp_vals(v, &Value::Int(imm), ck) {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if !cond {
+                        ip = target as usize;
+                    }
+                }
+                FastOp::GetLocalGetLocalCmpJif(ex) => {
+                    let FastExtra { a: l1, b: l2, cmp: ck, target, .. } = fchunk.extra[ex as usize];
+                    let a = &locals[base + l1 as usize];
+                    let b = &locals[base + l2 as usize];
+                    let cond = if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        eval_cmp_int(x, y, ck)
+                    } else {
+                        match eval_cmp_vals(a, b, ck) {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if !cond {
+                        ip = target as usize;
+                    }
+                }
+                FastOp::GetGlobalField(ex) => {
+                    let FastExtra { a: gs, b: kc, c: site, .. } = fchunk.extra[ex as usize];
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let target = &gvals[s];
+                    let key = &chunk.consts[kc as usize];
+                    if let Some(m) = target.as_map_cell() {
+                        let addr = m as *const RefCell<Vec<(Value, Value)>> as usize;
+                        let hit = {
+                            let pairs = m.borrow();
+                            match map_ic[site as usize] {
+                                Some((a, p))
+                                    if a == addr
+                                        && (p as usize) < pairs.len()
+                                        && pairs[p as usize].0.eq_value(key) =>
+                                {
+                                    Some(pairs[p as usize].1.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        match hit {
+                            Some(v) => stack.push(v),
+                            None => match map_index_get(m, key) {
+                                Ok(v) => {
+                                    let pos = m
+                                        .borrow()
+                                        .iter()
+                                        .take(64)
+                                        .position(|(k, _)| k.eq_value(key));
+                                    map_ic[site as usize] = pos.map(|p| (addr, p as u32));
+                                    stack.push(v);
+                                }
+                                Err(m) => frterr!(line, m),
+                            },
+                        }
+                    } else {
+                        match get_index(target, key) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetLocalField(ex) => {
+                    let FastExtra { a: ls, b: kc, c: site, .. } = fchunk.extra[ex as usize];
+                    let target = &locals[base + ls as usize];
+                    let key = &chunk.consts[kc as usize];
+                    if let Some(m) = target.as_map_cell() {
+                        let addr = m as *const RefCell<Vec<(Value, Value)>> as usize;
+                        let hit = {
+                            let pairs = m.borrow();
+                            match map_ic[site as usize] {
+                                Some((a, p))
+                                    if a == addr
+                                        && (p as usize) < pairs.len()
+                                        && pairs[p as usize].0.eq_value(key) =>
+                                {
+                                    Some(pairs[p as usize].1.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        match hit {
+                            Some(v) => stack.push(v),
+                            None => match map_index_get(m, key) {
+                                Ok(v) => {
+                                    let pos = m
+                                        .borrow()
+                                        .iter()
+                                        .take(64)
+                                        .position(|(k, _)| k.eq_value(key));
+                                    map_ic[site as usize] = pos.map(|p| (addr, p as u32));
+                                    stack.push(v);
+                                }
+                                Err(m) => frterr!(line, m),
+                            },
+                        }
+                    } else {
+                        match get_index(target, key) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::AddLocalFieldInt(ex) => {
+                    let FastExtra { a: ts, b: is, c: site, imm1: imm, .. } = fchunk.extra[ex as usize];
+                    let target = locals[base + ts as usize].clone();
+                    let key = locals[base + is as usize].clone();
+                    if let Some(m) = target.as_map_cell() {
+                        let addr = m as *const RefCell<Vec<(Value, Value)>> as usize;
+                        let mut updated = false;
+                        let mut err_opt: Option<String> = None;
+                        {
+                            let mut pairs = m.borrow_mut();
+                            if let Some((a, p)) = map_ic[site as usize] {
+                                if a == addr
+                                    && (p as usize) < pairs.len()
+                                    && pairs[p as usize].0.eq_value(&key)
+                                {
+                                    if let Some(x) = pairs[p as usize].1.as_int() {
+                                        pairs[p as usize].1 = Value::Int(x.wrapping_add(imm));
+                                        updated = true;
+                                    } else {
+                                        let old = std::mem::replace(
+                                            &mut pairs[p as usize].1,
+                                            Value::Nil,
+                                        );
+                                        match add_values(old, Value::Int(imm)) {
+                                            Ok(r) => {
+                                                pairs[p as usize].1 = r;
+                                                updated = true;
+                                            }
+                                            Err(e) => err_opt = Some(e),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(e) = err_opt {
+                            frterr!(line, e);
+                        }
+                        if !updated {
+                            let old = match map_index_get(m, &key) {
+                                Ok(v) => v,
+                                Err(e) => frterr!(line, e),
+                            };
+                            let nv = match add_values(old, Value::Int(imm)) {
+                                Ok(v) => v,
+                                Err(e) => frterr!(line, e),
+                            };
+                            map_index_set(m, key.clone(), nv);
+                            let pos = m
+                                .borrow()
+                                .iter()
+                                .take(64)
+                                .position(|(k, _)| k.eq_value(&key));
+                            map_ic[site as usize] = pos.map(|p| (addr, p as u32));
+                        }
+                    } else if let Some(arr) = target.as_array_cell() {
+                        if let Some(i) = key.as_int() {
+                            let mut a = arr.borrow_mut();
+                            let len = a.len() as i64;
+                            let mut ii = i;
+                            if ii < 0 {
+                                ii += len;
+                            }
+                            if ii < 0 || ii >= len {
+                                drop(a);
+                                frterr!(line, format!("index {} out of range (length {})", i, len));
+                            }
+                            let old = std::mem::replace(&mut a[ii as usize], Value::Nil);
+                            match add_values(old, Value::Int(imm)) {
+                                Ok(r) => a[ii as usize] = r,
+                                Err(e) => {
+                                    drop(a);
+                                    frterr!(line, e);
+                                }
+                            }
+                        } else {
+                            frterr!(line, format!("array index must be an int, got {}", key.type_name()));
+                        }
+                    } else {
+                        frterr!(line, format!("{} is not indexable", target.type_name()));
+                    }
+                }
+                FastOp::GetGlobalIdxGet(ga, gi) => {
+                    let (a, idx) = (ga as usize, gi as usize);
+                    if !gset[a] {
+                        let msg = undefined_var_msg(&gnames[a], globals);
+                        frterr!(line, msg);
+                    }
+                    if !gset[idx] {
+                        let msg = undefined_var_msg(&gnames[idx], globals);
+                        frterr!(line, msg);
+                    }
+                    let target = &gvals[a];
+                    let key = &gvals[idx];
+                    if let (Some(arr), Some(i)) = (target.as_array_cell(), key.as_int()) {
+                        let a_ref = arr.borrow();
+                        let len = a_ref.len() as i64;
+                        let ii = if i < 0 { i + len } else { i };
+                        if ii < 0 || ii >= len {
+                            drop(a_ref);
+                            frterr!(line, format!("index {} out of range (length {})", i, len));
+                        }
+                        stack.push(a_ref[ii as usize].clone());
+                    } else {
+                        match get_index(target, key) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetLocalIdxGet(la, li) => {
+                    let target = &locals[base + la as usize];
+                    let key = &locals[base + li as usize];
+                    if let (Some(arr), Some(i)) = (target.as_array_cell(), key.as_int()) {
+                        let a_ref = arr.borrow();
+                        let len = a_ref.len() as i64;
+                        let ii = if i < 0 { i + len } else { i };
+                        if ii < 0 || ii >= len {
+                            drop(a_ref);
+                            frterr!(line, format!("index {} out of range (length {})", i, len));
+                        }
+                        stack.push(a_ref[ii as usize].clone());
+                    } else {
+                        match get_index(target, key) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::GetGlobalIdxConstEqJif(ex) => {
+                    let FastExtra { a: ga, b: gi, imm1: imm, target: target_ip, .. } = fchunk.extra[ex as usize];
+                    let (a, idx) = (ga as usize, gi as usize);
+                    if !gset[a] {
+                        let msg = undefined_var_msg(&gnames[a], globals);
+                        frterr!(line, msg);
+                    }
+                    if !gset[idx] {
+                        let msg = undefined_var_msg(&gnames[idx], globals);
+                        frterr!(line, msg);
+                    }
+                    let target = &gvals[a];
+                    let key = &gvals[idx];
+                    let eq = if let (Some(arr), Some(i)) = (target.as_array_cell(), key.as_int()) {
+                        let a_ref = arr.borrow();
+                        let len = a_ref.len() as i64;
+                        let ii = if i < 0 { i + len } else { i };
+                        if ii < 0 || ii >= len {
+                            drop(a_ref);
+                            frterr!(line, format!("index {} out of range (length {})", i, len));
+                        }
+                        let elem = &a_ref[ii as usize];
+                        if let Some(ev) = elem.as_int() {
+                            ev == imm
+                        } else {
+                            elem.eq_value(&Value::Int(imm))
+                        }
+                    } else {
+                        match get_index(target, key) {
+                            Ok(v) => v.eq_value(&Value::Int(imm)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if !eq {
+                        ip = target_ip as usize;
+                    }
+                }
+                FastOp::GlobalModConstEqJif(ex) => {
+                    let FastExtra { a: gs, imm1: modv, imm2: eqv, target: target_ip, .. } = fchunk.extra[ex as usize];
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let eq = if let (Some(x), true) = (gvals[s].as_int(), modv != 0) {
+                        x.wrapping_rem(modv) == eqv
+                    } else {
+                        match modulo_values(gvals[s].clone(), Value::Int(modv)) {
+                            Ok(v) => v.eq_value(&Value::Int(eqv)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if !eq {
+                        ip = target_ip as usize;
+                    }
+                }
+                FastOp::GlobalBitAndConstEqJif(ex) => {
+                    let FastExtra { a: gs, imm1: mask, imm2: eqv, target: target_ip, .. } = fchunk.extra[ex as usize];
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let eq = if let Some(x) = gvals[s].as_int() {
+                        (x & mask) == eqv
+                    } else {
+                        let tname = gvals[s].type_name();
+                        frterr!(line, format!("cannot apply '&' to {} and int", tname));
+                    };
+                    if !eq {
+                        ip = target_ip as usize;
+                    }
+                }
+                FastOp::GlobalMulAddConstSet(ex) => {
+                    let FastExtra { a: gd, b: gs, imm1: mulv, imm2: addv, .. } = fchunk.extra[ex as usize];
+                    let (d, s) = (gd as usize, gs as usize);
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let res = if let Some(x) = gvals[s].as_int() {
+                        Value::Int(x.wrapping_mul(mulv).wrapping_add(addv))
+                    } else {
+                        let p = match mul_values(gvals[s].clone(), Value::Int(mulv)) {
+                            Ok(v) => v,
+                            Err(m) => frterr!(line, m),
+                        };
+                        match add_values(p, Value::Int(addv)) {
+                            Ok(v) => v,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    gvals[d] = res;
+                    gset[d] = true;
+                }
+                FastOp::GlobalBinConstSet(ex) => {
+                    let FastExtra { a: gd, b: gs, imm1: imm, bin: bk, .. } = fchunk.extra[ex as usize];
+                    let (d, s) = (gd as usize, gs as usize);
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let res = if let Some(x) = gvals[s].as_int() {
+                        match eval_bin_int(x, imm, bk) {
+                            Ok(r) => Value::Int(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    } else {
+                        let a = gvals[s].clone();
+                        let b = Value::Int(imm);
+                        let r = match bk {
+                            BinKind::Add => add_values(a, b),
+                            BinKind::Sub => sub_values(a, b),
+                            BinKind::Mul => mul_values(a, b),
+                            BinKind::Div => div_values(a, b),
+                            BinKind::Mod => modulo_values(a, b),
+                        };
+                        match r {
+                            Ok(v) => v,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    gvals[d] = res;
+                    gset[d] = true;
+                }
+                FastOp::SetGlobalIdxConst(ex) => {
+                    let FastExtra { a: ga, b: gi, imm1: imm, .. } = fchunk.extra[ex as usize];
+                    let (a, idx) = (ga as usize, gi as usize);
+                    if !gset[a] {
+                        let msg = undefined_var_msg(&gnames[a], globals);
+                        frterr!(line, msg);
+                    }
+                    if !gset[idx] {
+                        let msg = undefined_var_msg(&gnames[idx], globals);
+                        frterr!(line, msg);
+                    }
+                    let target = &gvals[a];
+                    let key = &gvals[idx];
+                    if let Some(arr) = target.as_array_cell() {
+                        if let Some(i) = key.as_int() {
+                            let mut a_ref = arr.borrow_mut();
+                            let len = a_ref.len() as i64;
+                            let ii = if i < 0 { i + len } else { i };
+                            if ii < 0 || ii >= len {
+                                drop(a_ref);
+                                frterr!(line, format!("index {} out of range (length {})", i, len));
+                            }
+                            a_ref[ii as usize] = Value::Int(imm);
+                        } else {
+                            frterr!(line, format!("array index must be an int, got {}", key.type_name()));
+                        }
+                    } else if let Some(m) = target.as_map_cell() {
+                        map_index_set(m, key.clone(), Value::Int(imm));
+                    } else {
+                        frterr!(line, format!("cannot assign into {} value", target.type_name()));
+                    }
+                }
+                FastOp::Add => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let mut a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Int(x.wrapping_add(y)));
+                    } else {
+                        if let Some(ptr) = a.str_ptr() {
+                            if a.str_strong_count() == Some(2) {
+                                match fchunk.code.get(ip) {
+                                    Some(&FastOp::SetLocal(ls)) => {
+                                        let slot = &mut locals[base + ls as usize];
+                                        if slot.str_ptr() == Some(ptr) {
+                                            *slot = Value::Nil;
+                                        }
+                                    }
+                                    Some(&FastOp::SetGlobal(gs)) => {
+                                        let slot = &mut gvals[gs as usize];
+                                        if slot.str_ptr() == Some(ptr) {
+                                            *slot = Value::Nil;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        a = match add_values(a, b) {
+                            Ok(r) => r,
+                            Err(m) => frterr!(line, m),
+                        };
+                        stack.push(a);
+                    }
+                }
+                FastOp::Sub => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Int(x.wrapping_sub(y)));
+                    } else {
+                        match sub_values(a, b) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Mul => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Int(x.wrapping_mul(y)));
+                    } else {
+                        match mul_values(a, b) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Div => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        if y == 0 {
+                            frterr!(line, "division by zero".to_string());
+                        }
+                        match x.checked_div(y) {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => frterr!(line, "division overflow".to_string()),
+                        }
+                    } else {
+                        match div_values(a, b) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Mod => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        if y == 0 {
+                            frterr!(line, "modulo by zero".to_string());
+                        }
+                        stack.push(Value::Int(x.wrapping_rem(y)));
+                    } else {
+                        match modulo_values(a, b) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Neg => {
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let Some(i) = a.as_int() {
+                        stack.push(Value::Int(i.wrapping_neg()));
+                    } else if let Some(f) = a.as_float() {
+                        stack.push(Value::Float(-f));
+                    } else {
+                        frterr!(line, format!("cannot negate {}", a.type_name()));
+                    }
+                }
+                FastOp::Not => {
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    stack.push(Value::Bool(!a.truthy()));
+                }
+                FastOp::BitAnd | FastOp::BitOr | FastOp::BitXor | FastOp::Shl | FastOp::Shr => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    match (a.as_int(), b.as_int()) {
+                        (Some(x), Some(y)) => stack.push(Value::Int(match op {
+                            FastOp::BitAnd => x & y,
+                            FastOp::BitOr => x | y,
+                            FastOp::BitXor => x ^ y,
+                            FastOp::Shl => x.wrapping_shl(y as u32),
+                            _ => x.wrapping_shr(y as u32),
+                        })),
+                        _ => {
+                            let sym = match op {
+                                FastOp::BitAnd => "&",
+                                FastOp::BitOr => "|",
+                                FastOp::BitXor => "^",
+                                FastOp::Shl => "<<",
+                                _ => ">>",
+                            };
+                            frterr!(line, format!("cannot apply '{}' to {} and {}", sym, a.type_name(), b.type_name()))
+                        }
+                    }
+                }
+                FastOp::BitNot => {
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    match a.as_int() {
+                        Some(x) => stack.push(Value::Int(!x)),
+                        None => frterr!(line, format!("cannot apply '~' to {}", a.type_name())),
+                    }
+                }
+                FastOp::Eq => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    let eq = match (a.as_int(), b.as_int()) {
+                        (Some(x), Some(y)) => x == y,
+                        _ => a.eq_value(&b),
+                    };
+                    stack.push(Value::Bool(eq));
+                }
+                FastOp::Ne => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    let eq = match (a.as_int(), b.as_int()) {
+                        (Some(x), Some(y)) => x == y,
+                        _ => a.eq_value(&b),
+                    };
+                    stack.push(Value::Bool(!eq));
+                }
+                FastOp::Lt => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Bool(x < y));
+                    } else {
+                        match compare_values(&a, &b) {
+                            Ok(o) => stack.push(Value::Bool(o == Ordering::Less)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Le => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Bool(x <= y));
+                    } else {
+                        match compare_values(&a, &b) {
+                            Ok(o) => stack.push(Value::Bool(o != Ordering::Greater)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Gt => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Bool(x > y));
+                    } else {
+                        match compare_values(&a, &b) {
+                            Ok(o) => stack.push(Value::Bool(o == Ordering::Greater)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Ge => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                        stack.push(Value::Bool(x >= y));
+                    } else {
+                        match compare_values(&a, &b) {
+                            Ok(o) => stack.push(Value::Bool(o != Ordering::Less)),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::Jump(t) => ip = t as usize,
+                FastOp::JumpIfFalse(t) => {
+                    if !stack.pop().unwrap_or(Value::Nil).truthy() {
+                        ip = t as usize;
+                    }
+                }
+                FastOp::JumpIfTrue(t) => {
+                    if stack.pop().unwrap_or(Value::Nil).truthy() {
+                        ip = t as usize;
+                    }
+                }
+                FastOp::Call(argc, site) | FastOp::TailCall(argc, site) => {
+                    let is_tail = matches!(op, FastOp::TailCall(_, _))
+                        && handlers
+                            .last()
+                            .map_or(true, |h| h.frames_len < frames.len());
+                    let argc = argc as usize;
+                    if stack.len() < argc + 1 {
+                        frterr!(line, "nil is not callable".to_string());
+                    }
+                    let callee_pos = stack.len() - argc - 1;
+                    if let Some(idx) = stack[callee_pos].as_function() {
+                        let mut fn_chunk: usize = 0;
+                        let mut captures: Option<&[Value]> = None;
+                        let mut resolved = false;
+                        if let Some(c) = call_ic[site as usize] {
+                            if c.callee == idx && c.arity as usize == argc {
+                                fn_chunk = c.chunk as usize;
+                                if idx >= CLOSURE_BASE {
+                                    match closures.get(idx - CLOSURE_BASE) {
+                                        Some(cl) => captures = Some(&cl.captures),
+                                        None => frterr!(line, "invalid closure handle".to_string()),
+                                    }
+                                }
+                                resolved = true;
+                            }
+                        }
+                        if !resolved {
+                            let (fc, caps) = if idx >= CLOSURE_BASE {
+                                match closures.get(idx - CLOSURE_BASE) {
+                                    Some(c) => (c.chunk, Some(&c.captures[..])),
+                                    None => frterr!(line, "invalid closure handle".to_string()),
+                                }
+                            } else {
+                                (idx, None)
+                            };
+                            let target_ch = match chunks.get(fc) {
+                                Some(c) => c,
+                                None => frterr!(line, "closure refers to unloaded code".to_string()),
+                            };
+                            let arity = target_ch.arity as usize;
+                            if argc != arity {
+                                frterr!(line, format!("function '{}' expects {} argument(s), got {}", target_ch.name, arity, argc));
+                            }
+                            call_ic[site as usize] = Some(CallIc {
+                                callee: idx,
+                                chunk: fc as u32,
+                                arity: argc as u8,
+                            });
+                            fn_chunk = fc;
+                            captures = caps;
+                        }
+                        let nlocals = chunks[fn_chunk].nlocals as usize;
+                        if is_tail {
+                            // Reuse the current frame in place (O(1) stack tail recursion).
+                            locals.truncate(base);
+                            locals.extend(stack.drain(callee_pos + 1..));
+                            stack.pop();
+                            let mut bound = argc;
+                            if let Some(caps) = captures {
+                                bound += caps.len();
+                                locals.extend(caps.iter().cloned());
+                            }
+                            let slots = nlocals.max(bound);
+                            locals.resize(base + slots, Value::Nil);
+                            cid = fn_chunk;
+                            ip = 0;
+                            chunk = &chunks[cid];
+                            fchunk = &fast_chunks[cid];
+                        } else {
+                            locals.extend(stack.drain(callee_pos + 1..));
+                            stack.pop();
+                            let mut bound = argc;
+                            if let Some(caps) = captures {
+                                bound += caps.len();
+                                locals.extend(caps.iter().cloned());
+                            }
+                            let new_base = locals.len() - bound;
+                            let slots = nlocals.max(bound);
+                            locals.resize(new_base + slots, Value::Nil);
+                            frames.push(Frame {
+                                chunk: cid,
+                                ip,
+                                base,
+                            });
+                            cid = fn_chunk;
+                            ip = 0;
+                            base = new_base;
+                            chunk = &chunks[cid];
+                            fchunk = &fast_chunks[cid];
+                        }
+                    } else if let Some(id) = stack[callee_pos].as_builtin() {
+                        if id >= crate::builtins::FIRST_ID {
+                            match crate::builtins::call_slice(id, &stack[callee_pos + 1..]) {
+                                Ok(r) => {
+                                    stack.truncate(callee_pos);
+                                    stack.push(r);
+                                }
+                                Err(m) => frterr!(line, m),
+                            }
+                        } else if id == 2 && argc == 2 {
+                            // Fast inline path for push(arr, val) -> arr (hot in sieve_big / builders).
+                            let val = stack.pop().unwrap_or(Value::Nil);
+                            let arr_val = stack.pop().unwrap_or(Value::Nil);
+                            if let Some(arr) = arr_val.as_array_cell() {
+                                arr.borrow_mut().push(val);
+                                stack.pop();
+                                stack.push(arr_val);
+                            } else {
+                                stack.push(arr_val);
+                                stack.push(val);
+                                match native_builtin(id, &stack[callee_pos + 1..], output_capture) {
+                                    Ok(v) => {
+                                        stack.truncate(callee_pos);
+                                        stack.push(v);
+                                    }
+                                    Err(m) => frterr!(line, m),
+                                }
+                            }
+                        } else if id == 1 && argc == 1 {
+                            // Fast inline path for len(x).
+                            let res = match native_builtin(1, &stack[callee_pos + 1..], output_capture) {
+                                Ok(v) => v,
+                                Err(m) => frterr!(line, m),
+                            };
+                            stack.truncate(callee_pos);
+                            stack.push(res);
+                        } else {
+                            match native_builtin(id, &stack[callee_pos + 1..], output_capture) {
+                                Ok(v) => {
+                                    stack.truncate(callee_pos);
+                                    stack.push(v);
+                                }
+                                Err(m) => frterr!(line, m),
+                            }
+                        }
+                    } else {
+                        frterr!(line, format!("{} is not callable", stack[callee_pos].type_name()));
+                    }
+                }
+                FastOp::Return => {
+                    let v = stack.pop().unwrap_or(Value::Nil);
+                    locals.truncate(base);
+                    match frames.pop() {
+                        Some(f) => {
+                            cid = f.chunk;
+                            ip = f.ip;
+                            base = f.base;
+                            chunk = &chunks[cid];
+                            fchunk = &fast_chunks[cid];
+                            while handlers
+                                .last()
+                                .map_or(false, |h| h.frames_len > frames.len())
+                            {
+                                handlers.pop();
+                            }
+                            stack.push(v);
+                        }
+                        None => break Ok(()),
+                    }
+                }
+                FastOp::MakeArray(m) => {
+                    let n = m as usize;
+                    let start = stack.len().saturating_sub(n);
+                    let elems: Vec<Value> = stack.split_off(start);
+                    stack.push(Value::Array(Rc::new(RefCell::new(elems))));
+                }
+                FastOp::MakeClosure(rel, ncap) => {
+                    let n = ncap as usize;
+                    let start = stack.len().saturating_sub(n);
+                    let caps: Vec<Value> = stack.split_off(start);
+                    closures.push(Closure {
+                        chunk: rel as usize,
+                        captures: caps,
+                    });
+                    stack.push(Value::Function(CLOSURE_BASE + closures.len() - 1));
+                }
+                FastOp::MakeRange => {
+                    let b = stack.pop().unwrap_or(Value::Nil);
+                    let a = stack.pop().unwrap_or(Value::Nil);
+                    match (a.as_int(), b.as_int()) {
+                        (Some(x), Some(y)) => stack.push(Value::Range(x, y)),
+                        _ => frterr!(line, format!("range bounds must be ints, got {} and {}", a.type_name(), b.type_name())),
+                    }
+                }
+                FastOp::GetIndex(site) => {
+                    let idx = stack.pop().unwrap_or(Value::Nil);
+                    let target = stack.pop().unwrap_or(Value::Nil);
+                    if let Some(m) = target.as_map_cell() {
+                        let addr = m as *const RefCell<Vec<(Value, Value)>> as usize;
+                        let hit = {
+                            let pairs = m.borrow();
+                            match map_ic[site as usize] {
+                                Some((a, p))
+                                    if a == addr
+                                        && (p as usize) < pairs.len()
+                                        && pairs[p as usize].0.eq_value(&idx) =>
+                                {
+                                    Some(pairs[p as usize].1.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        match hit {
+                            Some(v) => stack.push(v),
+                            None => match map_index_get(m, &idx) {
+                                Ok(v) => {
+                                    let pos = m
+                                        .borrow()
+                                        .iter()
+                                        .take(64)
+                                        .position(|(k, _)| k.eq_value(&idx));
+                                    map_ic[site as usize] = pos.map(|p| (addr, p as u32));
+                                    stack.push(v);
+                                }
+                                Err(m) => frterr!(line, m),
+                            },
+                        }
+                    } else {
+                        match get_index(&target, &idx) {
+                            Ok(r) => stack.push(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    }
+                }
+                FastOp::SetIndex(site) => {
+                    let val = stack.pop().unwrap_or(Value::Nil);
+                    let idx = stack.pop().unwrap_or(Value::Nil);
+                    let target = stack.pop().unwrap_or(Value::Nil);
+                    if let Some(arr) = target.as_array_cell() {
+                        if let Some(i) = idx.as_int() {
+                            let mut a = arr.borrow_mut();
+                            let len = a.len() as i64;
+                            let ii = if i < 0 { i + len } else { i };
+                            if ii < 0 || ii >= len {
+                                drop(a);
+                                frterr!(line, format!("index {} out of range (length {})", i, len));
+                            }
+                            a[ii as usize] = val.clone();
+                            drop(a);
+                            stack.push(val);
+                        } else {
+                            frterr!(line, format!("array index must be an int, got {}", idx.type_name()));
+                        }
+                    } else if let Some(m) = target.as_map_cell() {
+                        let addr = m as *const RefCell<Vec<(Value, Value)>> as usize;
+                        let hit = {
+                            let mut pairs = m.borrow_mut();
+                            match map_ic[site as usize] {
+                                Some((a, p))
+                                    if a == addr
+                                        && (p as usize) < pairs.len()
+                                        && pairs[p as usize].0.eq_value(&idx) =>
+                                {
+                                    pairs[p as usize].1 = val.clone();
+                                    true
+                                }
+                                _ => false,
+                            }
+                        };
+                        if !hit {
+                            map_index_set(m, idx.clone(), val.clone());
+                            let pos = m
+                                .borrow()
+                                .iter()
+                                .take(64)
+                                .position(|(k, _)| k.eq_value(&idx));
+                            map_ic[site as usize] = pos.map(|p| (addr, p as u32));
+                        }
+                        stack.push(val);
+                    } else {
+                        frterr!(line, format!("cannot assign into {} value", target.type_name()));
+                    }
+                }
+                FastOp::IterLen => {
+                    let it = stack.pop().unwrap_or(Value::Nil);
+                    if let Some(arr) = it.as_array_cell() {
+                        stack.push(Value::Int(arr.borrow().len() as i64));
+                    } else if let Some((a, b)) = it.as_range() {
+                        stack.push(Value::Int((b - a).max(0)));
+                    } else if let Some(s) = it.as_str_ref() {
+                        let n = if s.is_ascii() { s.len() } else { s.chars().count() };
+                        stack.push(Value::Int(n as i64));
+                    } else if let Some(m) = it.as_map_cell() {
+                        stack.push(Value::Int(map_iter_len(m)));
+                    } else {
+                        frterr!(line, format!("{} is not iterable", it.type_name()));
+                    }
+                }
+                FastOp::IterGet => {
+                    let idx = stack.pop().unwrap_or(Value::Nil);
+                    let it = stack.pop().unwrap_or(Value::Nil);
+                    let i = match idx.as_int() {
+                        Some(i) => i,
+                        None => {
+                            sync_globals_back(globals, &gnames, gvals, &gset);
+                            return Err("internal: iteration index not int".into());
+                        }
+                    };
+                    if let Some(arr) = it.as_array_cell() {
+                        let v = arr.borrow().get(i as usize).cloned();
+                        match v {
+                            Some(v) => stack.push(v),
+                            None => frterr!(line, "iteration index out of range".to_string()),
+                        }
+                    } else if let Some((a, _)) = it.as_range() {
+                        stack.push(Value::Int(a + i));
+                    } else if let Some(s) = it.as_str_ref() {
+                        stack.push(char_at_value(s, i));
+                    } else if let Some(m) = it.as_map_cell() {
+                        let pairs = m.borrow();
+                        match pairs.get(i as usize) {
+                            Some((k, _)) => stack.push(k.clone()),
+                            None => {
+                                drop(pairs);
+                                frterr!(line, "iteration index out of range".to_string());
+                            }
+                        }
+                    } else {
+                        frterr!(line, format!("{} is not iterable", it.type_name()));
+                    }
+                }
+                FastOp::Dup => {
+                    let v = stack.last().cloned().unwrap_or(Value::Nil);
+                    stack.push(v);
+                }
+                FastOp::Try(t) => {
+                    handlers.push(Handler {
+                        frames_len: frames.len(),
+                        cid,
+                        ip: t as usize,
+                        base,
+                        stack_len: stack.len(),
+                        locals_len: locals.len(),
+                    });
+                }
+                FastOp::EndTry => {
+                    if handlers.pop().is_none() {
+                        sync_globals_back(globals, &gnames, gvals, &gset);
+                        return Err("internal: EndTry without an active handler".into());
+                    }
+                }
+                FastOp::Throw => {
+                    let v = stack.pop().unwrap_or(Value::Nil);
+                    let msg = match v.as_str_ref() {
+                        Some(s) => s.to_string(),
+                        None => v.display(),
+                    };
+                    frterr!(line, msg);
+                }
+                FastOp::UnpackArray(m) => {
+                    let v = stack.pop().unwrap_or(Value::Nil);
+                    let n = m as usize;
+                    let mut elems: Option<Vec<Value>> = None;
+                    let mut err: Option<String> = None;
+                    match v.as_array_cell() {
+                        Some(arr) => {
+                            let a = arr.borrow();
+                            if a.len() < n {
+                                err = Some(format!(
+                                    "cannot destructure array of length {} into {} element(s)",
+                                    a.len(),
+                                    n
+                                ));
+                            } else {
+                                elems = Some((0..n).rev().map(|i| a[i].clone()).collect());
+                            }
+                        }
+                        None => err = Some(format!("cannot destructure {} as array", v.type_name())),
+                    }
+                    match err {
+                        Some(m) => frterr!(line, m),
+                        None => {
+                            for e in elems.unwrap_or_default() {
+                                stack.push(e);
+                            }
+                        }
+                    }
+                }
+                FastOp::UnpackMap(k) => {
+                    let keyv = chunk.consts[k as usize].clone();
+                    let keys_cell = match keyv.as_array_cell() {
+                        Some(c) => c,
+                        None => {
+                            sync_globals_back(globals, &gnames, gvals, &gset);
+                            return Err("internal: UnpackMap keys are not an array".into());
+                        }
+                    };
+                    let v = stack.pop().unwrap_or(Value::Nil);
+                    let mut vals: Option<Vec<Value>> = None;
+                    let mut err: Option<String> = None;
+                    match v.as_map_cell() {
+                        Some(m) => {
+                            let keys = keys_cell.borrow().clone();
+                            let mut got: Vec<Value> = Vec::with_capacity(keys.len());
+                            let mut missing: Option<Value> = None;
+                            for key in &keys {
+                                match crate::value::map_get_cell(m, key) {
+                                    Some(x) => got.push(x),
+                                    None => {
+                                        missing = Some(key.clone());
+                                        break;
+                                    }
+                                }
+                            }
+                            match missing {
+                                Some(key) => err = Some(format!("key not found: {}", key.display())),
+                                None => vals = Some(got),
+                            }
+                        }
+                        None => err = Some(format!("cannot destructure {} as map", v.type_name())),
+                    }
+                    match err {
+                        Some(m) => frterr!(line, m),
+                        None => {
+                            for x in vals.unwrap_or_default().into_iter().rev() {
+                                stack.push(x);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        sync_globals_back(globals, &gnames, gvals, &gset);
+        res
     }
 }
 

@@ -69,7 +69,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(id: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(id, &args)
+}
+
+pub fn call_slice(id: u8, args: &[Value]) -> Result<Value, String> {
     let name = match NAMES.get(id as usize) {
         Some(n) => *n,
         None => return Err(format!("unknown builtin id {}", id)),
@@ -158,85 +163,85 @@ fn push_fill(out: &mut String, fill: &str, count: usize) {
 // format
 // ---------------------------------------------------------------------------
 
-enum Seg {
-    Text(String),
-    Arg,
-}
-
-fn parse_template(t: &str) -> Result<Vec<Seg>, String> {
-    let chars: Vec<char> = t.chars().collect();
-    let mut segs: Vec<Seg> = Vec::new();
-    let mut text = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '{' => {
-                if i + 1 >= chars.len() {
+/// Single-pass zero-intermediate-allocation formatter. `{` (0x7B) and `}` (0x7D)
+/// are ASCII bytes that never occur inside multi-byte UTF-8 sequences, so byte
+/// scanning and slicing `&template[run..i]` are exact for all UTF-8.
+fn format_impl(template: &str, vals: &[Value]) -> Result<String, String> {
+    use std::fmt::Write;
+    let bytes = template.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + vals.len() * 8);
+    let mut run = 0usize;
+    let mut i = 0usize;
+    let mut next = 0usize;
+    while i < len {
+        match bytes[i] {
+            b'{' => {
+                if i + 1 >= len {
                     return Err("format: unterminated placeholder at end of template".to_string());
                 }
-                match chars[i + 1] {
-                    '{' => {
-                        text.push('{');
+                match bytes[i + 1] {
+                    b'{' => {
+                        out.push_str(&template[run..i]);
+                        out.push('{');
                         i += 2;
+                        run = i;
                     }
-                    '}' => {
-                        if !text.is_empty() {
-                            segs.push(Seg::Text(std::mem::take(&mut text)));
+                    b'}' => {
+                        out.push_str(&template[run..i]);
+                        if next < vals.len() {
+                            let v = &vals[next];
+                            if let Some(n) = v.as_int() {
+                                let _ = write!(out, "{}", n);
+                            } else if let Some(s) = v.as_str() {
+                                out.push_str(s.as_str());
+                            } else if let Some(b) = v.as_bool() {
+                                out.push_str(if b { "true" } else { "false" });
+                            } else {
+                                out.push_str(&v.display());
+                            }
                         }
-                        segs.push(Seg::Arg);
+                        next += 1;
                         i += 2;
+                        run = i;
                     }
                     _ => {
+                        let char_idx = template[..i].chars().count();
                         return Err(format!(
                             "format: invalid placeholder at char {} (use {{}} or {{{{ }}}})",
-                            i
-                        ))
+                            char_idx
+                        ));
                     }
                 }
             }
-            '}' => {
-                if i + 1 < chars.len() && chars[i + 1] == '}' {
-                    text.push('}');
+            b'}' => {
+                if i + 1 < len && bytes[i + 1] == b'}' {
+                    out.push_str(&template[run..i]);
+                    out.push('}');
                     i += 2;
+                    run = i;
                 } else {
+                    let char_idx = template[..i].chars().count();
                     return Err(format!(
                         "format: unmatched '}}' at char {} (use }}}} for a literal brace)",
-                        i
+                        char_idx
                     ));
                 }
             }
-            c => {
-                text.push(c);
+            _ => {
                 i += 1;
             }
         }
     }
-    if !text.is_empty() {
-        segs.push(Seg::Text(text));
-    }
-    Ok(segs)
-}
-
-fn format_impl(template: &str, vals: &[Value]) -> Result<String, String> {
-    let segs = parse_template(template)?;
-    let need = segs.iter().filter(|s| matches!(s, Seg::Arg)).count();
-    if need != vals.len() {
+    if next != vals.len() {
         return Err(format!(
             "format: {} placeholder(s) but {} value(s)",
-            need,
+            next,
             vals.len()
         ));
     }
-    let mut out = String::new();
-    let mut next = 0;
-    for seg in &segs {
-        match seg {
-            Seg::Text(t) => out.push_str(t),
-            Seg::Arg => {
-                out.push_str(&vals[next].display());
-                next += 1;
-            }
-        }
+    if run < len {
+        out.push_str(&template[run..]);
     }
     Ok(out)
 }

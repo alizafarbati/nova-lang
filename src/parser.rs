@@ -381,13 +381,17 @@ impl Parser {
                     params,
                     body,
                     line,
+                    hints: FnHints {
+                        params: param_hints,
+                        ret,
+                    },
                 })
             }
             Tok::If => {
                 self.advance();
                 self.parse_if_tail(line)
             }
-            Tok::Loop | Tok::While | Tok::For => self.parse_loop_stmt(None, line),
+            Tok::Loop | Tok::While | Tok::Do | Tok::For => self.parse_loop_stmt(None, line),
             Tok::Label(name) => {
                 self.advance();
                 self.expect(&Tok::Colon, "':'")?;
@@ -426,13 +430,34 @@ impl Parser {
             Tok::Try => {
                 self.advance();
                 let body = self.parse_block()?;
-                self.expect(&Tok::Catch, "'catch'")?;
-                let catch_name = self.expect_ident()?;
-                let catch_body = self.parse_block()?;
+                let (catch_name, catch_body, finally_body) = if self.eat(&Tok::Catch) {
+                    let cname = self.expect_ident()?;
+                    let cbody = self.parse_block()?;
+                    let fbody = if self.eat(&Tok::Finally) {
+                        Some(self.parse_block()?)
+                    } else {
+                        None
+                    };
+                    (cname, cbody, fbody)
+                } else if self.eat(&Tok::Finally) {
+                    let fbody = self.parse_block()?;
+                    (
+                        "__nova_exc".to_string(),
+                        vec![Stmt::Throw {
+                            value: Expr::Var("__nova_exc".to_string()),
+                            line,
+                        }],
+                        Some(fbody),
+                    )
+                } else {
+                    self.expect(&Tok::Catch, "'catch' or 'finally'")?;
+                    unreachable!()
+                };
                 Ok(Stmt::Try {
                     body,
                     catch_name,
                     catch_body,
+                    finally_body,
                     line,
                 })
             }
@@ -454,6 +479,11 @@ impl Parser {
                     Tok::SlashEq => Some(AssignOp::Div),
                     Tok::PercentEq => Some(AssignOp::Mod),
                     Tok::StarStarEq => Some(AssignOp::Pow),
+                    Tok::AmpEq => Some(AssignOp::BitAnd),
+                    Tok::PipeEq => Some(AssignOp::BitOr),
+                    Tok::CaretEq => Some(AssignOp::BitXor),
+                    Tok::ShlEq => Some(AssignOp::Shl),
+                    Tok::ShrEq => Some(AssignOp::Shr),
                     _ => None,
                 };
                 if let Some(op) = op {
@@ -519,6 +549,19 @@ impl Parser {
                     label,
                 })
             }
+            Tok::Do => {
+                self.advance();
+                let body = self.parse_block()?;
+                self.expect(&Tok::While, "'while'")?;
+                let cond = self.parse_expr()?;
+                self.expect_semi()?;
+                Ok(Stmt::DoWhile {
+                    body,
+                    cond,
+                    line,
+                    label,
+                })
+            }
             Tok::For => {
                 self.advance();
                 let first = self.expect_ident()?;
@@ -573,6 +616,7 @@ impl Parser {
                 init,
                 line,
                 kind,
+                hint: hint.clone(),
             });
         }
         if matches!(kind, LetKind::Plain) && self.check(&Tok::LBrace) {
@@ -591,6 +635,7 @@ impl Parser {
                 init,
                 line,
                 kind,
+                hint: hint.clone(),
             });
         }
         let name = self.expect_ident()?;
@@ -605,6 +650,7 @@ impl Parser {
             init,
             line,
             kind,
+            hint,
         })
     }
 
@@ -767,7 +813,7 @@ impl Parser {
     }
 
     fn parse_expr_inner(&mut self) -> Result<Expr, String> {
-        let cond = self.parse_range()?;
+        let cond = self.parse_pipe()?;
         if self.eat(&Tok::Question) {
             let line = self.line();
             let then_expr = self.parse_expr()?;
@@ -783,13 +829,44 @@ impl Parser {
         Ok(cond)
     }
 
+    /// Pipe operator: `x |> f` -> `f(x)`, `x |> f(a, b)` -> `f(x, a, b)`.
+    /// Pure AST desugaring — zero runtime/backend changes required.
+    fn parse_pipe(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_range()?;
+        while !self.no_pipe && self.check(&Tok::PipeArrow) {
+            let line = self.line();
+            self.advance();
+            let rhs = self.parse_range()?;
+            left = match rhs {
+                Expr::Call {
+                    callee,
+                    mut args,
+                    line: cl,
+                } => {
+                    args.insert(0, left);
+                    Expr::Call {
+                        callee,
+                        args,
+                        line: cl,
+                    }
+                }
+                callee => Expr::Call {
+                    callee: Box::new(callee),
+                    args: vec![left],
+                    line,
+                },
+            };
+        }
+        Ok(left)
+    }
+
     fn parse_range(&mut self) -> Result<Expr, String> {
-        let left = self.parse_or()?;
+        let left = self.parse_coalesce()?;
         if self.check(&Tok::DotDot) || self.check(&Tok::DotDotEq) {
             let line = self.line();
             let inclusive = self.check(&Tok::DotDotEq);
             self.advance();
-            let right = self.parse_or()?;
+            let right = self.parse_coalesce()?;
             // The end bound keeps the `..=` flag: the compiler reproduces the
             // old `a..(b + 1)` bytecode and the formatter prints the original
             // operator instead of a rewritten `+ 1`.
@@ -802,6 +879,22 @@ impl Parser {
         } else {
             Ok(left)
         }
+    }
+
+    fn parse_coalesce(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_or()?;
+        while self.check(&Tok::QuestionQuestion) {
+            let line = self.line();
+            self.advance();
+            let right = self.parse_or()?;
+            left = Expr::Binary {
+                op: BinOp::Coalesce,
+                left: Box::new(left),
+                right: Box::new(right),
+                line,
+            };
+        }
+        Ok(left)
     }
 
     fn parse_or(&mut self) -> Result<Expr, String> {
@@ -1079,6 +1172,19 @@ impl Parser {
                     index: Box::new(Expr::Str(field)),
                     line,
                 };
+            } else if self.eat(&Tok::QuestionDot) {
+                let index = if self.eat(&Tok::LBracket) {
+                    let idx = self.parse_expr()?;
+                    self.expect(&Tok::RBracket, "']'")?;
+                    idx
+                } else {
+                    Expr::Str(self.expect_ident()?)
+                };
+                e = Expr::OptIndex {
+                    target: Box::new(e),
+                    index: Box::new(index),
+                    line,
+                };
             } else {
                 break;
             }
@@ -1168,11 +1274,16 @@ impl Parser {
             value: Some(Expr::MapLit(pairs, line)),
             line,
         });
+        let param_names: Vec<String> = fields.iter().map(|(f, _)| f.clone()).collect();
         Ok(Stmt::Fn {
             name,
-            params: fields.into_iter().map(|(f, _)| f).collect(),
+            params: param_names.clone(),
             body,
             line,
+            hints: FnHints {
+                params: vec![None; param_names.len()],
+                ret: None,
+            },
         })
     }
 

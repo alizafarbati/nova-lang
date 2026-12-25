@@ -49,7 +49,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     match rel {
         0 => b_path_join(&args),
         1 => b_basename(&args),
@@ -86,7 +91,7 @@ fn need_str(name: &str, v: &Value) -> Result<String, String> {
 /// Render a path with the platform separator (`\` on Windows).
 fn display_path(p: &Path) -> String {
     let s = p.to_string_lossy();
-    if cfg!(windows) {
+    if cfg!(windows) && s.contains('/') {
         s.replace('/', "\\")
     } else {
         s.into_owned()
@@ -179,9 +184,7 @@ fn b_path_normalize(args: &[Value]) -> Result<Value, String> {
 
 fn b_path_absolute(args: &[Value]) -> Result<Value, String> {
     arity("path_absolute", args, 1)?;
-    if !crate::capabilities::fs_allowed() {
-        return Err("path_absolute: io: disabled by NOVA_SANDBOX".to_string());
-    }
+    crate::capabilities::check(crate::capabilities::Perm::FsRead, "path_absolute")?;
     let p = need_str("path_absolute", &args[0])?;
     let cwd = std::env::current_dir()
         .map_err(|e| format!("path_absolute: cannot read current directory: {}", e))?;

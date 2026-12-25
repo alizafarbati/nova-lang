@@ -592,6 +592,136 @@ static REGISTRY: &[Entry] = &[
             "Fix: check the usage line for the subcommand (`nova help`) and pass valid arguments."
         ),
     },
+    Entry {
+        code: "E0800",
+        title: "type mismatch",
+        hint: "Change the value or the annotation so the types match.",
+        explain: concat!(
+            "A value does not satisfy a declared (hard) type.\n", "\n",
+            "Cause: a `let x: T = ...` or `const x: T = ...` initializer, an `x = v` reassignment of a hard binding, or a compile-time check produced a value whose type is not assignable to the annotation.\n", "\n",
+            "Fix: convert the value (`int()`, `str()`, `float()`), or change/remove the annotation."
+        ),
+    },
+    Entry {
+        code: "E0801",
+        title: "argument type mismatch",
+        hint: "Pass an argument of the declared type, or relax the parameter hint.",
+        explain: concat!(
+            "A call passed an argument whose type is not compatible with the declared parameter type.\n", "\n",
+            "Cause: wrong value type at the call site (user function, function value or builtin signature).\n", "\n",
+            "Fix: pass a compatible value or relax the parameter hint."
+        ),
+    },
+    Entry {
+        code: "E0802",
+        title: "return type mismatch",
+        hint: "Return the declared type on every path, or update the return hint.",
+        explain: concat!(
+            "A return statement (or falling off the end of the function) disagrees with the declared return type.\n", "\n",
+            "Cause: returned value type differs from `-> T`, or not every path returns a `T`.\n", "\n",
+            "Fix: return the declared type on every path or update the `-> T` hint."
+        ),
+    },
+    Entry {
+        code: "E0803",
+        title: "invalid operands",
+        hint: "Use operands the operator accepts.",
+        explain: concat!(
+            "An operator was applied to operand types it does not accept.\n", "\n",
+            "Cause: e.g. `int - string`, bitwise operators on non-ints, ordering comparisons across unrelated types, indexing with a non-int key for arrays.\n", "\n",
+            "Fix: convert operands or use the right operator (`+` concatenates when either side is a string)."
+        ),
+    },
+    Entry {
+        code: "E0804",
+        title: "value is not indexable",
+        hint: "Only arrays, strings, ranges and maps can be indexed.",
+        explain: concat!(
+            "Indexing was applied to a value that cannot be indexed.\n", "\n",
+            "Cause: `x[i]` where `x` is e.g. `int`, `bool` or `nil`.\n", "\n",
+            "Fix: index only arrays, strings, ranges or maps."
+        ),
+    },
+    Entry {
+        code: "E0805",
+        title: "wrong number of arguments",
+        hint: "Pass the number of arguments the function or builtin expects.",
+        explain: concat!(
+            "A call passed a different number of arguments than the callee accepts.\n", "\n",
+            "Cause: too few or too many arguments in a call to a function or a documented builtin.\n", "\n",
+            "Fix: match the declared parameter list."
+        ),
+    },
+    Entry {
+        code: "E0806",
+        title: "value is not callable",
+        hint: "Call a function value instead of a non-callable value.",
+        explain: concat!(
+            "The callee expression is not a function.\n", "\n",
+            "Cause: calling a value with a known non-function type (e.g. `(1)(2)` or a callback argument that is an `int`).\n", "\n",
+            "Fix: call a function or lambda, or check the value with `type()`."
+        ),
+    },
+    Entry {
+        code: "E0807",
+        title: "value is not iterable",
+        hint: "Iterate over an array, string, range or map.",
+        explain: concat!(
+            "A `for` loop or higher-order function was applied to a value that cannot be iterated.\n", "\n",
+            "Cause: iterating over `int`, `bool`, `nil`, or a function.\n", "\n",
+            "Fix: iterate over arrays, strings, ranges or maps."
+        ),
+    },
+    Entry {
+        code: "E0808",
+        title: "invalid field access",
+        hint: "Access fields on a map (structs are maps).",
+        explain: concat!(
+            "A field access `.name` (string index sugar) was applied to a value that is not a map.\n", "\n",
+            "Cause: `x.field` where `x` has a known non-map type.\n", "\n",
+            "Fix: access fields on maps / struct values only."
+        ),
+    },
+    Entry {
+        code: "E0809",
+        title: "map key type mismatch",
+        hint: "Use a key of the type the map declares, or widen the map type.",
+        explain: concat!(
+            "A map was indexed with a key of the wrong type.\n", "\n",
+            "Cause: e.g. `map<string, int>` indexed with an `int`.\n", "\n",
+            "Fix: use a key of the declared key type or annotate the map as `map`."
+        ),
+    },
+    Entry {
+        code: "E0810",
+        title: "missing type annotation",
+        hint: "Add a type hint (`name: TYPE` / `-> TYPE`) or use gradual mode.",
+        explain: concat!(
+            "Strict mode requires annotations on function parameters and return types.\n", "\n",
+            "Cause: a `fn` parameter or `-> T` return hint is missing while `--typecheck=strict` (or `NOVA_TYPECHECK=strict`) is active.\n", "\n",
+            "Fix: annotate the parameter or return type, or switch to gradual mode."
+        ),
+    },
+    Entry {
+        code: "E0811",
+        title: "inferred type conflict",
+        hint: "Keep assignments consistent, or annotate the binding to make it hard.",
+        explain: concat!(
+            "Strict mode found a value that conflicts with an inferred (soft) type.\n", "\n",
+            "Cause: a variable inferred as one type is later assigned a value of an incompatible type.\n", "\n",
+            "Fix: keep the types consistent or annotate the binding so the mismatch becomes a normal E0800."
+        ),
+    },
+    Entry {
+        code: "E0812",
+        title: "undefined variable",
+        hint: "Declare the variable before using it (or use gradual mode).",
+        explain: concat!(
+            "Strict mode found a name that is not declared anywhere.\n", "\n",
+            "Cause: a variable or function name used in an expression that is not a local, global, function or builtin.\n", "\n",
+            "Fix: declare the name, import it, or use gradual mode."
+        ),
+    },
 ];
 
 /// Fallback code for messages no rule recognizes (runtime error).
@@ -613,6 +743,23 @@ macro_rules! rules {
 /// Ordered matching rules, most specific first. The first rule whose
 /// fragments all occur in the message decides the code.
 static RULES: &[Rule] = rules![
+    // 0. Static type checker diagnostics (E08xx): specific messages first.
+    ["missing type annotation"] => "E0810",
+    ["inferred as"] => "E0811",
+    ["argument(s) but got"] => "E0805",
+    ["argument ", " expects "] => "E0801",
+    ["return type mismatch"] => "E0802",
+    ["can complete without returning"] => "E0802",
+    ["map key type mismatch"] => "E0809",
+    ["undefined variable", "(not declared)"] => "E0812",
+    ["type mismatch"] => "E0800",
+    ["cannot assign value of type"] => "E0800",
+    ["cannot access field"] => "E0808",
+    ["cannot index value of type"] => "E0804",
+    ["cannot iterate over value of type"] => "E0807",
+    ["value of type", "is not callable"] => "E0806",
+    ["operator '"] => "E0803",
+    ["cannot index"] => "E0803",
     // 1. Bytecode loading and internal invariants.
     ["corrupt bytecode"] => "E0500",
     ["checksum mismatch"] => "E0500",
@@ -748,6 +895,133 @@ pub fn explain(code: &str) -> Option<&'static str> {
         .map(|entry| entry.explain)
 }
 
+
+/// Classify a diagnostic into one of the agent-runtime result kinds:
+/// `compile_error`, `type_error`, `runtime_error`, `permission_error`,
+/// `limit_error`, `timeout_error`, or `internal_error`.
+/// (`"success"` is emitted on `ok: true` envelopes.)
+pub fn kind_for(code: &str, message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("disabled by nova_sandbox")
+        || lower.contains("permission denied")
+        || lower.contains("outside the workspace root")
+        || lower.contains("io: disabled")
+        || lower.contains("net: disabled")
+        || lower.contains("process: disabled")
+        || lower.contains("threads: disabled")
+    {
+        return "permission_error";
+    }
+    if lower.contains("time limit exceeded") || lower.contains("timed out") {
+        return "timeout_error";
+    }
+    if lower.contains("operation limit exceeded")
+        || lower.contains("op limit exceeded")
+        || lower.contains("instruction limit")
+        || lower.contains("call depth exceeded")
+        || lower.contains("operand stack overflow")
+        || lower.contains("handler stack overflow")
+        || lower.contains("limit exceeded")
+        || lower.contains("source exceeds maximum size")
+    {
+        return "limit_error";
+    }
+    if code == "E0500" || lower.contains("internal:") || lower.contains("internal error") || lower.contains("panicked") {
+        return "internal_error";
+    }
+    if code.starts_with("E08") {
+        return "type_error";
+    }
+    if code == "E0201" && lower.starts_with("runtime error") {
+        return "runtime_error";
+    }
+    if code.starts_with("E00") || code.starts_with("E01") || code.starts_with("E02") {
+        return "compile_error";
+    }
+    "runtime_error"
+}
+
+/// Extract a 1-based source line number from common Nova diagnostic formats
+/// (`line N`, `at line N`).
+pub fn extract_line(message: &str) -> Option<u32> {
+    let lower = message.to_ascii_lowercase();
+    let mut search = lower.as_str();
+    while let Some(pos) = search.find("line ") {
+        let rest = &search[pos + 5..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<u32>() {
+            if n > 0 {
+                return Some(n);
+            }
+        }
+        search = &rest[digits.len()..];
+    }
+    None
+}
+
+/// Extract a 1-based source column number when present (`col N`, `column N`).
+pub fn extract_column(message: &str) -> Option<u32> {
+    let lower = message.to_ascii_lowercase();
+    for marker in ["column ", "col "] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &lower[pos + marker.len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(n) = digits.parse::<u32>() {
+                if n > 0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Render a rich single-line JSON diagnostic record for agent runtimes:
+///
+/// ```text
+/// {"code":"...","kind":"...","message":"...","file":...,"line":...,"column":...,"hint":"...","suggestion":"..."}
+/// ```
+///
+/// Preserves `code`, `message`, and `hint` for compatibility with [`error_json`]
+/// while adding `kind`, `file`, `line`, `column`, and `suggestion`.
+pub fn error_json_rich(message: &str, file: Option<&str>) -> String {
+    let code = code_for(message);
+    let kind = kind_for(code, message);
+    let hint = hint_for(code);
+    let mut out = String::with_capacity(message.len() + 180);
+    out.push_str("{\"code\":\"");
+    out.push_str(code);
+    out.push_str("\",\"kind\":\"");
+    out.push_str(kind);
+    out.push_str("\",\"message\":\"");
+    escape_json_into(&mut out, message);
+    out.push_str("\",\"file\":");
+    match file {
+        Some(f) => {
+            out.push('"');
+            escape_json_into(&mut out, f);
+            out.push('"');
+        }
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"line\":");
+    match extract_line(message) {
+        Some(n) => out.push_str(&n.to_string()),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"column\":");
+    match extract_column(message) {
+        Some(n) => out.push_str(&n.to_string()),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"hint\":\"");
+    escape_json_into(&mut out, hint);
+    out.push_str("\",\"suggestion\":\"");
+    escape_json_into(&mut out, hint);
+    out.push_str("\"}");
+    out
+}
+
 /// Render a one-line machine-readable record for an error message:
 ///
 /// ```text
@@ -758,6 +1032,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
 /// backslashes, `\n`, `\r`, `\t`, `\b`, `\f`, other control chars as
 /// `\u00XX`), and no newline is ever emitted - the result is safe to put on
 /// one log line or to parse as JSON.
+#[allow(dead_code)]
 pub fn error_json(message: &str) -> String {
     let code = code_for(message);
     let mut out = String::with_capacity(message.len() + 96);
@@ -938,6 +1213,55 @@ mod tests {
         ("unknown flag '--nope'", "E0700"),
         ("--filter requires a value", "E0700"),
         ("target 'nope' does not exist", "E0700"),
+        // static type checker (E08xx)
+        ("line 1: type mismatch: expected int, found string", "E0800"),
+        (
+            "line 2: cannot assign value of type string to 'x': expected int",
+            "E0800",
+        ),
+        ("line 1: argument 1 of 'add' expects int, found string", "E0801"),
+        (
+            "line 1: return type mismatch: expected int, found string",
+            "E0802",
+        ),
+        (
+            "line 1: function 'f' can complete without returning int",
+            "E0802",
+        ),
+        (
+            "line 1: operator '+' cannot be applied to int and string",
+            "E0803",
+        ),
+        (
+            "line 1: unary operator '-' cannot be applied to bool",
+            "E0803",
+        ),
+        ("line 1: cannot index int with string", "E0803"),
+        ("line 1: cannot index value of type nil", "E0804"),
+        ("line 1: 'add' expects 2 argument(s) but got 1", "E0805"),
+        ("line 1: value of type int is not callable", "E0806"),
+        ("line 1: cannot iterate over value of type int", "E0807"),
+        (
+            "line 1: cannot access field 'x' on value of type int",
+            "E0808",
+        ),
+        (
+            "line 1: map key type mismatch: expected string, found int",
+            "E0809",
+        ),
+        (
+            "line 1: missing type annotation for parameter 'x' of 'f'",
+            "E0810",
+        ),
+        (
+            "line 1: missing type annotation for return type of 'f'",
+            "E0810",
+        ),
+        (
+            "line 1: type mismatch: 'x' inferred as int, found string",
+            "E0811",
+        ),
+        ("line 1: undefined variable 'nope' (not declared)", "E0812"),
     ];
 
     #[test]
@@ -1052,5 +1376,49 @@ mod tests {
         assert_eq!(field("code"), "E0001");
         assert_eq!(field("message"), message);
         assert_eq!(field("hint"), hint_for("E0001"));
+    }
+
+    #[test]
+    fn kind_for_distinguishes_all_error_categories() {
+        assert_eq!(kind_for(code_for("line 1: unexpected token Semi"), "line 1: unexpected token Semi"), "compile_error");
+        assert_eq!(kind_for(code_for("line 2: type mismatch: expected int, found string"), "line 2: type mismatch: expected int, found string"), "type_error");
+        assert_eq!(kind_for(code_for("runtime error in <main> at line 1: division by zero"), "runtime error in <main> at line 1: division by zero"), "runtime_error");
+        assert_eq!(kind_for(code_for("runtime error in <main> at line 1: undefined variable 'x'"), "runtime error in <main> at line 1: undefined variable 'x'"), "runtime_error");
+        assert_eq!(kind_for(code_for("write_file: io: disabled by NOVA_SANDBOX"), "write_file: io: disabled by NOVA_SANDBOX"), "permission_error");
+        assert_eq!(kind_for(code_for("thread_run: threads: disabled by NOVA_SANDBOX (threads.create)"), "thread_run: threads: disabled by NOVA_SANDBOX (threads.create)"), "permission_error");
+        assert_eq!(kind_for(code_for("op limit exceeded (1000)"), "op limit exceeded (1000)"), "limit_error");
+        assert_eq!(kind_for(code_for("time limit exceeded (150 ms)"), "time limit exceeded (150 ms)"), "timeout_error");
+        assert_eq!(kind_for(code_for("internal: bad invariant"), "internal: bad invariant"), "internal_error");
+    }
+
+    #[test]
+    fn extract_line_and_column_parse_diagnostics() {
+        assert_eq!(extract_line("line 12: unexpected token"), Some(12));
+        assert_eq!(extract_line("runtime error in <main> at line 7: boom"), Some(7));
+        assert_eq!(extract_line("no position here"), None);
+        assert_eq!(extract_column("line 3, column 9: bad token"), Some(9));
+        assert_eq!(extract_column("line 3 col 4: bad token"), Some(4));
+        assert_eq!(extract_column("line 3: bad token"), None);
+    }
+
+    #[test]
+    fn error_json_rich_emits_structured_fields() {
+        let out = error_json_rich("line 4, col 2: type mismatch: expected int, found string", Some("a.nova"));
+        assert!(!out.contains('\n'));
+        let parsed = crate::builtins_json::call(0, vec![Value::Str(Rc::new(out.clone()))]).unwrap();
+        let m = parsed.as_map().unwrap();
+        let get = |k: &str| {
+            m.borrow()
+                .iter()
+                .find(|(kk, _)| kk.as_str_ref() == Some(k))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("code").unwrap().as_str_ref(), Some("E0800"));
+        assert_eq!(get("kind").unwrap().as_str_ref(), Some("type_error"));
+        assert_eq!(get("file").unwrap().as_str_ref(), Some("a.nova"));
+        assert_eq!(get("line").unwrap().as_int(), Some(4));
+        assert_eq!(get("column").unwrap().as_int(), Some(2));
+        assert!(get("suggestion").unwrap().as_str_ref().unwrap().len() > 0);
+        assert!(get("hint").unwrap().as_str_ref().unwrap().len() > 0);
     }
 }

@@ -142,14 +142,20 @@ fn collect_global_consts(stmts: &[Stmt], out: &mut HashSet<String>) {
                     collect_global_consts(e, out);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
                 collect_global_consts(body, out);
             }
             Stmt::Try {
-                body, catch_body, ..
+                body,
+                catch_body,
+                finally_body,
+                ..
             } => {
                 collect_global_consts(body, out);
                 collect_global_consts(catch_body, out);
+                if let Some(f) = finally_body {
+                    collect_global_consts(f, out);
+                }
             }
             Stmt::Block(b) => collect_global_consts(b, out),
             _ => {}
@@ -164,6 +170,7 @@ fn collect_fn_stmt(s: &Stmt, out: &mut Vec<FnDef>) -> Result<(), String> {
             params,
             body,
             line,
+            ..
         } => {
             if out.iter().any(|f| &f.name == name) {
                 return Err(format!("line {}: duplicate function '{}'", line, name));
@@ -183,12 +190,19 @@ fn collect_fn_stmt(s: &Stmt, out: &mut Vec<FnDef>) -> Result<(), String> {
             }
         }
         Stmt::While { body, .. } => collect_fns(body, out)?,
+        Stmt::DoWhile { body, .. } => collect_fns(body, out)?,
         Stmt::For { body, .. } => collect_fns(body, out)?,
         Stmt::Try {
-            body, catch_body, ..
+            body,
+            catch_body,
+            finally_body,
+            ..
         } => {
             collect_fns(body, out)?;
             collect_fns(catch_body, out)?;
+            if let Some(f) = finally_body {
+                collect_fns(f, out)?;
+            }
         }
         Stmt::Block(b) => collect_fns(b, out)?,
         _ => {}
@@ -206,6 +220,8 @@ struct FnCompiler {
     in_lambda: bool,
     /// Number of lexically enclosing `try` handlers registered at runtime.
     handlers: usize,
+    /// Active `finally` blocks: `(outer_handler_depth, stmts)`.
+    finally_stack: Vec<(usize, Vec<Stmt>)>,
     /// Program-relative index of the first lambda chunk (chunks[chunk_base..]).
     chunk_base: usize,
     /// Lambda chunks shared by every FnCompiler in one program.
@@ -251,6 +267,7 @@ impl FnCompiler {
             in_function,
             in_lambda: false,
             handlers: 0,
+            finally_stack: Vec::new(),
             chunk_base,
             extras,
             const_globals: Rc::new(RefCell::new(HashSet::new())),
@@ -409,6 +426,34 @@ impl FnCompiler {
 
     fn end_scope(&mut self) {
         self.scopes.pop();
+    }
+
+    /// Pop handlers down to `target_h`, running any enclosing `finally` blocks
+    /// that lie at or above `target_h` (used by `break` and `continue`).
+    fn emit_finally_unwind(&mut self, target_h: usize, l: u32) -> Result<(), String> {
+        let saved_fins = self.finally_stack.clone();
+        let saved_h = self.handlers;
+        let mut cur_h = saved_h;
+        for i in (0..saved_fins.len()).rev() {
+            let (outer_h, ref fbody) = saved_fins[i];
+            if outer_h < target_h {
+                break;
+            }
+            while cur_h > outer_h {
+                self.emit(Op::EndTry, l);
+                cur_h -= 1;
+            }
+            self.finally_stack = saved_fins[..i].to_vec();
+            self.handlers = outer_h;
+            self.compile_block(fbody)?;
+        }
+        while cur_h > target_h {
+            self.emit(Op::EndTry, l);
+            cur_h -= 1;
+        }
+        self.finally_stack = saved_fins;
+        self.handlers = saved_h;
+        Ok(())
     }
 
     fn finish(mut self) -> Chunk {
@@ -591,6 +636,7 @@ impl FnCompiler {
                 init,
                 line,
                 kind,
+                ..
             } => {
                 let l = *line as u32;
                 match kind {
@@ -749,18 +795,72 @@ impl FnCompiler {
                 }
                 self.end_scope();
             }
+            Stmt::DoWhile {
+                body,
+                cond,
+                line,
+                label,
+            } => {
+                let l = *line as u32;
+                let start = self.chunk.code.len();
+                self.loops.push(LoopCtx {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_ip: None,
+                    label: label.clone(),
+                    handlers: self.handlers,
+                });
+                self.compile_block(body)?;
+                let cont_ip = self.chunk.code.len();
+                let mut ctx = self.loops.pop().unwrap();
+                for c in ctx.continues.drain(..) {
+                    self.patch(c, cont_ip);
+                }
+                self.expr(cond, *line)?;
+                self.emit(Op::JumpIfTrue(start as u32), l);
+                let end = self.chunk.code.len();
+                for b in ctx.breaks {
+                    self.patch(b, end);
+                }
+            }
             Stmt::Return { value, line } => {
                 if !self.in_function {
                     return Err(format!("line {}: 'return' outside of a function", line));
                 }
                 let l = *line as u32;
-                match value {
-                    Some(e) => self.expr(e, *line)?,
-                    None => {
-                        self.emit(Op::Nil, l);
+                if self.finally_stack.is_empty() {
+                    match value {
+                        Some(e) => self.expr(e, *line)?,
+                        None => {
+                            self.emit(Op::Nil, l);
+                        }
                     }
+                    self.emit(Op::Return, l);
+                } else {
+                    let ret_t = self.alloc_temp();
+                    match value {
+                        Some(e) => self.expr(e, *line)?,
+                        None => {
+                            self.emit(Op::Nil, l);
+                        }
+                    }
+                    self.emit(Op::SetLocal(ret_t), l);
+                    let saved_fins = std::mem::take(&mut self.finally_stack);
+                    let saved_h = self.handlers;
+                    for i in (0..saved_fins.len()).rev() {
+                        let (outer_h, ref fbody) = saved_fins[i];
+                        while self.handlers > outer_h {
+                            self.emit(Op::EndTry, l);
+                            self.handlers -= 1;
+                        }
+                        self.finally_stack = saved_fins[..i].to_vec();
+                        self.compile_block(fbody)?;
+                    }
+                    self.finally_stack = saved_fins;
+                    self.handlers = saved_h;
+                    self.emit(Op::GetLocal(ret_t), l);
+                    self.emit(Op::Return, l);
                 }
-                self.emit(Op::Return, l);
             }
             Stmt::Break { line, label } => {
                 let l = *line as u32;
@@ -777,9 +877,7 @@ impl FnCompiler {
                     }
                 };
                 let hdepth = self.loops[idx].handlers;
-                for _ in hdepth..self.handlers {
-                    self.emit(Op::EndTry, l);
-                }
+                self.emit_finally_unwind(hdepth, l)?;
                 let j = self.emit(Op::Jump(0), l);
                 self.loops[idx].breaks.push(j);
             }
@@ -798,9 +896,7 @@ impl FnCompiler {
                     }
                 };
                 let hdepth = self.loops[idx].handlers;
-                for _ in hdepth..self.handlers {
-                    self.emit(Op::EndTry, l);
-                }
+                self.emit_finally_unwind(hdepth, l)?;
                 match self.loops[idx].continue_ip {
                     Some(t) => {
                         self.emit(Op::Jump(t as u32), l);
@@ -820,26 +916,61 @@ impl FnCompiler {
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
                 line,
             } => {
                 let l = *line as u32;
-                let try_ip = self.emit(Op::Try(0), l);
-                self.handlers += 1;
-                self.compile_block(body)?;
-                self.handlers -= 1;
-                self.emit(Op::EndTry, l);
-                let jend = self.emit(Op::Jump(0), l);
-                // Catch entry: the VM unwinds here with the message string
-                // pushed on the operand stack.
-                let catch_ip = self.chunk.code.len();
-                self.patch(try_ip, catch_ip);
-                self.begin_scope();
-                let slot = self.declare_local(catch_name);
-                self.emit(Op::SetLocal(slot), l);
-                self.compile_stmts(catch_body)?;
-                self.end_scope();
-                let end = self.chunk.code.len();
-                self.patch(jend, end);
+                if let Some(fin) = finally_body {
+                    let outer_h = self.handlers;
+                    let fin_try_ip = self.emit(Op::Try(0), l);
+                    self.handlers += 1;
+                    self.finally_stack.push((outer_h, fin.clone()));
+                    let try_ip = self.emit(Op::Try(0), l);
+                    self.handlers += 1;
+                    self.compile_block(body)?;
+                    self.handlers -= 1;
+                    self.emit(Op::EndTry, l);
+                    let j_after_catch = self.emit(Op::Jump(0), l);
+                    let catch_ip = self.chunk.code.len();
+                    self.patch(try_ip, catch_ip);
+                    self.begin_scope();
+                    let slot = self.declare_local(catch_name);
+                    self.emit(Op::SetLocal(slot), l);
+                    self.compile_stmts(catch_body)?;
+                    self.end_scope();
+                    let fin_normal_ip = self.chunk.code.len();
+                    self.patch(j_after_catch, fin_normal_ip);
+                    self.handlers -= 1;
+                    self.emit(Op::EndTry, l);
+                    self.finally_stack.pop();
+                    self.compile_block(fin)?;
+                    let jend = self.emit(Op::Jump(0), l);
+                    let fin_err_ip = self.chunk.code.len();
+                    self.patch(fin_try_ip, fin_err_ip);
+                    let err_t = self.alloc_temp();
+                    self.emit(Op::SetLocal(err_t), l);
+                    self.compile_block(fin)?;
+                    self.emit(Op::GetLocal(err_t), l);
+                    self.emit(Op::Throw, l);
+                    let end = self.chunk.code.len();
+                    self.patch(jend, end);
+                } else {
+                    let try_ip = self.emit(Op::Try(0), l);
+                    self.handlers += 1;
+                    self.compile_block(body)?;
+                    self.handlers -= 1;
+                    self.emit(Op::EndTry, l);
+                    let jend = self.emit(Op::Jump(0), l);
+                    let catch_ip = self.chunk.code.len();
+                    self.patch(try_ip, catch_ip);
+                    self.begin_scope();
+                    let slot = self.declare_local(catch_name);
+                    self.emit(Op::SetLocal(slot), l);
+                    self.compile_stmts(catch_body)?;
+                    self.end_scope();
+                    let end = self.chunk.code.len();
+                    self.patch(jend, end);
+                }
             }
             Stmt::Assign {
                 target,
@@ -1047,6 +1178,17 @@ impl FnCompiler {
                         let end = self.chunk.code.len();
                         self.patch(jend, end);
                     }
+                    BinOp::Coalesce => {
+                        self.expr(left, *line)?;
+                        self.emit(Op::Dup, l);
+                        self.emit(Op::Nil, l);
+                        self.emit(Op::Ne, l);
+                        let jdone = self.emit(Op::JumpIfTrue(0), l);
+                        self.emit(Op::Pop, l);
+                        self.expr(right, *line)?;
+                        let end = self.chunk.code.len();
+                        self.patch(jdone, end);
+                    }
                     BinOp::Pow => {
                         // desugar to a call of the global `pow` builtin
                         let g = self.global_idx("pow");
@@ -1062,6 +1204,29 @@ impl FnCompiler {
                         self.emit(opc, l);
                     }
                 }
+            }
+            Expr::OptIndex {
+                target,
+                index,
+                line,
+            } => {
+                let l = *line as u32;
+                let ts = self.alloc_temp();
+                self.expr(target, *line)?;
+                self.emit(Op::SetLocal(ts), l);
+                self.emit(Op::GetLocal(ts), l);
+                self.emit(Op::Nil, l);
+                self.emit(Op::Eq, l);
+                let jnil = self.emit(Op::JumpIfTrue(0), l);
+                self.emit(Op::GetLocal(ts), l);
+                self.expr(index, *line)?;
+                self.emit(Op::GetIndex, l);
+                let jend = self.emit(Op::Jump(0), l);
+                let nil_ip = self.chunk.code.len();
+                self.patch(jnil, nil_ip);
+                self.emit(Op::Nil, l);
+                let end = self.chunk.code.len();
+                self.patch(jend, end);
             }
             Expr::Ternary {
                 cond,
@@ -1399,7 +1564,7 @@ fn binop_op(op: BinOp) -> Op {
         BinOp::BitAnd => Op::BitAnd,
         BinOp::Shl => Op::Shl,
         BinOp::Shr => Op::Shr,
-        BinOp::And | BinOp::Or => unreachable!("short-circuit ops are compiled with jumps"),
+        BinOp::And | BinOp::Or | BinOp::Coalesce => unreachable!("short-circuit ops are compiled with jumps"),
         BinOp::Pow => unreachable!("pow compiles to a call"),
     }
 }
@@ -1412,6 +1577,11 @@ fn assign_binop(op: AssignOp) -> Op {
         AssignOp::Mul => Op::Mul,
         AssignOp::Div => Op::Div,
         AssignOp::Mod => Op::Mod,
+        AssignOp::BitAnd => Op::BitAnd,
+        AssignOp::BitOr => Op::BitOr,
+        AssignOp::BitXor => Op::BitXor,
+        AssignOp::Shl => Op::Shl,
+        AssignOp::Shr => Op::Shr,
         AssignOp::Pow => unreachable!("Pow is compiled to a pow call"),
     }
 }

@@ -478,25 +478,33 @@ fn round(chunk: &mut Chunk, stats: &mut OptStats) -> bool {
                     }
                 }
             }
-            // v3: `x + 0`, `x - 0`, `x * 1` when `x` is proven int. Int
-            // arithmetic is exact and wrapping, so the identity holds; the
-            // constant must be the immediately preceding push and the other
-            // operand's type must be proven by the abstract stack analysis.
-            Op::Add | Op::Sub | Op::Mul => {
+            // v3: `x + 0`, `x - 0`, `x * 1`, `x | 0`, `x ^ 0`, `x << 0`,
+            // `x >> 0`, `x & -1` when `x` is proven int, plus strength reduction
+            // `x * 2^k -> x << k` (exact for two's-complement wrapping i64).
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::BitAnd
+            | Op::BitOr
+            | Op::BitXor
+            | Op::Shl
+            | Op::Shr => {
                 if i > 0 && !targeted[i] && !targeted[i - 1] {
                     if let Some(Op::Const(k)) = code[i - 1] {
-                        let konst = chunk.consts.get(k as usize);
+                        let konst_int = chunk.consts.get(k as usize).and_then(|v| v.as_int());
                         let ident = match op {
-                            Op::Add | Op::Sub => konst.and_then(|v| v.as_int()) == Some(0),
-                            Op::Mul => konst.and_then(|v| v.as_int()) == Some(1),
+                            Op::Add | Op::Sub | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => {
+                                konst_int == Some(0)
+                            }
+                            Op::Mul => konst_int == Some(1),
+                            Op::BitAnd => konst_int == Some(-1),
                             _ => false,
                         };
                         let pushed_here = slot_type(&types, i, 0)
                             .map_or(false, |s| s.konst == Some((i - 1, k)));
-                        if ident
-                            && pushed_here
-                            && slot_type(&types, i, 1).map_or(false, |s| s.ty == Ty::Int)
-                        {
+                        let lhs_int =
+                            slot_type(&types, i, 1).map_or(false, |s| s.ty == Ty::Int);
+                        if ident && pushed_here && lhs_int {
                             code[i - 1] = None;
                             lines[i - 1] = None;
                             code[i] = None;
@@ -504,6 +512,19 @@ fn round(chunk: &mut Chunk, stats: &mut OptStats) -> bool {
                             stats.folded += 1;
                             changed = true;
                             continue;
+                        }
+                        if matches!(op, Op::Mul) && pushed_here && lhs_int {
+                            if let Some(v) = konst_int {
+                                if v > 1 && (v as u64).is_power_of_two() {
+                                    let shift = (v as u64).trailing_zeros() as i64;
+                                    let sk = intern_const(&mut chunk.consts, &Value::Int(shift));
+                                    code[i - 1] = Some(Op::Const(sk));
+                                    code[i] = Some(Op::Shl);
+                                    stats.folded += 1;
+                                    changed = true;
+                                    continue;
+                                }
+                            }
                         }
                     }
                 }
@@ -555,6 +576,11 @@ fn round(chunk: &mut Chunk, stats: &mut OptStats) -> bool {
         chunk.code = new_code;
         chunk.lines = new_lines;
         changed = true;
+    } else if changed {
+        // In-place rewrites (e.g. `Mul 2^k -> Shl k`) leave no holes, so write
+        // the rewritten stream back to `chunk` directly.
+        chunk.code = code.into_iter().map(|o| o.expect("no holes")).collect();
+        chunk.lines = lines.into_iter().map(|l| l.unwrap_or(0)).collect();
     }
 
     // ---- Phase 4: dead code elimination ------------------------------------
@@ -2410,6 +2436,51 @@ try {
             }
             assert_eq!(c.lines.len(), c.code.len());
         }
+    }
+
+    #[test]
+    fn bitwise_identities_and_mul_strength_reduction() {
+        let idents = [
+            (Op::BitOr, 0),
+            (Op::BitXor, 0),
+            (Op::Shl, 0),
+            (Op::Shr, 0),
+            (Op::BitAnd, -1),
+        ];
+        for (op, cst) in idents {
+            let mut c = make_chunk(
+                vec![Op::IterLen, Op::Const(0), op, Op::Return],
+                vec![Value::Int(cst)],
+            );
+            let s = optimize_chunk(&mut c);
+            assert_eq!(s.folded, 1, "{:?} {}: {:?}", op, cst, s);
+            assert_eq!(c.code.len(), 2, "{:?} {}: {:?}", op, cst, c.code);
+            assert!(matches!(c.code[0], Op::IterLen));
+            assert!(matches!(c.code[1], Op::Return));
+        }
+        // x * 8 -> x << 3 for proven int
+        let mut c = make_chunk(
+            vec![Op::IterLen, Op::Const(0), Op::Mul, Op::Return],
+            vec![Value::Int(8)],
+        );
+        let s = optimize_chunk(&mut c);
+        assert_eq!(s.folded, 1, "{:?}", s);
+        assert!(matches!(c.code[2], Op::Shl), "code: {:?}", c.code);
+        assert_eq!(
+            match c.code[1] {
+                Op::Const(k) => c.consts[k as usize].as_int(),
+                _ => None,
+            },
+            Some(3)
+        );
+        // Untyped Global * 8 is NOT turned into Shl (could be float/string).
+        let mut u = make_chunk(
+            vec![Op::GetGlobal(0), Op::Const(1), Op::Mul, Op::Return],
+            vec![Value::Str(Rc::new("x".into())), Value::Int(8)],
+        );
+        let su = optimize_chunk(&mut u);
+        assert_eq!(su.folded, 0, "{:?}", su);
+        assert!(matches!(u.code[2], Op::Mul));
     }
 
     #[test]

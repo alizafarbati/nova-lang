@@ -69,7 +69,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for map builtins by 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     match rel {
         0 => b_map(&args),
         1 => b_keys(&args),

@@ -73,7 +73,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for this module. `rel` is the 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     match rel {
         0 => b_platform(&args),
         1 => b_arch(&args),
@@ -246,11 +251,7 @@ fn b_pid(args: &[Value]) -> Result<Value, String> {
 /// sandboxed scripts (otherwise `env_all()` alone leaks every secret in the
 /// process environment).
 fn env_allowed(name: &str) -> Result<(), String> {
-    if crate::capabilities::fs_allowed() {
-        Ok(())
-    } else {
-        Err(format!("{}: io: disabled by NOVA_SANDBOX", name))
-    }
+    crate::capabilities::check(crate::capabilities::Perm::EnvRead, name)
 }
 
 // ---------------------------------------------------------------------------

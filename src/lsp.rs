@@ -811,10 +811,12 @@ fn stmt_has_import(stmt: &Stmt) -> bool {
             then.iter().any(stmt_has_import)
                 || els.as_ref().is_some_and(|e| e.iter().any(stmt_has_import))
         }
-        Stmt::While { body, .. } | Stmt::For { body, .. } => body.iter().any(stmt_has_import),
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => body.iter().any(stmt_has_import),
         Stmt::Fn { body, .. } | Stmt::Block(body) => body.iter().any(stmt_has_import),
-        Stmt::Try { body, catch_body, .. } => {
-            body.iter().any(stmt_has_import) || catch_body.iter().any(stmt_has_import)
+        Stmt::Try { body, catch_body, finally_body, .. } => {
+            body.iter().any(stmt_has_import)
+                || catch_body.iter().any(stmt_has_import)
+                || finally_body.as_ref().is_some_and(|f| f.iter().any(stmt_has_import))
         }
         _ => false,
     }
@@ -849,7 +851,7 @@ fn declare_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
                 }
             }
         }
-        Stmt::While { cond, body, .. } => {
+        Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
             declare_expr(cond, out);
             for s in body {
                 declare_stmt(s, out);
@@ -880,13 +882,18 @@ fn declare_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
         }
         Stmt::ExprStmt { expr, .. } => declare_expr(expr, out),
         Stmt::Throw { value, .. } => declare_expr(value, out),
-        Stmt::Try { body, catch_name, catch_body, .. } => {
+        Stmt::Try { body, catch_name, catch_body, finally_body, .. } => {
             out.insert(catch_name.clone());
             for s in body {
                 declare_stmt(s, out);
             }
             for s in catch_body {
                 declare_stmt(s, out);
+            }
+            if let Some(f) = finally_body {
+                for s in f {
+                    declare_stmt(s, out);
+                }
             }
         }
         Stmt::Block(stmts) => {
@@ -936,7 +943,7 @@ fn declare_expr(expr: &Expr, out: &mut HashSet<String>) {
                 declare_expr(a, out);
             }
         }
-        Expr::Index { target, index, .. } => {
+        Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             declare_expr(target, out);
             declare_expr(index, out);
         }
@@ -985,7 +992,7 @@ fn calls_stmt(stmt: &Stmt, out: &mut Vec<(String, usize)>) {
                 }
             }
         }
-        Stmt::While { cond, body, .. } => {
+        Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
             calls_expr(cond, out);
             for s in body {
                 calls_stmt(s, out);
@@ -1011,12 +1018,17 @@ fn calls_stmt(stmt: &Stmt, out: &mut Vec<(String, usize)>) {
         }
         Stmt::ExprStmt { expr, .. } => calls_expr(expr, out),
         Stmt::Throw { value, .. } => calls_expr(value, out),
-        Stmt::Try { body, catch_body, .. } => {
+        Stmt::Try { body, catch_body, finally_body, .. } => {
             for s in body {
                 calls_stmt(s, out);
             }
             for s in catch_body {
                 calls_stmt(s, out);
+            }
+            if let Some(f) = finally_body {
+                for s in f {
+                    calls_stmt(s, out);
+                }
             }
         }
         Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Import { .. } => {}
@@ -1040,7 +1052,7 @@ fn calls_expr(expr: &Expr, out: &mut Vec<(String, usize)>) {
             calls_expr(left, out);
             calls_expr(right, out);
         }
-        Expr::Index { target, index, .. } => {
+        Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             calls_expr(target, out);
             calls_expr(index, out);
         }

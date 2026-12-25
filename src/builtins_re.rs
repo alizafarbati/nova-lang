@@ -43,7 +43,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for regex builtins by 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     match rel {
         0 => b_re_match(&args),
         1 => b_re_find(&args),
@@ -483,6 +488,45 @@ fn compile_pattern(pattern: &str) -> Result<Prog, String> {
     Ok(Prog { insts: em.insts, ngroups })
 }
 
+struct ReScratch {
+    slots: Vec<Option<usize>>,
+    undo: Vec<(usize, Option<usize>)>,
+    stack: Vec<(usize, usize, usize)>,
+}
+
+impl ReScratch {
+    fn new() -> Self {
+        Self {
+            slots: Vec::with_capacity(20),
+            undo: Vec::with_capacity(64),
+            stack: Vec::with_capacity(64),
+        }
+    }
+}
+
+const MAX_RE_CACHE: usize = 64;
+
+thread_local! {
+    static RE_CACHE: RefCell<std::collections::HashMap<String, Rc<Prog>>> =
+        RefCell::new(std::collections::HashMap::new());
+    static RE_SCRATCH: RefCell<ReScratch> = RefCell::new(ReScratch::new());
+}
+
+fn compile_cached(pattern: &str) -> Result<Rc<Prog>, String> {
+    if let Some(p) = RE_CACHE.with(|c| c.borrow().get(pattern).cloned()) {
+        return Ok(p);
+    }
+    let compiled = Rc::new(compile_pattern(pattern)?);
+    RE_CACHE.with(|c| {
+        let mut m = c.borrow_mut();
+        if m.len() >= MAX_RE_CACHE {
+            m.clear();
+        }
+        m.insert(pattern.to_string(), compiled.clone());
+    });
+    Ok(compiled)
+}
+
 // ---------------------------------------------------------------------------
 // Backtracking matcher
 // ---------------------------------------------------------------------------
@@ -500,13 +544,24 @@ fn class_matches(items: &[ClassItem], c: char) -> bool {
     })
 }
 
-/// Execute the program anchored at `start`. Returns `Ok(Some((end, slots)))`,
-/// `Ok(None)` when there is no match from this start, or `Err` on step limit.
-fn exec(prog: &Prog, text: &[char], start: usize) -> Result<Option<(usize, Vec<Option<usize>>)>, String> {
-    let mut slots: Vec<Option<usize>> = vec![None; 2 * (prog.ngroups + 1)];
-    let mut undo: Vec<(usize, Option<usize>)> = Vec::new();
-    // (pc, pos, undo_len)
-    let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+/// Execute the program anchored at `start`, reusing `sc` buffers (zero heap
+/// allocations on repeated calls). On match returns `Ok(Some(end))` with
+/// capture groups populated in `sc.slots`.
+fn exec_into(prog: &Prog, text: &[char], start: usize, sc: &mut ReScratch) -> Result<Option<usize>, String> {
+    let need = 2 * (prog.ngroups + 1);
+    if sc.slots.len() < need {
+        sc.slots.resize(need, None);
+    } else {
+        for s in &mut sc.slots[..need] {
+            *s = None;
+        }
+    }
+    sc.undo.clear();
+    sc.stack.clear();
+    let slots = &mut sc.slots;
+    let undo = &mut sc.undo;
+    let stack = &mut sc.stack;
+    let insts = &prog.insts;
     let mut pc = 0usize;
     let mut pos = start;
     let mut steps: u64 = 0;
@@ -515,40 +570,19 @@ fn exec(prog: &Prog, text: &[char], start: usize) -> Result<Option<(usize, Vec<O
         if steps > STEP_LIMIT {
             return Err("re: pattern step limit exceeded".to_string());
         }
-        let fail = |stack: &mut Vec<(usize, usize, usize)>,
-                    undo: &mut Vec<(usize, Option<usize>)>,
-                    slots: &mut Vec<Option<usize>>,
-                    pc: &mut usize,
-                    pos: &mut usize|
-         -> bool {
-            match stack.pop() {
-                Some((p, q, u)) => {
-                    while undo.len() > u {
-                        let (i, old) = undo.pop().unwrap();
-                        slots[i] = old;
-                    }
-                    *pc = p;
-                    *pos = q;
-                    false
-                }
-                None => true,
-            }
-        };
-        match &prog.insts[pc] {
+        match &insts[pc] {
             Inst::Char(c) => {
                 if pos < text.len() && text[pos] == *c {
                     pos += 1;
                     pc += 1;
-                } else if fail(&mut stack, &mut undo, &mut slots, &mut pc, &mut pos) {
-                    return Ok(None);
+                    continue;
                 }
             }
             Inst::Any => {
                 if pos < text.len() && text[pos] != '\n' {
                     pos += 1;
                     pc += 1;
-                } else if fail(&mut stack, &mut undo, &mut slots, &mut pc, &mut pos) {
-                    return Ok(None);
+                    continue;
                 }
             }
             Inst::Class { neg, items } => {
@@ -559,51 +593,95 @@ fn exec(prog: &Prog, text: &[char], start: usize) -> Result<Option<(usize, Vec<O
                 if ok {
                     pos += 1;
                     pc += 1;
-                } else if fail(&mut stack, &mut undo, &mut slots, &mut pc, &mut pos) {
-                    return Ok(None);
+                    continue;
                 }
             }
             Inst::Start => {
                 if pos == 0 {
                     pc += 1;
-                } else if fail(&mut stack, &mut undo, &mut slots, &mut pc, &mut pos) {
-                    return Ok(None);
+                    continue;
                 }
             }
             Inst::End => {
                 if pos == text.len() {
                     pc += 1;
-                } else if fail(&mut stack, &mut undo, &mut slots, &mut pc, &mut pos) {
-                    return Ok(None);
+                    continue;
                 }
             }
             Inst::Save(i) => {
                 undo.push((*i, slots[*i]));
                 slots[*i] = Some(pos);
                 pc += 1;
+                continue;
             }
             Inst::Split(a, b) => {
                 stack.push((*b, pos, undo.len()));
                 pc = *a;
+                continue;
             }
             Inst::Jmp(a) => {
                 pc = *a;
+                continue;
             }
-            Inst::Match => return Ok(Some((pos, slots))),
+            Inst::Match => return Ok(Some(pos)),
+        }
+        match stack.pop() {
+            Some((p, q, u)) => {
+                while undo.len() > u {
+                    let (i, old) = undo.pop().unwrap();
+                    slots[i] = old;
+                }
+                pc = p;
+                pos = q;
+            }
+            None => return Ok(None),
         }
     }
 }
 
-/// Search for the first match at or after `from`.
-fn search(prog: &Prog, text: &[char], from: usize) -> Result<Option<(usize, usize, Vec<Option<usize>>)>, String> {
+/// Fast first-token prefilter for unanchored `search()`.
+#[inline]
+fn may_start_at(prog: &Prog, text: &[char], start: usize) -> bool {
+    match prog.insts.get(1) {
+        Some(Inst::Char(c)) => start < text.len() && text[start] == *c,
+        Some(Inst::Class { neg, items }) => {
+            if start >= text.len() {
+                return false;
+            }
+            let m = class_matches(items, text[start]);
+            if *neg { !m } else { m }
+        }
+        Some(Inst::Start) => start == 0,
+        _ => true,
+    }
+}
+
+/// Search for the first match at or after `from`, reusing `sc`.
+fn search_into(prog: &Prog, text: &[char], from: usize, sc: &mut ReScratch) -> Result<Option<(usize, usize)>, String> {
     let mut start = from;
     while start <= text.len() {
-        if let Some((end, slots)) = exec(prog, text, start)? {
-            return Ok(Some((start, end, slots)));
+        if may_start_at(prog, text, start) {
+            if let Some(end) = exec_into(prog, text, start, sc)? {
+                return Ok(Some((start, end)));
+            }
         }
         start += 1;
     }
     Ok(None)
+}
+
+/// Search for the first match at or after `from` (returns owned slots for callers needing groups).
+fn search(prog: &Prog, text: &[char], from: usize) -> Result<Option<(usize, usize, Vec<Option<usize>>)>, String> {
+    RE_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        match search_into(prog, text, from, &mut sc)? {
+            Some((s, e)) => {
+                let need = 2 * (prog.ngroups + 1);
+                Ok(Some((s, e, sc.slots[..need].to_vec())))
+            }
+            None => Ok(None),
+        }
+    })
 }
 
 fn slice(text: &[char], a: usize, b: usize) -> String {
@@ -635,26 +713,33 @@ fn arr_val(items: Vec<Value>) -> Value {
     Value::Array(Rc::new(RefCell::new(items)))
 }
 
-fn pat_text(name: &str, args: &[Value]) -> Result<(Prog, Vec<char>), String> {
+fn pat_text(name: &str, args: &[Value]) -> Result<(Rc<Prog>, Vec<char>), String> {
     let pat = str_arg(name, &args[0])?;
     let text = str_arg(name, &args[1])?;
-    let prog = compile_pattern(&pat)?;
+    let prog = compile_cached(&pat)?;
     Ok((prog, text.chars().collect()))
 }
 
 fn b_re_match(args: &[Value]) -> Result<Value, String> {
     arity("re_match", args, 2)?;
     let (prog, text) = pat_text("re_match", args)?;
-    Ok(Value::Bool(search(&prog, &text, 0)?.is_some()))
+    let matched = RE_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        Ok::<bool, String>(search_into(&prog, &text, 0, &mut sc)?.is_some())
+    })?;
+    Ok(Value::Bool(matched))
 }
 
 fn b_re_find(args: &[Value]) -> Result<Value, String> {
     arity("re_find", args, 2)?;
     let (prog, text) = pat_text("re_find", args)?;
-    match search(&prog, &text, 0)? {
-        Some((s, e, _)) => Ok(str_val(slice(&text, s, e))),
-        None => Ok(Value::Nil),
-    }
+    RE_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        match search_into(&prog, &text, 0, &mut sc)? {
+            Some((s, e)) => Ok(str_val(slice(&text, s, e))),
+            None => Ok(Value::Nil),
+        }
+    })
 }
 
 fn b_re_find_all(args: &[Value]) -> Result<Value, String> {
@@ -662,15 +747,19 @@ fn b_re_find_all(args: &[Value]) -> Result<Value, String> {
     let (prog, text) = pat_text("re_find_all", args)?;
     let mut out: Vec<Value> = Vec::new();
     let mut from = 0usize;
-    while from <= text.len() {
-        match search(&prog, &text, from)? {
-            Some((s, e, _)) => {
-                out.push(str_val(slice(&text, s, e)));
-                from = if e > s { e } else { s + 1 };
+    RE_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        while from <= text.len() {
+            match search_into(&prog, &text, from, &mut sc)? {
+                Some((s, e)) => {
+                    out.push(str_val(slice(&text, s, e)));
+                    from = if e > s { e } else { s + 1 };
+                }
+                None => break,
             }
-            None => break,
         }
-    }
+        Ok::<(), String>(())
+    })?;
     Ok(arr_val(out))
 }
 
@@ -707,25 +796,41 @@ fn b_re_replace(args: &[Value]) -> Result<Value, String> {
     arity("re_replace", args, 3)?;
     let (prog, text) = pat_text("re_replace", args)?;
     let rep = str_arg("re_replace", &args[2])?;
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut from = 0usize;
-    while from <= text.len() {
-        match search(&prog, &text, from)? {
-            Some((s, e, slots)) => {
-                out.push_str(&slice(&text, from, s));
-                out.push_str(&expand_replacement(&rep, &text, &slots));
-                from = if e > s { e } else {
-                    if s < text.len() {
-                        out.push(text[s]);
+    let has_dollar = rep.contains('$');
+    RE_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        while from <= text.len() {
+            match search_into(&prog, &text, from, &mut sc)? {
+                Some((s, e)) => {
+                    for &ch in &text[from..s] {
+                        out.push(ch);
                     }
-                    s + 1
-                };
+                    if has_dollar {
+                        let need = 2 * (prog.ngroups + 1);
+                        out.push_str(&expand_replacement(&rep, &text, &sc.slots[..need]));
+                    } else {
+                        out.push_str(&rep);
+                    }
+                    from = if e > s {
+                        e
+                    } else {
+                        if s < text.len() {
+                            out.push(text[s]);
+                        }
+                        s + 1
+                    };
+                }
+                None => break,
             }
-            None => break,
         }
-    }
+        Ok::<(), String>(())
+    })?;
     if from <= text.len() {
-        out.push_str(&slice(&text, from, text.len()));
+        for &ch in &text[from..] {
+            out.push(ch);
+        }
     }
     Ok(str_val(out))
 }

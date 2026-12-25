@@ -1163,6 +1163,10 @@ fn eval_expr(e: &Expr, ctx: &EvalCtx) -> Result<Value, String> {
                 let l = eval_expr(left, ctx)?;
                 return if l.truthy() { eval_expr(right, ctx) } else { Ok(l) };
             }
+            if *op == BinOp::Coalesce {
+                let l = eval_expr(left, ctx)?;
+                return if !l.is_nil() { Ok(l) } else { eval_expr(right, ctx) };
+            }
             if *op == BinOp::Or {
                 let l = eval_expr(left, ctx)?;
                 return if l.truthy() { Ok(l) } else { eval_expr(right, ctx) };
@@ -1170,6 +1174,14 @@ fn eval_expr(e: &Expr, ctx: &EvalCtx) -> Result<Value, String> {
             let a = eval_expr(left, ctx)?;
             let b = eval_expr(right, ctx)?;
             eval_binary(*op, a, b)
+        }
+        Expr::OptIndex { target, index, .. } => {
+            let t = eval_expr(target, ctx)?;
+            if t.is_nil() {
+                return Ok(Value::Nil);
+            }
+            let i = eval_expr(index, ctx)?;
+            eval_index(&t, &i)
         }
         Expr::Index { target, index, .. } => {
             let t = eval_expr(target, ctx)?;
@@ -1250,7 +1262,7 @@ fn eval_binary(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
             BinOp::Le => Value::Bool(x <= y),
             BinOp::Gt => Value::Bool(x > y),
             BinOp::Ge => Value::Bool(x >= y),
-            BinOp::And | BinOp::Or => {
+            BinOp::And | BinOp::Or | BinOp::Coalesce => {
                 return Err("internal: short-circuit handled by the caller".to_string())
             }
         };
@@ -1388,14 +1400,20 @@ fn collect_fn_params_stmts(stmts: &[Stmt], out: &mut HashMap<String, Vec<String>
                     collect_fn_params_stmts(e, out);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
                 collect_fn_params_stmts(body, out)
             }
             Stmt::Try {
-                body, catch_body, ..
+                body,
+                catch_body,
+                finally_body,
+                ..
             } => {
                 collect_fn_params_stmts(body, out);
                 collect_fn_params_stmts(catch_body, out);
+                if let Some(f) = finally_body {
+                    collect_fn_params_stmts(f, out);
+                }
             }
             Stmt::Block(b) => collect_fn_params_stmts(b, out),
             _ => {}

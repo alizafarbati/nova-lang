@@ -60,7 +60,12 @@ pub fn docs() -> &'static [BuiltinDoc] {
 }
 
 /// Dispatch for I/O builtins by 0-based index into `names()`.
+#[allow(dead_code)]
 pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(rel, &args)
+}
+
+pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
     match rel {
         0 => b_read_file(&args),
         1 => b_write_file(&args),
@@ -92,17 +97,17 @@ fn str_arg(name: &str, v: &Value) -> Result<Rc<String>, String> {
         .ok_or_else(|| format!("{} expects a string, got {}", name, v.type_name()))
 }
 
-fn fs_allowed(name: &str) -> Result<(), String> {
-    if crate::capabilities::fs_allowed() {
-        Ok(())
-    } else {
-        Err(format!("{}: io: disabled by NOVA_SANDBOX", name))
-    }
+fn fs_read_allowed(name: &str) -> Result<(), String> {
+    crate::capabilities::check(crate::capabilities::Perm::FsRead, name)
+}
+
+fn fs_write_allowed(name: &str) -> Result<(), String> {
+    crate::capabilities::check(crate::capabilities::Perm::FsWrite, name)
 }
 
 fn b_read_file(args: &[Value]) -> Result<Value, String> {
     arity("read_file", args, 1)?;
-    fs_allowed("read_file")?;
+    fs_read_allowed("read_file")?;
     let path = str_arg("read_file", &args[0])?;
     fs::read_to_string(path.as_str())
         .map(|s| Value::Str(Rc::new(s)))
@@ -111,7 +116,7 @@ fn b_read_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_write_file(args: &[Value]) -> Result<Value, String> {
     arity("write_file", args, 2)?;
-    fs_allowed("write_file")?;
+    fs_write_allowed("write_file")?;
     let path = str_arg("write_file", &args[0])?;
     let content = str_arg("write_file", &args[1])?;
     fs::write(path.as_str(), content.as_bytes())
@@ -121,7 +126,7 @@ fn b_write_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_append_file(args: &[Value]) -> Result<Value, String> {
     arity("append_file", args, 2)?;
-    fs_allowed("append_file")?;
+    fs_write_allowed("append_file")?;
     let path = str_arg("append_file", &args[0])?;
     let content = str_arg("append_file", &args[1])?;
     let mut f = fs::OpenOptions::new()
@@ -136,14 +141,14 @@ fn b_append_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_file_exists(args: &[Value]) -> Result<Value, String> {
     arity("file_exists", args, 1)?;
-    fs_allowed("file_exists")?;
+    fs_read_allowed("file_exists")?;
     let path = str_arg("file_exists", &args[0])?;
     Ok(Value::Bool(Path::new(path.as_str()).exists()))
 }
 
 fn b_remove_file(args: &[Value]) -> Result<Value, String> {
     arity("remove_file", args, 1)?;
-    fs_allowed("remove_file")?;
+    fs_write_allowed("remove_file")?;
     let path = str_arg("remove_file", &args[0])?;
     if !Path::new(path.as_str()).exists() {
         return Ok(Value::Bool(false));
@@ -155,7 +160,7 @@ fn b_remove_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_list_dir(args: &[Value]) -> Result<Value, String> {
     arity("list_dir", args, 1)?;
-    fs_allowed("list_dir")?;
+    fs_read_allowed("list_dir")?;
     let path = str_arg("list_dir", &args[0])?;
     let rd = fs::read_dir(path.as_str())
         .map_err(|e| format!("list_dir: cannot read '{}': {}", path, e))?;
@@ -225,14 +230,14 @@ fn b_exit(args: &[Value]) -> Result<Value, String> {
 
 fn b_cwd(args: &[Value]) -> Result<Value, String> {
     arity("cwd", args, 0)?;
-    fs_allowed("cwd")?;
+    fs_read_allowed("cwd")?;
     let dir = std::env::current_dir().map_err(|e| format!("cwd: {}", e))?;
     Ok(Value::Str(Rc::new(dir.to_string_lossy().into_owned())))
 }
 
 fn b_mkdir(args: &[Value]) -> Result<Value, String> {
     arity("mkdir", args, 1)?;
-    fs_allowed("mkdir")?;
+    fs_write_allowed("mkdir")?;
     let path = str_arg("mkdir", &args[0])?;
     fs::create_dir_all(path.as_str())
         .map_err(|e| format!("mkdir: cannot create '{}': {}", path, e))?;
@@ -241,7 +246,7 @@ fn b_mkdir(args: &[Value]) -> Result<Value, String> {
 
 fn b_temp_dir(args: &[Value]) -> Result<Value, String> {
     arity("temp_dir", args, 0)?;
-    fs_allowed("temp_dir")?;
+    fs_read_allowed("temp_dir")?;
     Ok(Value::Str(Rc::new(
         std::env::temp_dir().to_string_lossy().into_owned(),
     )))
@@ -361,7 +366,7 @@ mod tests {
             }
         }
         let _restore = Restore(crate::capabilities::get());
-        crate::capabilities::set(crate::capabilities::Caps { fs: false, net: true });
+        crate::capabilities::set(crate::capabilities::Caps { fs_read: false, fs_write: false, ..crate::capabilities::Caps::all() });
         assert_eq!(
             call(1, vec![s(&tmp("sandbox.txt")), s("x")]).unwrap_err(),
             "write_file: io: disabled by NOVA_SANDBOX"

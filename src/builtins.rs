@@ -164,136 +164,111 @@ pub fn docs() -> &'static [BuiltinDoc] {
 /// Dispatch is keyed off `NAMES` so id/name mapping can never drift out of
 /// order with the published name table.
 pub fn call(id: u8, args: Vec<Value>) -> Result<Value, String> {
+    call_slice(id, &args)
+}
+
+#[derive(Clone, Copy)]
+enum ExtMod {
+    Map, Encode, Json, Crypto, Mathx, Io, Re, Fmtx, Path, Time, System, Bits, Net, Misc, Http, Threads, Zip,
+}
+
+fn dispatch_table() -> &'static [(ExtMod, u8)] {
+    static TABLE: std::sync::OnceLock<Vec<(ExtMod, u8)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let groups: &[(ExtMod, usize)] = &[
+            (ExtMod::Map, crate::builtins_map::names().len()),
+            (ExtMod::Encode, crate::builtins_encode::names().len()),
+            (ExtMod::Json, crate::builtins_json::names().len()),
+            (ExtMod::Crypto, crate::builtins_crypto::names().len()),
+            (ExtMod::Mathx, crate::builtins_mathx::names().len()),
+            (ExtMod::Io, crate::builtins_io::names().len()),
+            (ExtMod::Re, crate::builtins_re::names().len()),
+            (ExtMod::Fmtx, crate::builtins_fmtx::names().len()),
+            (ExtMod::Path, crate::builtins_path::names().len()),
+            (ExtMod::Time, crate::builtins_time::names().len()),
+            (ExtMod::System, crate::builtins_system::names().len()),
+            (ExtMod::Bits, crate::builtins_bits::names().len()),
+            (ExtMod::Net, crate::builtins_net::names().len()),
+            (ExtMod::Misc, crate::builtins_misc::names().len()),
+            (ExtMod::Http, crate::builtins_http::names().len()),
+            (ExtMod::Threads, crate::builtins_threads::names().len()),
+            (ExtMod::Zip, crate::builtins_zip::names().len()),
+        ];
+        let total: usize = groups.iter().map(|(_, n)| *n).sum();
+        let mut out = Vec::with_capacity(total);
+        for &(m, n) in groups {
+            for r in 0..n {
+                out.push((m, r as u8));
+            }
+        }
+        out
+    })
+}
+
+/// Zero-allocation O(1) dispatch for builtin ids >= FIRST_ID.
+pub fn call_slice(id: u8, args: &[Value]) -> Result<Value, String> {
     let idx = match id.checked_sub(FIRST_ID) {
         Some(i) => i as usize,
         None => return Err(format!("unknown builtin id {}", id)),
     };
-    if idx >= NAMES.len() {
-        let mut rel = idx - NAMES.len();
-        let n = crate::builtins_map::names().len();
-        if rel < n {
-            return crate::builtins_map::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_encode::names().len();
-        if rel < n {
-            return crate::builtins_encode::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_json::names().len();
-        if rel < n {
-            return crate::builtins_json::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_crypto::names().len();
-        if rel < n {
-            return crate::builtins_crypto::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_mathx::names().len();
-        if rel < n {
-            return crate::builtins_mathx::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_io::names().len();
-        if rel < n {
-            return crate::builtins_io::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_re::names().len();
-        if rel < n {
-            return crate::builtins_re::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_fmtx::names().len();
-        if rel < n {
-            return crate::builtins_fmtx::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_path::names().len();
-        if rel < n {
-            return crate::builtins_path::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_time::names().len();
-        if rel < n {
-            return crate::builtins_time::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_system::names().len();
-        if rel < n {
-            return crate::builtins_system::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_bits::names().len();
-        if rel < n {
-            return crate::builtins_bits::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_net::names().len();
-        if rel < n {
-            return crate::builtins_net::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_misc::names().len();
-        if rel < n {
-            return crate::builtins_misc::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_http::names().len();
-        if rel < n {
-            return crate::builtins_http::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_threads::names().len();
-        if rel < n {
-            return crate::builtins_threads::call(rel as u8, args);
-        }
-        rel -= n;
-        let n = crate::builtins_zip::names().len();
-        if rel < n {
-            return crate::builtins_zip::call(rel as u8, args);
-        }
-        return Err(format!("unknown builtin id {}", id));
+    if idx < NAMES.len() {
+        return match idx {
+            0 => b_split(args),
+            1 => b_join(args),
+            2 => b_upper(args),
+            3 => b_lower(args),
+            4 => b_trim(args),
+            5 => b_replace(args),
+            6 => b_contains(args),
+            7 => b_starts_with(args),
+            8 => b_ends_with(args),
+            9 => b_index_of(args),
+            10 => b_substr(args),
+            11 => b_chars(args),
+            12 => b_ord(args),
+            13 => b_chr(args),
+            14 => b_repeat(args),
+            15 => b_lines(args),
+            16 => b_slice(args),
+            17 => b_sort(args),
+            18 => b_reverse(args),
+            19 => b_sum(args),
+            20 => b_find(args),
+            21 => b_abs(args),
+            22 => min_max("min", args, true),
+            23 => min_max("max", args, false),
+            24 => float_unary("floor", args, f64::floor),
+            25 => float_unary("ceil", args, f64::ceil),
+            26 => float_unary("round", args, f64::round),
+            27 => b_sqrt(args),
+            28 => b_pow(args),
+            29 => b_time_ms(args),
+            30 => b_eprint(args),
+            31 => b_env(args),
+            _ => Err(format!("unknown builtin id {}", id)),
+        };
     }
-    let name = match NAMES.get(idx) {
-        Some(n) => *n,
-        None => return Err(format!("unknown builtin id {}", id)),
+    let Some(&(m, rel)) = dispatch_table().get(idx - NAMES.len()) else {
+        return Err(format!("unknown builtin id {}", id));
     };
-    match name {
-        "split" => b_split(&args),
-        "join" => b_join(&args),
-        "upper" => b_upper(&args),
-        "lower" => b_lower(&args),
-        "trim" => b_trim(&args),
-        "replace" => b_replace(&args),
-        "contains" => b_contains(&args),
-        "starts_with" => b_starts_with(&args),
-        "ends_with" => b_ends_with(&args),
-        "index_of" => b_index_of(&args),
-        "substr" => b_substr(&args),
-        "chars" => b_chars(&args),
-        "ord" => b_ord(&args),
-        "chr" => b_chr(&args),
-        "repeat" => b_repeat(&args),
-        "lines" => b_lines(&args),
-        "slice" => b_slice(&args),
-        "sort" => b_sort(&args),
-        "reverse" => b_reverse(&args),
-        "sum" => b_sum(&args),
-        "find" => b_find(&args),
-        "abs" => b_abs(&args),
-        "min" => min_max("min", &args, true),
-        "max" => min_max("max", &args, false),
-        "floor" => float_unary("floor", &args, f64::floor),
-        "ceil" => float_unary("ceil", &args, f64::ceil),
-        "round" => float_unary("round", &args, f64::round),
-        "sqrt" => b_sqrt(&args),
-        "pow" => b_pow(&args),
-        "time_ms" => b_time_ms(&args),
-        "eprint" => b_eprint(&args),
-        "env" => b_env(&args),
-        _ => Err(format!("unknown builtin id {}", id)),
+    match m {
+        ExtMod::Map => crate::builtins_map::call_slice(rel, args),
+        ExtMod::Encode => crate::builtins_encode::call_slice(rel, args),
+        ExtMod::Json => crate::builtins_json::call_slice(rel, args),
+        ExtMod::Crypto => crate::builtins_crypto::call_slice(rel, args),
+        ExtMod::Mathx => crate::builtins_mathx::call_slice(rel, args),
+        ExtMod::Io => crate::builtins_io::call_slice(rel, args),
+        ExtMod::Re => crate::builtins_re::call_slice(rel, args),
+        ExtMod::Fmtx => crate::builtins_fmtx::call_slice(rel, args),
+        ExtMod::Path => crate::builtins_path::call_slice(rel, args),
+        ExtMod::Time => crate::builtins_time::call_slice(rel, args),
+        ExtMod::System => crate::builtins_system::call_slice(rel, args),
+        ExtMod::Bits => crate::builtins_bits::call_slice(rel, args),
+        ExtMod::Net => crate::builtins_net::call_slice(rel, args),
+        ExtMod::Misc => crate::builtins_misc::call_slice(rel, args),
+        ExtMod::Http => crate::builtins_http::call_slice(rel, args),
+        ExtMod::Threads => crate::builtins_threads::call_slice(rel, args),
+        ExtMod::Zip => crate::builtins_zip::call_slice(rel, args),
     }
 }
 
@@ -809,9 +784,7 @@ fn b_eprint(args: &[Value]) -> Result<Value, String> {
 
 fn b_env(args: &[Value]) -> Result<Value, String> {
     arity("env", args, 1)?;
-    if !crate::capabilities::fs_allowed() {
-        return Err("env: io: disabled by NOVA_SANDBOX".to_string());
-    }
+    crate::capabilities::check(crate::capabilities::Perm::EnvRead, "env")?;
     let name = need_str("env", &args[0])?;
     match std::env::var(name.as_str()) {
         Ok(value) => Ok(str_val(value)),

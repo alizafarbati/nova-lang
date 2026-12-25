@@ -430,6 +430,7 @@ fn run_file(path: &Path) -> Result<(), String> {
     let stmts = crate::parser::parse_program(tokens)?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let stmts = crate::modules::expand(stmts, base)?;
+    crate::typecheck::check_or_error(&stmts)?;
     let program = crate::compiler::compile(&stmts)?;
     let mut machine = crate::vm::VM::new();
     machine.run_program(&program)

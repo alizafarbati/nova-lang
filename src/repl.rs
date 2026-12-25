@@ -216,7 +216,9 @@ fn parse_program_input(src: &str) -> Result<Vec<ast::Stmt>, String> {
 /// Strict program compile used for files loaded from disk.
 fn compile_program(src: &str, base: &Path) -> Result<bytecode::Program, String> {
     let stmts = parse_program_input(src)?;
-    compiler::compile(&modules::expand(stmts, base)?)
+    let stmts = modules::expand(stmts, base)?;
+    crate::typecheck::check_or_error(&stmts)?;
+    compiler::compile(&stmts)
 }
 
 /// Wrap `expr` in a `print(...)` call unless it already is one.
@@ -255,12 +257,18 @@ fn prepare(src: &str, base: &Path) -> Result<Prepared, String> {
         if let Some(ast::Stmt::ExprStmt { expr, line }) = stmts.pop() {
             stmts.push(echo_stmt(expr, line));
         }
-        return Ok(Prepared::Program(compiler::compile(&stmts)?));
+        return Ok(Prepared::Program({
+            crate::typecheck::check_or_error(&stmts)?;
+            compiler::compile(&stmts)?
+        }));
     }
     if let [ast::Stmt::ExprStmt { expr, .. }] = stmts.as_slice() {
         return Ok(Prepared::Echo(expr.clone()));
     }
-    Ok(Prepared::Program(compiler::compile(&stmts)?))
+    Ok(Prepared::Program({
+        crate::typecheck::check_or_error(&stmts)?;
+        compiler::compile(&stmts)?
+    }))
 }
 
 /// Run one prepared input on the session VM.

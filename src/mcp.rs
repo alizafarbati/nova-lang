@@ -61,8 +61,43 @@ const MAX_HEADER_LINE: usize = 8 * 1024;
 const MAX_HEADERS: usize = 100;
 /// Largest JSON nesting depth accepted (guards the recursive parser).
 const MAX_JSON_DEPTH: usize = 128;
+/// Largest inline source accepted by `nova_run`.
+const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+/// Largest stdout/stderr captured from one child process.
+const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+/// Maximum concurrent `tools/call` executions allowed.
+const MAX_CONCURRENT_CALLS: usize = 8;
 /// Wall-clock budget for one spawned Nova program.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+
+static IN_FLIGHT_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct InFlightGuard;
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        IN_FLIGHT_CALLS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn acquire_call_slot() -> Option<InFlightGuard> {
+    loop {
+        let cur = IN_FLIGHT_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        if cur >= MAX_CONCURRENT_CALLS {
+            return None;
+        }
+        if IN_FLIGHT_CALLS
+            .compare_exchange(
+                cur,
+                cur + 1,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+        {
+            return Some(InFlightGuard);
+        }
+    }
+}
 /// Poll interval while waiting for a spawned program.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// VM resource limits passed to every `nova_run` child by default. Set
@@ -597,21 +632,44 @@ fn error_response(id: &Json, code: i64, message: &str) -> String {
 ///
 /// Returns the serialized response, or `None` for notifications (no id) and
 /// unparseable messages. The response always carries the request's id.
+#[allow(dead_code)]
 pub fn route(request: &str) -> Option<String> {
+    let shutting_down = std::sync::atomic::AtomicBool::new(false);
+    route_with_state(request, &shutting_down)
+}
+
+/// Route one JSON-RPC message using per-connection shutdown state.
+fn route_with_state(request: &str, shutting_down: &std::sync::atomic::AtomicBool) -> Option<String> {
     let message = parse_json(request).ok()?;
     let fields = match &message {
         Json::Obj(pairs) => pairs,
         _ => return None,
     };
     let id = fields.iter().find(|(k, _)| k == "id").map(|(_, v)| v);
+    if let Some((_, ver)) = fields.iter().find(|(k, _)| k == "jsonrpc") {
+        if ver.as_str() != Some("2.0") {
+            return id.map(|id| error_response(id, -32600, "Invalid request: 'jsonrpc' must be '2.0'"));
+        }
+    }
     let params = fields.iter().find(|(k, _)| k == "params").map(|(_, v)| v);
     let method = match fields.iter().find(|(k, _)| k == "method").and_then(|(_, v)| v.as_str()) {
         Some(method) => method,
         None => return id.map(|id| error_response(id, -32600, "Invalid request: missing 'method'")),
     };
 
+    if shutting_down.load(std::sync::atomic::Ordering::SeqCst) && method != "exit" {
+        return id.map(|id| error_response(id, -32600, "Server is shutting down"));
+    }
+
     match method {
-        "initialize" => id.map(|id| ok_response(id, initialize_result(params))),
+        "initialize" => {
+            if let Some(p) = params {
+                if !matches!(p, Json::Obj(_) | Json::Null) {
+                    return id.map(|id| error_response(id, -32602, "Invalid params: expected object"));
+                }
+            }
+            id.map(|id| ok_response(id, initialize_result(params)))
+        }
         "notifications/initialized" | "initialized" => {
             id.map(|id| ok_response(id, Json::Obj(Vec::new())))
         }
@@ -624,8 +682,14 @@ pub fn route(request: &str) -> Option<String> {
                 Err(err) => error_response(id, err.code, &err.message),
             })
         }
-        "shutdown" => id.map(|id| ok_response(id, Json::Null)),
-        "exit" => id.map(|id| ok_response(id, Json::Obj(Vec::new()))),
+        "shutdown" => {
+            shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+            id.map(|id| ok_response(id, Json::Null))
+        }
+        "exit" => {
+            shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+            id.map(|id| ok_response(id, Json::Obj(Vec::new())))
+        }
         other => id.map(|id| error_response(id, -32601, &format!("Method not found: {}", other))),
     }
 }
@@ -678,6 +742,7 @@ fn tools_list_result() -> Json {
         let mut pairs = vec![
             ("type", jstr("object")),
             ("properties", Json::Obj(properties.into_iter().map(|(k, v)| (k.to_string(), v)).collect())),
+            ("additionalProperties", Json::Bool(false)),
         ];
         if let Some(name) = required {
             pairs.push(("required", Json::Arr(vec![jstr(name)])));
@@ -794,13 +859,31 @@ fn call_tool(params: Option<&Json>) -> Result<Json, RpcError> {
             })
         }
     };
+    let _guard = acquire_call_slot().ok_or_else(|| RpcError {
+        code: -32000,
+        message: format!("Server busy: max concurrent tool calls ({}) exceeded", MAX_CONCURRENT_CALLS),
+    })?;
+    let started = Instant::now();
     let (text, is_error) =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch_tool(name, arguments)))
             .unwrap_or_else(|_| ("internal error: tool panicked".to_string(), true));
-    Ok(tool_content(&text, is_error))
+    let elapsed_ms = started.elapsed().as_millis() as f64;
+    Ok(tool_content(&text, is_error, elapsed_ms))
 }
 
-fn tool_content(text: &str, is_error: bool) -> Json {
+fn tool_content(text: &str, is_error: bool, duration_ms: f64) -> Json {
+    let (status, error_json) = if is_error {
+        let rich = crate::diagnostics::error_json_rich(text, None);
+        let parsed = parse_json(&rich).unwrap_or(Json::Null);
+        let kind = parsed
+            .get("kind")
+            .and_then(Json::as_str)
+            .unwrap_or("runtime_error")
+            .to_string();
+        (kind, parsed)
+    } else {
+        ("success".to_string(), Json::Null)
+    };
     jobj(vec![
         (
             "content",
@@ -809,16 +892,57 @@ fn tool_content(text: &str, is_error: bool) -> Json {
                 ("text", jstr(text)),
             ])]),
         ),
+        (
+            "structuredContent",
+            jobj(vec![
+                ("ok", Json::Bool(!is_error)),
+                ("status", jstr(&status)),
+                ("output", jstr(text)),
+                ("error", error_json),
+                ("duration_ms", Json::Num(duration_ms)),
+            ]),
+        ),
         ("isError", Json::Bool(is_error)),
     ])
 }
 
+fn reject_unknown_args(tool: &str, args: &Json, allowed: &[&str]) -> Result<(), String> {
+    if let Json::Obj(pairs) = args {
+        for (k, _) in pairs {
+            if !allowed.contains(&k.as_str()) {
+                return Err(format!("{}: unexpected argument '{}'", tool, k));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn dispatch_tool(name: &str, args: &Json) -> (String, bool) {
     match name {
-        "nova_run" => tool_nova_run(args),
-        "nova_check" => tool_nova_check(args),
-        "nova_test" => tool_nova_test(args),
-        "nova_doc" => (crate::docgen::builtins_json(), false),
+        "nova_run" => {
+            if let Err(e) = reject_unknown_args("nova_run", args, &["source", "path"]) {
+                return (e, true);
+            }
+            tool_nova_run(args)
+        }
+        "nova_check" => {
+            if let Err(e) = reject_unknown_args("nova_check", args, &["path"]) {
+                return (e, true);
+            }
+            tool_nova_check(args)
+        }
+        "nova_test" => {
+            if let Err(e) = reject_unknown_args("nova_test", args, &["target"]) {
+                return (e, true);
+            }
+            tool_nova_test(args)
+        }
+        "nova_doc" => {
+            if let Err(e) = reject_unknown_args("nova_doc", args, &[]) {
+                return (e, true);
+            }
+            (crate::docgen::builtins_json(), false)
+        }
         other => (
             format!(
                 "unknown tool '{}': expected one of nova_run, nova_check, nova_test, nova_doc",
@@ -860,10 +984,21 @@ fn tool_nova_run(args: &Json) -> (String, bool) {
             "nova_run: pass 'source' (inline code) or 'path' (a .nova file)".to_string(),
             true,
         ),
-        (Some(src), None) => match TempNovaFile::create(src) {
+        (Some(src), None) => {
+            if src.len() > MAX_SOURCE_BYTES {
+                return (
+                    format!(
+                        "nova_run: source exceeds maximum size ({} bytes)",
+                        MAX_SOURCE_BYTES
+                    ),
+                    true,
+                );
+            }
+            match TempNovaFile::create(src) {
             Ok(tmp) => run_file_captured(&tmp.path),
             Err(e) => (e, true),
-        },
+            }
+        }
         (None, Some(p)) => match confine_to_workspace("nova_run", p) {
             Ok(path) => run_file_captured(&path),
             Err(e) => (e, true),
@@ -883,6 +1018,9 @@ fn workspace_root() -> PathBuf {
 /// Resolve `raw` against the workspace root and refuse anything outside it.
 /// `tool` prefixes every error message.
 fn confine_to_workspace(tool: &str, raw: &str) -> Result<PathBuf, String> {
+    if raw.contains('\0') {
+        return Err(format!("{}: invalid path containing NUL byte", tool));
+    }
     let root = workspace_root();
     let candidate = {
         let p = Path::new(raw);
@@ -1240,8 +1378,29 @@ fn run_child_captured_env(
 
 fn read_all(mut reader: impl Read) -> String {
     let mut buf = Vec::new();
-    let _ = reader.read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() + n <= MAX_OUTPUT_BYTES {
+                    buf.extend_from_slice(&chunk[..n]);
+                } else {
+                    let take = MAX_OUTPUT_BYTES.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                    truncated = true;
+                    // Drain remaining bytes so the child does not block on a full pipe.
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let mut s = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        s.push_str("\n[output truncated at 1048576 bytes]");
+    }
+    s
 }
 
 /// Inline source written next to the server's working directory so imports
@@ -1309,6 +1468,7 @@ pub fn run() -> i32 {
     let mut reader = std::io::BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
+    let shutting_down = std::sync::atomic::AtomicBool::new(false);
 
     loop {
         match read_frame(&mut reader) {
@@ -1316,7 +1476,7 @@ pub fn run() -> i32 {
             Frame::Skip => continue,
             Frame::Body(body) => {
                 let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    route(&body)
+                    route_with_state(&body, &shutting_down)
                 })) {
                     Ok(response) => response,
                     Err(_) => {
@@ -1797,5 +1957,63 @@ mod tests {
             content_text(&r)
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn jsonrpc_version_is_validated() {
+        let r = resp(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#);
+        assert_eq!(err_code(&r), -32600);
+    }
+
+    #[test]
+    fn shutdown_rejects_subsequent_requests_until_exit() {
+        let sd = std::sync::atomic::AtomicBool::new(false);
+        let r1 = parse_json(&route_with_state(r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#, &sd).unwrap()).unwrap();
+        assert_eq!(r1.get("result").cloned(), Some(Json::Null));
+        let r2 = parse_json(&route_with_state(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, &sd).unwrap()).unwrap();
+        assert_eq!(err_code(&r2), -32600);
+        let r3 = parse_json(&route_with_state(r#"{"jsonrpc":"2.0","id":3,"method":"exit"}"#, &sd).unwrap()).unwrap();
+        assert!(r3.get("result").is_some());
+    }
+
+    #[test]
+    fn tools_reject_unknown_arguments_and_expose_strict_schema() {
+        let r = resp(&tool_request(70, "nova_doc", jobj(vec![("extra", jstr("x"))])));
+        assert!(is_error(&r));
+        assert!(content_text(&r).contains("unexpected argument 'extra'"));
+        let sc = r.get("result").and_then(|x| x.get("structuredContent")).expect("structuredContent");
+        assert_eq!(sc.get("ok").cloned(), Some(Json::Bool(false)));
+        let list = resp(r#"{"jsonrpc":"2.0","id":71,"method":"tools/list"}"#);
+        if let Some(Json::Arr(tools)) = list.get("result").and_then(|x| x.get("tools")) {
+            for tool in tools {
+                let ap = tool.get("inputSchema").and_then(|s| s.get("additionalProperties"));
+                assert_eq!(ap.cloned(), Some(Json::Bool(false)));
+            }
+        } else {
+            panic!("tools array missing");
+        }
+    }
+
+    #[test]
+    fn nova_run_rejects_oversized_source_as_limit_error() {
+        let big = "a".repeat(MAX_SOURCE_BYTES + 1);
+        let r = resp(&tool_request(72, "nova_run", jobj(vec![("source", jstr(&big))])));
+        assert!(is_error(&r));
+        let sc = r.get("result").and_then(|x| x.get("structuredContent")).expect("structuredContent");
+        assert_eq!(sc.get("status").and_then(Json::as_str), Some("limit_error"));
+    }
+
+    #[test]
+    fn confine_to_workspace_rejects_nul_byte() {
+        let err = confine_to_workspace("nova_run", "a\0b.nova").unwrap_err();
+        assert!(err.contains("NUL byte"), "{}", err);
+    }
+
+    #[test]
+    fn read_all_caps_output_size() {
+        let data = vec![b'x'; MAX_OUTPUT_BYTES + 4096];
+        let out = read_all(std::io::Cursor::new(data));
+        assert!(out.contains("output truncated"), "missing truncation marker");
+        assert!(out.len() < MAX_OUTPUT_BYTES + 128);
     }
 }
