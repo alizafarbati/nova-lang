@@ -790,34 +790,47 @@ lexer `&` → `Tok::Amp` (`src/lexer.rs:480-486`), parser `parse_bit_and`
 
 ## 13. Testing strategy
 
-Two unit-test targets plus seven integration suites plus three data-driven
-suites. `cargo test --release` runs all of them.
+Two unit-test targets plus eighteen integration suites plus three data-driven
+suites. `cargo test --release` runs all of them (1,576 passed, 0 failed,
+5 ignored in the 0.13.0 + one-command DX tree).
 
 ### 13.1 Unit tests (in-module `#[cfg(test)]`)
 
-The library target runs 314 tests and the binary target 340 (they differ
-because `src/main.rs` also compiles `lsp.rs` and `benchcmd.rs`, which `lib.rs`
-does not export). Modules with unit tests: every `builtins_*` module, `fmt`,
-`lsp`, `optimizer`, `repl`, `serialize`, `testrunner`, `value`, `docgen`,
-`codegen_c`, `benchcmd`, `lib`. Notably **`compiler.rs`, `vm.rs`, `parser.rs` and
-`lexer.rs` have no unit tests**; they are covered by integration tests and
-`tests_nova`.
+The library target runs 641 tests (2 ignored) and the binary target 713
+(2 ignored) — they differ because `src/main.rs` also compiles `lsp.rs` and
+`benchcmd.rs`, which `lib.rs` does not export. Modules with unit tests: every
+`builtins_*` module, `benchcmd`, `capabilities`, `codegen_c`, `codegen_wasm`,
+`compiler`, `coverage`, `dap`, `diagnostics`, `docgen`, `fmt`, `lexer`, `lib`,
+`lsp`, `mcp`, `modules`, `optimizer`, `pkg`, `repl`, `serialize`,
+`testrunner`, `typecheck`, `value`, `vm`. Notably **`parser.rs` has no unit
+tests**; it is covered by integration tests and `tests_nova`.
 
 ### 13.2 Integration suites (`tests/*.rs`, run against the real binary)
 
 | Suite | Tests | Covers |
 |---|---|---|
-| `lang.rs` | 13 | end-to-end snippets: arithmetic, recursion, loops, arrays, runtime errors (division by zero, arity), caught/uncaught throws, handler cleanup on `return`, disassembler output |
-| `cli_lang.rs` | 27 | black-box CLI: every subcommand, exit codes, `.novac` roundtrip, `--json` outputs, error paths |
-| `io_lang.rs` | 8 | I/O and regex builtins, `NOVA_SANDBOX` gate |
-| `fuzz_lang.rs` | 13 | robustness: token soup, generated valid programs (with/without optimizer), corrupt `.novac` truncations/bit flips, pathological nesting, REPL garbage, import edge cases. Scale with `NOVA_FUZZ_N` (1..=20) |
-| `optimizer_v2_lang.rs` | 5 | differential: identical stdout/stderr/exit with and without `NOVA_NO_OPT=1`; `NOVA_OPT_TRACE` line |
-| `repl_v3_lang.rs` | 3 | REPL meta commands over a pipe |
+| `agent_cli_lang.rs` | 17 | agent CLI surface: black-box stdout/stderr/exit-code tests of the agent-facing commands |
 | `benchcmd_lang.rs` | 7 | `nova bench` text/JSON reports, patterns, exit codes |
+| `cli_lang.rs` | 53 | black-box CLI: every subcommand, exit codes, `.novac` roundtrip, `--json` outputs, error paths |
+| `dx_one_command_lang.rs` | 5 | one-command DX: `eval`/`-e` (incl. `--typecheck=strict`, `--json`, `--dry-run`), `new` scaffold + non-empty guard, `doctor` (text + JSON), `completions` (all 4 shells), `install.ps1 -DryRun`/`-LocalPath` |
+| `features_lang.rs` | 11 | Stage B language features: `??`, optional chaining `?.`, compound bitwise/shift assignments, `do { } while`, `try`/`catch`/`finally` |
+| `fuzz_lang.rs` | 25 | robustness: token soup, generated valid programs (with/without optimizer), corrupt `.novac` truncations/bit flips, pathological nesting, REPL garbage, import edge cases. Scale with `NOVA_FUZZ_N` (1..=20) |
+| `io_lang.rs` | 10 | I/O and regex builtins, `NOVA_SANDBOX` gate |
+| `lang.rs` | 13 | end-to-end snippets: arithmetic, recursion, loops, arrays, runtime errors (division by zero, arity), caught/uncaught throws, handler cleanup on `return`, disassembler output |
+| `optimizer_v2_lang.rs` | 5 | differential: identical stdout/stderr/exit with and without `NOVA_NO_OPT=1`; `NOVA_OPT_TRACE` line |
+| `pkg_lang.rs` | 6 | black-box `nova pkg` flows in a scratch project + scratch registry (`NOVA_REGISTRY`), never touching `~/.nova/registry` |
+| `r1_ux_fixes_lang.rs` | 5 | regression tests for Milestone M1 (R1.1–R1.4 UX fixes) |
+| `repl_v3_lang.rs` | 3 | REPL meta commands over a pipe |
+| `scaling_v013_lang.rs` | 4 | v0.13: UFCS + map-method preservation across VM/WASM/C99, generics, flow-sensitive narrowing, column-accurate multi-error diagnostics + `fmt` roundtrip |
+| `security_caps_lang.rs` | 3 | structured agent-runtime JSON envelopes + 6-capability least-privilege sandbox + audit log |
+| `security_v2_lang.rs` | 5 | directory-scoped `--allow-fs-read`/`--allow-fs-write`, `--limit-mem`/`NOVA_LIMIT_MEM` (E0317), `--dry-run` overlay, MCP `dry_run`/`limit_mem` |
+| `stress_limits_lang.rs` | 11 | deep stress, boundary, and differential parity: 100,000-deep tail recursion, large containers, deep nesting, 250-level try/catch/finally, 10,000 closure captures |
+| `typecheck_cli_lang.rs` | 9 | black-box `--typecheck` CLI integration (gradual/strict) |
+| `typecheck_lang.rs` | 30 | gradual static type checker (`src/typecheck.rs`) |
 
 ### 13.3 `tests_nova` (language corpus)
 
-63 `*_test.nova` files run through `nova test tests_nova`; each file is plain
+68 `*_test.nova` files run through `nova test tests_nova`; each file is plain
 Nova using `assert`, and a file "passes" when it runs without a runtime error
 (`src/testrunner.rs:342-353`). They cover the language surface informally:
 arrays, strings (unicode, edge cases), maps, structs, closures (incl. deep
@@ -831,7 +844,8 @@ target string; see CONTRIBUTING.md §3).
 ### 13.4 Examples with goldens
 
 `examples/<name>.nova` + `examples/expected/<name>.out`; `examples/run_all.ps1`
-runs each with `nova run` and diffs normalized stdout (43 examples today).
+runs each with `nova run` and diffs normalized stdout (61 golden outputs today;
+`examples/` holds 68 `.nova` files).
 This is the regression net for *observable output*: every example's stdout is
 pinned. The examples directory doubles as the differential corpus for the
 optimizer (`tests/optimizer_v2_lang.rs`) and the serializer roundtrip tests.
@@ -853,3 +867,6 @@ optimizer (`tests/optimizer_v2_lang.rs`) and the serializer roundtrip tests.
 | CLI surface | `tests/cli_lang.rs` |
 | C backend | `codegen_c.rs` unit tests + `nova cc` on an example |
 | LSP | `lsp.rs` unit tests |
+| type checker | `tests/typecheck_lang.rs` + `tests/typecheck_cli_lang.rs` |
+| capabilities / limits / dry-run | `tests/security_v2_lang.rs` + `tests/security_caps_lang.rs` |
+| one-command DX (`eval`/`new`/`doctor`/`completions`/installers) | `tests/dx_one_command_lang.rs` |

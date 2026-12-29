@@ -8,6 +8,9 @@ How an agent (an LLM, an MCP client, or a harness) uses Nova as its execution la
 
 > **Update for nova 0.13.0.** This document was written against 0.8.0; the
 > `(v0.9)` labels and the 0.8.0 examples below are historical. Current features:
+> one-command installers (`scripts/install.ps1`, `scripts/install.sh`),
+> `nova eval`/`-e`, `nova new`, `nova doctor [--json]`,
+> `nova completions <powershell|bash|zsh|fish>`,
 > `run`/`check`/`disasm --json`, `--typecheck[=dynamic|gradual|strict]`,
 > `--sandbox` with six capability flags (`--allow-fs-read[=DIR]`,
 > `--allow-fs-write[=DIR]`, `--allow-fs`, `--allow-net`, `--allow-env`,
@@ -16,8 +19,9 @@ How an agent (an LLM, an MCP client, or a harness) uses Nova as its execution la
 > `--limit-ops N`, `--limit-mem BYTES`, `--timeout MS`,
 > `--stats`, `--coverage`, `nova mcp` (with `dry_run` and `limit_mem`),
 > `nova explain <CODE>`, `nova wasm`, `nova dap`, `nova pkg`. See README,
-> `nova help`, `docs/WHATS_NEW_0.13.0.md` and `docs/SECURITY_ARCHITECTURE.md`
-> for the current contract.
+> `nova help`, `docs/WHATS_NEW_0.13.0.md` (plus §9, the post-release
+> one-command DX update) and `docs/SECURITY_ARCHITECTURE.md` for the current
+> contract.
 >
 > **MCP trust model.** `nova_run` runs sandboxed by default (`--sandbox
 > --limit-ops 50000000 --timeout 15000`), accepts `path` files only inside the

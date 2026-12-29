@@ -1,5 +1,13 @@
 # Nova v0.9 Cheat Sheet
 
+> **Current (0.13.0):** this page is a v0.9-era snapshot kept for reference only.
+> The binary now reports `nova 0.13.0`, ships **192 builtins** (`nova doc --json`),
+> **54 error codes** (`E0001`–`E0812`, `nova explain`), one-command installers
+> (`scripts/install.ps1`, `scripts/install.sh`), and the newer commands
+> `nova eval`/`-e`, `nova new`, `nova doctor [--json]`,
+> `nova completions <powershell|bash|zsh|fish>`. See README and
+> `docs/WHATS_NEW_0.13.0.md` for the current contract.
+
 > Dense reference. Every claim below was executed against `target\release\nova.exe`
 > (the binary self-reports `nova 0.9.0`). Authoritative builtin catalog at runtime: `nova doc --json` (175 entries).
 

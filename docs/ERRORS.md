@@ -41,7 +41,7 @@ v0.8.0 reference binary on scratch files under `D:\Temp\opencode\swarm12\D2\_ver
 | `line N: unterminated string literal` | raw newline inside `"..."`, or EOF before the closing quote (reports the opening line) | close the string on the same line; use `\n` for newlines |
 | `line N: unknown escape '\q'` | escape outside the valid set | valid escapes: `\n \t \r \\ \" \0 \'` |
 | `line N: invalid integer '9223372036854775808'` | integer literal does not fit i64 | use a float, or build `i64::MIN` as `-9223372036854775807 - 1` |
-| `line N: unexpected character '.'` | a lone `.` (member access, `1.`, `.5`, `"s".len`) | no methods exist; write `len(s)`; floats need digits both sides |
+| `line N: unexpected character '.'` | a lone `.` outside a float (`1.`, `.5`, `"s".len`) — v0.1.0–v0.12 only; since v0.13 `.` lexes as a token (UFCS) | floats need digits on both sides (`1.0`, `0.5`); use UFCS `s.len()` / `x.f(a)` (lowers to `f(x, a)`; map field calls are `m["f"](a)`) or plain `len(s)` |
 | `line N: unexpected character '&' (did you mean '&&'?)` | v0.1-v0.6 only: single `&`. v0.7: `&` is the bitwise-and operator (use `&&` / `and` for logic) | - |
 | `line N: unexpected character '\|' (did you mean '\|\|'?)` | v0.1-v0.6 only: single `\|` outside a match pattern. v0.7: `\|` is bitwise-or (use `\|\|` / `or` for logic) | - |
 | `line N: unexpected character ':'` | `:` (`let x := 1`, `:help` in REPL, ternary in v0.1) | use `=`; ternary/`:` arrive in v0.2 |

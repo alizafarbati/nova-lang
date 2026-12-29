@@ -183,3 +183,37 @@ release.
   `diagnostics` array with columns.
 - Existing `.novac` bytecode format is unchanged (`Expr::MethodCall` is lowered
   without new opcodes).
+
+## 9. Post-release main update — one-command DX
+
+Merged after the `v0.13.0` tag (version string unchanged; the next `v*` tag
+picks up the release-workflow change):
+
+- **One-command installers** — `scripts/install.ps1` (Windows PowerShell:
+  `irm https://raw.githubusercontent.com/alizafarbati/nova-lang/main/scripts/install.ps1 | iex`)
+  and `scripts/install.sh` (`curl -fsSL https://raw.githubusercontent.com/alizafarbati/nova-lang/main/scripts/install.sh | sh`;
+  Linux x86_64 and macOS arm64). Both verify `SHA256SUMS.txt` when the release
+  asset is present, plus a TLS 1.2 guard and PE `MZ` check on Windows, and
+  update `PATH` duplicate-safely.
+- **`SHA256SUMS.txt` in releases** — the Release workflow's `publish` job now
+  generates `SHA256SUMS.txt` (`cd dist && sha256sum nova-* > SHA256SUMS.txt`)
+  before `softprops/action-gh-release@v2`. This takes effect on the next `v*`
+  tag; the existing v0.13.0 release assets do not include it.
+- **CLI** — `nova eval`/`-e` (inline code with the full run flag set:
+  `--typecheck`, `--json`, `--sandbox`, `--dry-run`, `--limit-ops`,
+  `--limit-mem`, `--timeout`, `--allow-*`), `nova new <dir>` (scaffolds
+  `nova.toml` with gradual typing, `src/main.nova`, `tests/main_test.nova`,
+  `.gitignore`; refuses non-empty directories), `nova doctor [--json]`
+  (checks PATH + optional companion tools `gcc`, `node`, `wasmtime`, `git`,
+  `python`/`python3`, `openssl`), `nova completions <powershell|bash|zsh|fish>`.
+  Implemented in `src/cli_dx.rs` and wired in `src/main.rs`.
+- **Tests** — `cargo test --release`: **1,576 passed, 0 failed, 5 ignored**
+  (18 integration suites, including the new `tests/dx_one_command_lang.rs`
+  with 5 tests). `cargo build --release` is clean with 0 warnings.
+- **Verified scope (honest gaps)** — `scripts/install.ps1` was validated with
+  `Parser::ParseFile` and `-DryRun`/`-LocalPath`; `scripts/install.sh` was
+  checked with `sh -n` and `--dry-run` under MSYS2 `sh` only — not yet run
+  end-to-end on a live Linux/macOS host, and neither installer has downloaded
+  from a live GitHub Release yet.
+- Known wart: in `nova check --typecheck=strict --json`, the top-level
+  `error.column` is `null` while `diagnostics[i].column` is populated.

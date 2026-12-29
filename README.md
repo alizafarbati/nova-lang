@@ -6,7 +6,7 @@
 
 [![version](https://img.shields.io/badge/nova-0.13.0-blue)](https://github.com/alizafarbati/nova-lang)
 [![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
-[![tests](https://img.shields.io/badge/cargo%20tests-1%2C571%20passing-brightgreen)](CONTRIBUTING.md)
+[![tests](https://img.shields.io/badge/cargo%20tests-1%2C576%20passing-brightgreen)](CONTRIBUTING.md)
 [![CI](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml)
 
 **A complete scripting language, compiler and toolchain in one zero-dependency Rust binary.**
@@ -45,7 +45,30 @@ fib(9) = 34
 
 ---
 
-## Install
+## Install (one command)
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/alizafarbati/nova-lang/main/scripts/install.ps1 | iex
+```
+
+**Linux (`x86_64`) / macOS (`arm64`):**
+```sh
+curl -fsSL https://raw.githubusercontent.com/alizafarbati/nova-lang/main/scripts/install.sh | sh
+```
+
+*(Installers verify `SHA256SUMS.txt` when published by the release. On other architectures, or to build locally, run `cargo install --git https://github.com/alizafarbati/nova-lang.git` or `.\scripts\install.ps1 -FromSource`.)*
+
+### One-command quick start
+```powershell
+nova doctor                               # check PATH & optional tools (gcc, node, git, wasmtime)
+nova -e 'print("  hi  ".trim().upper())'  # run inline code without creating a file
+nova new hello                            # scaffold nova.toml + src/main.nova + tests/main_test.nova
+cd hello; nova run src\main.nova          # run it (and `nova test` to test it)
+nova completions powershell               # tab completions (powershell | bash | zsh | fish)
+```
+
+### Build from source
 
 Requirements: Rust (stable) and — only for `nova cc` — `gcc`.
 
@@ -66,7 +89,7 @@ Verify the install:
 
 ```powershell
 .\target\release\nova.exe version     # nova 0.13.0
-cargo test --release                  # 1,571 passed, 0 failed, 5 ignored
+cargo test --release                  # 1,576 passed, 0 failed, 5 ignored
 ```
 
 ---
@@ -140,22 +163,26 @@ Run `nova help` for the built-in summary.
 
 | Command | Description |
 |---|---|
-| `nova run [flags] <file>` | Compile + run a `.nova` source or `.novac` bytecode file. Flags: `--json`, `--coverage`, `--limit-ops N`, `--timeout MS`, `--sandbox`, `--allow-fs`, `--allow-net`, plus the global `--typecheck[=dynamic|gradual|strict]` (flags precede the file; later tokens become program `args`) |
+| `nova run [flags] <file>` | Compile + run a `.nova` source or `.novac` bytecode file. Flags: `--json`, `--coverage`, `--limit-ops N`, `--limit-mem BYTES`, `--timeout MS`, `--dry-run`, `--sandbox`, `--allow-fs`, `--allow-fs-read[=DIR]`, `--allow-fs-write[=DIR]`, `--allow-net`, `--allow-env`, `--allow-process`, `--allow-threads`, `--audit-caps`, plus the global `--typecheck[=dynamic|gradual|strict]` (flags precede the file; later tokens become program `args`) |
+| `nova eval [flags] <code>` / `nova -e <code>` | Run inline Nova code with the same run flags (e.g. `nova -e 'print("hi")'`) |
+| `nova new <project-dir>` | Scaffold a ready-to-run project (`nova.toml` with gradual typing, `src/main.nova`, `tests/main_test.nova`, `.gitignore`); refuses non-empty directories |
+| `nova doctor [--json]` | Check PATH and probe optional companion tools (`gcc`, `node`, `wasmtime`, `git`, `python`, `openssl`) |
+| `nova completions <powershell\|bash\|zsh\|fish>` | Print tab completions for all subcommands and flags |
 | `nova profile <file>` | Run once and print top-20 hottest source lines + total ops |
 | `nova check [--json] <file>` | Parse + compile + optimize only; prints chunk / function / instruction counts |
 | `nova ast <file>` | Print the parsed AST |
 | `nova disasm [--json] <file>` | Dump bytecode (`.nova` or `.novac`) |
-| `nova explain <CODE>` | Explain a diagnostic code (`E0001`…`E0700`); with no argument list all codes |
+| `nova explain <CODE>` | Explain a diagnostic code (`E0001`…`E0812`, 54 codes); with no argument list all codes |
 | `nova build <file> [-o out.novac]` | Compile to a validated `.novac` bytecode file (CRC32 + versioned format) |
-| `nova fmt [--check] <file>` | Canonical formatter (comments preserved, f-strings re-sugared, idempotent) |
+| `nova fmt [--check] <file>` | Canonical lossless formatter (comments preserved, f-strings re-sugared, number bases/underscores/raw strings/escapes preserved, idempotent) |
 | `nova test [dir\|file] [flags]` | Discover and run `*_test.nova`. Recognised flags: `--json`, `--coverage`; additional flags go **inside the target argument**: `nova test "tests_nova --filter struct --list"` (also `--fail-fast`) |
 | `nova bench [pattern] [--runs N] [--json] [--compare <base>]` | In-process benchmark runner for `bench/**/*.nova` with baseline comparison |
 | `nova cc <file> [-o out.exe] [--emit-c]` | AST → C99 transpiler, builds a native executable with `gcc` |
-| `nova wasm <file> [-o out.wasm]` | Compile to a WASI preview1 WebAssembly module |
+| `nova wasm <file> [-o out.wasm]` | Compile to a WASI preview1 WebAssembly module (77 pure builtins) |
 | `nova pkg init\|add\|remove\|list\|install\|publish\|search` | Zero-dependency package manager (`nova.toml`, `nova.lock`, local registry, `nova_modules/`) |
 | `nova lsp` | Language server over stdio: diagnostics, hover, completion, formatting, references, rename, quick fixes, semantic tokens, workspace symbols, signature help |
 | `nova dap` | Debug Adapter Protocol server over stdio: breakpoints (live set/clear), step, pause, stack, scopes, variables, evaluate |
-| `nova mcp` | MCP server over stdio exposing `nova_run`, `nova_check`, `nova_test`, `nova_doc` |
+| `nova mcp` | MCP server over stdio exposing `nova_run` (with `dry_run` and `limit_mem`), `nova_check`, `nova_test`, `nova_doc` |
 | `nova repl` | Interactive REPL (persistent globals, meta-commands, Tab-completion line editor on a TTY) |
 | `nova doc [--json\|--html] [-o file]` | Builtin catalog: JSON, markdown guide, or a self-contained searchable HTML page |
 | `nova gen-guide [--html] [-o file]` | Regenerate the language guide from the builtin catalog |
@@ -166,7 +193,10 @@ Run `nova help` for the built-in summary.
 
 | Variable | Effect |
 |---|---|
-| `NOVA_SANDBOX=1` | Default-deny all 6 capabilities (`fs.read`, `fs.write`, `net.connect`, `env.read`, `process.spawn`, `threads.create`); individual `--allow-*` flags re-enable per run (`--audit-caps` records decisions) |
+| `NOVA_SANDBOX=1` | Default-deny all 6 capabilities (`fs.read`, `fs.write`, `net.connect`, `env.read`, `process.spawn`, `threads.create`); individual `--allow-*` flags re-enable per run (`--allow-fs-read=DIR` / `--allow-fs-write=DIR` scope to a directory; `--audit-caps` records decisions) |
+| `NOVA_TYPECHECK` | Default `--typecheck` mode: `dynamic`, `gradual`, or `strict` |
+| `NOVA_DRY_RUN=1` | Same as `--dry-run`: virtual FS/net diff overlay without side effects |
+| `NOVA_LIMIT_MEM` | Same as `--limit-mem`: VM-accounted heap cap (uncatchable `E0317`) |
 | `NOVA_MCP_ROOT` | Workspace root for the `nova mcp` `nova_run` `path` argument (default: server cwd) |
 | `NOVA_MCP_UNSAFE=1` | Drop the sandbox and limits that `nova mcp` `nova_run` applies by default |
 | `NOVA_NO_OPT=1` | Disable the bytecode optimizer |
@@ -229,17 +259,20 @@ Explore with `nova doc`, `nova doc --json`, or `nova explain <CODE>`.
 Nova was shaped around machine consumers as much as humans.
 
 - **Self-describing surface** — `nova doc --json` lists every builtin; `nova explain <CODE>` and
-  the no-arg code table document every error family (`E0001`–`E0700`).
+  the no-arg code table document every error family (`E0001`–`E0812`).
 - **JSON output** — `nova run --json`, `nova check --json`, `nova disasm --json`,
   `nova test --json`, `nova bench --json`, `nova run --json --coverage` all append (or emit) a
   single-line JSON envelope.
 - **MCP server** — `nova mcp` speaks JSON-RPC 2.0 over stdio with Content-Length framing and
   exposes four tools: `nova_run`, `nova_check`, `nova_test`, `nova_doc`. `nova_run` executes
-  sandboxed by default (`--sandbox --limit-ops 50000000 --timeout 15000`) and only reads `path`
-  files inside the workspace root (`NOVA_MCP_ROOT`, default cwd); set `NOVA_MCP_UNSAFE=1` to
-  opt out.
-- **Capabilities & limits** — `--sandbox` (or `NOVA_SANDBOX=1`), `--allow-fs`, `--allow-net`,
-  `--limit-ops N`, `--timeout MS`. Limit violations are uncatchable by `try`/`catch`.
+  sandboxed by default (`--sandbox --limit-ops 50000000 --timeout 15000`), accepts `dry_run`
+  and `limit_mem` arguments, and only reads `path` files inside the workspace root
+  (`NOVA_MCP_ROOT`, default cwd); set `NOVA_MCP_UNSAFE=1` to opt out.
+- **Capabilities & limits** — `--sandbox` (or `NOVA_SANDBOX=1`), `--allow-fs`, `--allow-fs-read[=DIR]`,
+  `--allow-fs-write[=DIR]`, `--allow-net`, `--allow-env`, `--allow-process`, `--allow-threads`,
+  `--audit-caps`, `--dry-run`, `--limit-ops N`, `--limit-mem BYTES`, `--timeout MS`. Limit
+  violations are uncatchable by `try`/`catch`; capability checks are application-level runtime
+  policy, not OS isolation.
 - **LSP** (`nova lsp`) and **DAP** (`nova dap`) plug into editors; the VS Code extension is in
   [`editors/vscode`](editors/vscode) and a tree-sitter grammar is in
   [`tree-sitter-nova`](tree-sitter-nova).
@@ -285,7 +318,7 @@ See [`docs/EMBEDDING.md`](docs/EMBEDDING.md) for details and limits.
 
 ## Architecture
 
-44 source files, ~61,600 lines of dependency-free Rust.
+47 source files, ~90,700 lines of dependency-free Rust.
 
 ```text
 .nova source
@@ -304,18 +337,18 @@ See [`docs/EMBEDDING.md`](docs/EMBEDDING.md) for details and limits.
    │           capabilities.rs sandbox gates (fs/net)
    │           builtins.rs + builtins_*.rs  192 builtins across 17 modules
    │
-   └─ tooling: main.rs (CLI) · repl.rs · fmt.rs · docgen.rs · lsp.rs · dap.rs · mcp.rs
+   └─ tooling: main.rs (CLI) · cli_dx.rs · repl.rs · fmt.rs · docgen.rs · lsp.rs · dap.rs · mcp.rs
                diagnostics.rs · testrunner.rs · benchcmd.rs · pkg.rs · lib.rs
 ```
 
 | Area | Files |
 |---|---|
-| Front end | `lexer.rs` · `ast.rs` · `parser.rs` · `modules.rs` |
+| Front end | `lexer.rs` · `ast.rs` · `parser.rs` · `modules.rs` · `typecheck.rs` |
 | Compiler | `compiler.rs` · `optimizer.rs` · `bytecode.rs` |
 | Runtime | `value.rs` · `vm.rs` · `capabilities.rs` · `coverage.rs` |
 | Storage & backends | `serialize.rs` · `codegen_c.rs` · `codegen_wasm.rs` |
-| Standard library | `builtins.rs` + `builtins_{map,encode,json,crypto,mathx,io,re,fmtx,path,time,system,bits,net,misc,http,threads,zip}.rs` |
-| Tooling | `main.rs` · `repl.rs` · `fmt.rs` · `docgen.rs` · `lsp.rs` · `dap.rs` · `mcp.rs` · `diagnostics.rs` · `testrunner.rs` · `benchcmd.rs` · `pkg.rs` · `lib.rs` |
+| Standard library | `builtins.rs` + `builtin_types.rs` + `builtins_{map,encode,json,crypto,mathx,io,re,fmtx,path,time,system,bits,net,misc,http,threads,zip}.rs` |
+| Tooling | `main.rs` · `cli_dx.rs` · `repl.rs` · `fmt.rs` · `docgen.rs` · `lsp.rs` · `dap.rs` · `mcp.rs` · `diagnostics.rs` · `testrunner.rs` · `benchcmd.rs` · `pkg.rs` · `lib.rs` |
 
 Extended documentation lives in [`ARCHITECTURE.md`](ARCHITECTURE.md) and
 [`docs/COMPILER_INTERNALS.md`](docs/COMPILER_INTERNALS.md) (pipeline, opcode set, disassembly
@@ -349,7 +382,7 @@ $ nova disasm examples/hello.nova
 
 | Suite | Command | Result |
 |---|---|---|
-| Cargo test suite (unit ×2 targets + 14 integration suites + doctest) | `cargo test --release` | **1,517 passed**, 0 failed, 5 ignored |
+| Cargo test suite (unit ×2 targets + 18 integration suites + doctest) | `cargo test --release` | **1,576 passed**, 0 failed, 5 ignored |
 | Language test files (`*_test.nova`) | `nova test tests_nova` | **68 / 68 passed** (default & `--typecheck=gradual`) |
 | Golden examples (stdout diff) | `powershell examples\run_all.ps1` | **61 / 61 passed** (default & `NOVA_TYPECHECK=gradual`) |
 | Fuzz suite (token soup, mutations, `.novac` corruption, deep nesting, REPL junk) | `cargo test --release --test fuzz_lang` | **25 / 25 passed**, no panics/hangs |
@@ -372,6 +405,7 @@ sub-10% deltas as noise.
 | Hash-indexed maps + in-place string concat | `map_build` **9.31×**; string concat became linear (2.98× at 100k chars, 18.5× at 200k) (`bench/RESULTS_V05.md`) |
 | Inline caches + hoisted checks | **~1.10–1.12×** geomean across the v6 suite (`const_loop` 1.27–1.36×) |
 | Compact 12B `FastOp` + flat global slots + TCO + superinstructions + O(1) zero-alloc `call_slice` + regex/fmt/time caches | **7,181.78 ms → 3,826.00 ms (1.88× overall)** across 38 common benchmarks (40/40 ok; `loop` 6.61×, `regex_scan` 6.00×, `strings` 5.47×, `collatz_big` 4.52×, `collatz` 4.16×, `b_regex` 4.04×, `format_heavy` 2.83×, `bits_builtins` 2.50× median / 2.92× min) |
+| v0.13.0 VM wave (unboxed arrays, fused bitwise ops, zero-alloc `path_normalize`) | **4,030.630 ms → 3,642.377 ms (1.11× overall)** across the 40-file suite (all 40 ok, 190/190 checksum lines identical; `bits_builtins` 1.57×, `path_ops` 1.49×, `bitwise_ops` 1.41×; earlier wave run 3,421.431 ms / 1.18×) |
 
 Run `scripts/bench_v6.ps1 -Runs 5` for the current suite, or
 `scripts/bench_v3.ps1 -Baseline <old-nova.exe>` to compare two builds.
@@ -385,20 +419,24 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 - **Language model**: dynamically typed by default. Optional type hints are checked at parse
   time for literals; with `--typecheck=gradual` (or `NOVA_TYPECHECK` / `nova.toml [types] mode`)
   a static checker enforces annotations (E0800-E0802), and `--typecheck=strict` adds full
-  inference-based checking (E0803-E0812). No generics/traits/macros, no classes or inheritance
-  (structs are map constructors with defaults), no methods, and imports are inlined at compile
-  time rather than dynamic modules. See [`docs/TYPE_SYSTEM_DESIGN.md`](docs/TYPE_SYSTEM_DESIGN.md).
+  inference-based checking (E0803-E0812). Generic functions (`fn id<T>(x: T) -> T`) and UFCS
+  method calls (`x.f(a)` dispatches to `x["f"](a)` for maps, otherwise `f(x, a)`) work across
+  the VM, `.novac`, WASM and C99 backends. There are no traits/macros, no classes or inheritance
+  (structs are map constructors with defaults), and imports are inlined at compile time rather
+  than dynamic modules. See [`docs/TYPE_SYSTEM_DESIGN.md`](docs/TYPE_SYSTEM_DESIGN.md).
 - **C backend (`nova cc`)** supports match, closures, try/catch, maps, labels, destructuring and
   the full builtin prelude — but HTTP is plaintext only there, and float formatting / Unicode
   beyond Latin-1 follow the C prelude's documented limits.
 - **WASM backend (`nova wasm`)** emits a self-contained WASI preview1 module with full bytecode
   opcode parity (int/float/bool/string/range/arrays/maps/closures/try-catch-throw/destructuring),
-  only importing `fd_write`, and **62 pure stdlib builtins** (core, map, UTF-8 string, array,
-  math, all 11 `bits` ops using native WASM `i64.clz/ctz/popcnt/rotl/rotr`, and 7 pure `mathx`
-  helpers). Host/IO/net/regex/json/crypto/time/env/thread builtins and `pow` are rejected cleanly
-  at compile time with `wasm: <feature> is not supported by the WASM backend yet`. Note that
-  `upper`/`lower`/`trim` are ASCII-scoped in WASM. You need a WASI runtime (e.g. Node's
-  `node:wasi`) to execute the output module.
+  only importing `wasi_snapshot_preview1.fd_write`, and **77 pure stdlib builtins** (core, map,
+  UTF-8 string, array, math, all 11 `bits` ops using native WASM `i64.clz/ctz/popcnt/rotl/rotr`,
+  7 pure `mathx` helpers, IEEE `pow`, SHA-256 / HMAC-SHA-256 / CRC-32 / Adler-32, RFC 8259 JSON,
+  the backtracking regex engine, and full Unicode `upper`/`lower`/`trim`). Host/IO/net/time/env/
+  thread builtins are rejected cleanly at compile time with `wasm: <feature> is not supported by
+  the WASM backend yet`. You need a WASI runtime (e.g. Node's `node:wasi`) to execute the output
+  module; the offline playground in `playground/` runs prebuilt `.wasm` demos (or any local
+  `.wasm`) only.
 - **HTTPS** uses Windows SChannel in the VM on Windows (TLS 1.2/1.3, system trust store). On
   Linux/macOS it falls back to the system `openssl` CLI (`s_client` with chain + hostname
   verification); if `openssl` is missing the error says so. The C backend's `http_request` is
@@ -443,7 +481,7 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 | [`docs/COMPILER_INTERNALS.md`](docs/COMPILER_INTERNALS.md) | Bytecode, disassembly walkthroughs, optimizer, extension guide |
 | [`docs/TYPE_SYSTEM_DESIGN.md`](docs/TYPE_SYSTEM_DESIGN.md) | Static type-system design, test matrix and implementation status (`--typecheck`) |
 | [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md) | Assets, trust boundaries, attack surfaces, six-capability policy, residual risks, OS-isolation guidance, reproducible security tests |
-| [`docs/WHATS_NEW_0.13.0.md`](docs/WHATS_NEW_0.13.0.md) | v0.13.0 release notes: UFCS, generics, type narrowing, 77 pure-WASM builtins (JSON, SHA-256/HMAC/CRC-32/Adler-32, regex, pow, Unicode), per-VM capabilities, directory-scoped fs roots, `--dry-run`, `--limit-mem`, lossless fmt, WASM playground, perf |
+| [`docs/WHATS_NEW_0.13.0.md`](docs/WHATS_NEW_0.13.0.md) | v0.13.0 release notes: UFCS, generics, type narrowing, 77 pure-WASM builtins (JSON, SHA-256/HMAC/CRC-32/Adler-32, regex, pow, Unicode), per-VM capabilities, directory-scoped fs roots, `--dry-run`, `--limit-mem`, lossless fmt, WASM playground, perf; plus post-release one-command DX (`eval`/`-e`, `new`, `doctor`, `completions`, installers, SHA256SUMS) |
 | [`docs/WHATS_NEW_0.12.0.md`](docs/WHATS_NEW_0.12.0.md) | v0.12.0 release notes: type checker, WASM parity, agent runtime/MCP hardening, capability security, performance mega-wave |
 | [`docs/WHATS_NEW_0.11.0.md`](docs/WHATS_NEW_0.11.0.md) | v0.11.0 release notes: cross-platform CI/releases, openssl TLS fallback, crates.io-ready package, sandbox/MCP deep-test fixes, `NOVA_GC_THRESHOLD` |
 | [`docs/WHATS_NEW_0.10.1.md`](docs/WHATS_NEW_0.10.1.md) | Security hardening release notes |
@@ -458,15 +496,16 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 
 ```text
 nova-lang/
-├── src/              44 Rust modules (compiler, VM, stdlib, backends, tooling)
-├── tests/            integration + fuzz suites (10 files)
+├── src/              47 Rust modules (compiler, VM, stdlib, backends, tooling)
+├── tests/            integration + fuzz suites (18 files)
 ├── tests_nova/       68 language test files (*_test.nova)
 ├── examples/         68 example programs + 61 golden outputs
 ├── bench/            benchmark suites v3–v6 + recorded results
 ├── docs/             language docs, agent docs, graded LLM tasks
 ├── spec/             EBNF grammar
 ├── assets/           logo artwork (logo.png transparent, logo-black.png on black), mark, favicon
-├── scripts/          benchmark harnesses (PowerShell)
+├── playground/       offline static WASM playground + 5 prebuilt demo modules
+├── scripts/          installers (install.ps1, install.sh) + benchmark harnesses
 ├── editors/vscode/   VS Code extension (syntax, snippets, config)
 ├── tree-sitter-nova/ tree-sitter grammar + queries
 ├── ARCHITECTURE.md · CONTRIBUTING.md · README.md

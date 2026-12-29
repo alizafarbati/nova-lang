@@ -23,6 +23,7 @@ mod builtins_threads;
 mod builtins_zip;
 mod bytecode;
 mod capabilities;
+mod cli_dx;
 mod codegen_c;
 mod codegen_wasm;
 mod compiler;
@@ -56,6 +57,10 @@ fn print_usage() {
     println!();
     println!("USAGE:");
     println!("  nova run [flags] <file>    compile and run a .nova program (or a .novac bytecode file)");
+    println!("  nova eval [flags] <code>   run inline Nova code directly (alias: nova -e <code>)");
+    println!("  nova new <project-dir>     scaffold a ready-to-run Nova project");
+    println!("  nova doctor [--json]       check PATH and optional companion tools");
+    println!("  nova completions <shell>   emit completions (powershell, bash, zsh, fish)");
     println!("  --typecheck[=MODE]         opt-in static type check (gradual or strict); also NOVA_TYPECHECK / nova.toml [types] mode");
     println!("      flags: --json  --coverage  --limit-ops N  --limit-mem B  --timeout MS  --dry-run  --sandbox  --allow-fs  --allow-fs-read[=DIR]  --allow-fs-write[=DIR]  --allow-net  --allow-env  --allow-process  --allow-threads  --audit-caps");
     println!("  nova profile <file>        run once and print the hottest source lines (top 20) + total ops");
@@ -466,6 +471,43 @@ struct RunStats {
     dry_run_text: Option<String>,
 }
 
+fn run_source_opts(src: &str, opts: &RunOpts) -> (Result<(), String>, RunStats) {
+    let started = Instant::now();
+    let mut stats = RunStats::default();
+    let mut machine = vm_for(opts);
+    let use_cap_ctx = opts.dry_run
+        || !opts.fs_read_roots.is_empty()
+        || !opts.fs_write_roots.is_empty()
+        || env::var("NOVA_DRY_RUN").ok().as_deref() == Some("1");
+    let (program, warnings) = match compile_source_with_caps(
+        src,
+        std::path::Path::new("."),
+        Some("<eval>"),
+        if use_cap_ctx { Some(machine.cap_context()) } else { None },
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            stats.duration_ms = started.elapsed().as_millis() as u64;
+            return (Err(e), stats);
+        }
+    };
+    stats.chunks = program.chunks.len();
+    stats.functions = program.functions.len();
+    stats.instructions = program.chunks.iter().map(|c| c.code.len()).sum();
+    stats.warnings = warnings;
+    let result = machine.run_program(&program);
+    stats.ops = machine.ops_executed();
+    stats.duration_ms = started.elapsed().as_millis() as u64;
+    if opts.audit_caps {
+        stats.audit_json = Some(machine.audit_caps_json());
+    }
+    if use_cap_ctx && (opts.dry_run || env::var("NOVA_DRY_RUN").ok().as_deref() == Some("1")) {
+        stats.dry_run_json = Some(machine.dry_run_json());
+        stats.dry_run_text = Some(machine.dry_run_summary_text());
+    }
+    (result, stats)
+}
+
 fn run_path_opts(path: &str, opts: &RunOpts) -> (Result<(), String>, RunStats) {
     let started = Instant::now();
     let mut stats = RunStats::default();
@@ -760,6 +802,10 @@ fn main() {
                 }
                 continue;
             }
+            if a == "-e" {
+                i += 2;
+                continue;
+            }
             if a.starts_with('-') && a.len() > 1 {
                 i += 1;
                 continue;
@@ -778,11 +824,39 @@ fn main() {
         print_usage();
         exit(1);
     }
-    if args[1] != "run" {
+    if args[1] != "run" && args[1] != "eval" && args[1] != "-e" {
         builtins_io::set_argv(args.iter().skip(2).cloned().collect());
     }
 
     let code = match args[1].as_str() {
+        "eval" | "-e" => {
+            let mut opts_args = args[2..].to_vec();
+            if opts_args.is_empty() {
+                report_run(
+                    Err("usage: nova eval [flags] <code>".to_string()),
+                    false,
+                )
+            } else {
+                match parse_run_args(&opts_args) {
+                    Ok(mut opts) => {
+                        let code_src = std::mem::take(&mut opts.file);
+                        opts.file = "<eval>".to_string();
+                        builtins_io::set_argv(opts.script_args.clone());
+                        apply_caps(&opts);
+                        let (result, stats) = run_source_opts(&code_src, &opts);
+                        report_run_opts(result, &stats, &opts)
+                    }
+                    Err(e) => {
+                        let want_json = opts_args.iter().any(|a| a == "--json");
+                        opts_args.clear();
+                        report_run(Err(e), want_json)
+                    }
+                }
+            }
+        }
+        "new" => cli_dx::run_new(&args[2..]),
+        "doctor" => cli_dx::run_doctor(&args[2..], VERSION),
+        "completions" => cli_dx::run_completions(&args[2..]),
         "run" => match parse_run_args(&args[2..]) {
             Ok(opts) => {
                 builtins_io::set_argv(opts.script_args.clone());
