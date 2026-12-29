@@ -74,6 +74,22 @@ fn compile_with_base(src: &str, base: &std::path::Path) -> Result<bytecode::Prog
     Ok(program)
 }
 
+fn compile_with_base_and_caps(
+    src: &str,
+    base: &std::path::Path,
+    cap_ctx: &Arc<capabilities::CapContext>,
+) -> Result<bytecode::Program, String> {
+    let tokens = lexer::lex(src)?;
+    let stmts = parser::parse_program(tokens)?;
+    let stmts = modules::expand_with_caps(stmts, base, cap_ctx)?;
+    typecheck::check_or_error(&stmts)?;
+    let mut program = compiler::compile(&stmts)?;
+    if std::env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
+        optimizer::optimize(&mut program);
+    }
+    Ok(program)
+}
+
 /// Compile and execute `src` on a fresh VM. Returns the VM so the caller can
 /// inspect globals that survived the run.
 pub fn run(src: &str) -> Result<VM, String> {
@@ -97,7 +113,8 @@ impl Engine {
 
     /// Compile and run `src` in this session.
     pub fn eval(&mut self, src: &str) -> Result<(), String> {
-        let program = compile(src)?;
+        let program =
+            compile_with_base_and_caps(src, std::path::Path::new("."), self.vm.cap_context())?;
         self.vm.run_program(&program)
     }
 
@@ -222,7 +239,7 @@ impl Engine {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
-        let program = compile_with_base(src, base)?;
+        let program = compile_with_base_and_caps(src, base, self.vm.cap_context())?;
         self.vm.run_program(&program)
     }
 
@@ -291,6 +308,50 @@ impl Engine {
         self.vm.set_output_capture(false);
         let out = self.vm.take_output();
         result.map(|_| out)
+    }
+
+    // ------------------------------------------------------------------
+    // v4 embedding API: per-VM capabilities, directory roots & mem cap
+    // ------------------------------------------------------------------
+
+    /// Configure the six runtime capabilities for this session only.
+    pub fn set_capabilities(&mut self, caps: capabilities::Caps) {
+        self.vm.set_capabilities(caps);
+    }
+
+    /// Return the active capability profile for this session.
+    pub fn capabilities(&self) -> capabilities::Caps {
+        self.vm.capabilities()
+    }
+
+    /// Restrict `fs.read` (including `import` and `path_absolute`) to paths
+    /// inside `roots`. An empty `Vec` leaves reads unrestricted when
+    /// `fs_read` is enabled.
+    pub fn set_fs_read_roots(&mut self, roots: Vec<std::path::PathBuf>) {
+        self.vm.set_fs_read_roots(roots);
+    }
+
+    /// Restrict `fs.write` to paths inside `roots`. An empty `Vec` leaves
+    /// writes unrestricted when `fs_write` is enabled.
+    pub fn set_fs_write_roots(&mut self, roots: Vec<std::path::PathBuf>) {
+        self.vm.set_fs_write_roots(roots);
+    }
+
+    /// Enable or disable per-VM capability audit recording.
+    pub fn set_audit_caps(&mut self, on: bool) {
+        self.vm.set_audit_caps(on);
+    }
+
+    /// Return this session's capability audit report as JSON.
+    pub fn audit_caps_json(&self) -> String {
+        self.vm.audit_caps_json()
+    }
+
+    /// Set (or clear, with `None`) a hard VM live-heap memory cap in bytes.
+    /// Exceeding it aborts execution with an uncatchable `memory limit exceeded`
+    /// error.
+    pub fn set_mem_limit(&mut self, bytes: Option<usize>) {
+        self.vm.set_mem_limit(bytes);
     }
 }
 

@@ -30,6 +30,8 @@ struct Parser {
     /// formatter can match hints to statements by position (see
     /// [`parse_program_with_annotation_slots`]).
     annotations: Vec<(usize, String, Annotation)>,
+    /// Generic type parameter names currently in scope while parsing a `fn`.
+    type_params: Vec<String>,
 }
 
 /// Type annotations parsed for one `let` / `const` / `fn` statement.
@@ -41,6 +43,8 @@ struct Parser {
 /// runtime behaviour.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Annotation {
+    /// Generic type parameters declared on a `fn` (`fn f<T, U>(...)`).
+    pub type_params: Vec<String>,
     /// `let x: int`, `const c: string`, or a hint after a destructuring
     /// pattern (`let [a, b]: int[] = xs;`).
     pub hint: Option<TypeHint>,
@@ -53,7 +57,8 @@ pub struct Annotation {
 impl Annotation {
     /// True when the statement carried no hint at all (slot-only entry).
     pub(crate) fn is_empty(&self) -> bool {
-        self.hint.is_none()
+        self.type_params.is_empty()
+            && self.hint.is_none()
             && self.ret.is_none()
             && self.param_hints.iter().all(|h| h.is_none())
     }
@@ -97,6 +102,7 @@ pub(crate) fn parse_program_with_annotation_slots(
         no_pipe: false,
         depth: 0,
         annotations: Vec::new(),
+        type_params: Vec::new(),
     };
     let mut stmts = Vec::new();
     while !p.at_eof() {
@@ -113,6 +119,7 @@ pub fn parse_expression(tokens: Vec<Token>) -> Result<Expr, String> {
         no_pipe: false,
         depth: 0,
         annotations: Vec::new(),
+        type_params: Vec::new(),
     };
     let e = p.parse_expr()?;
     if !p.at_eof() {
@@ -343,6 +350,28 @@ impl Parser {
                     return Ok(Stmt::ExprStmt { expr: e, line });
                 }
                 let name = self.expect_ident()?;
+                let mut fn_type_params: Vec<String> = Vec::new();
+                if self.eat(&Tok::Lt) {
+                    loop {
+                        let tp = self.expect_ident()?;
+                        if fn_type_params.contains(&tp) {
+                            return Err(format!(
+                                "line {}: duplicate type parameter '{}'",
+                                line, tp
+                            ));
+                        }
+                        fn_type_params.push(tp);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                        if self.check(&Tok::Gt) {
+                            break;
+                        }
+                    }
+                    self.expect(&Tok::Gt, "'>'")?;
+                }
+                let saved_tp_len = self.type_params.len();
+                self.type_params.extend(fn_type_params.iter().cloned());
                 self.expect(&Tok::LParen, "'('")?;
                 let mut params = Vec::new();
                 let mut param_hints: Vec<Option<TypeHint>> = Vec::new();
@@ -370,18 +399,22 @@ impl Parser {
                     line,
                     name.clone(),
                     Annotation {
+                        type_params: fn_type_params.clone(),
                         hint: None,
                         param_hints: param_hints.clone(),
                         ret: ret.clone(),
                     },
                 ));
-                let body = self.parse_block()?;
+                let body = self.parse_block();
+                self.type_params.truncate(saved_tp_len);
+                let body = body?;
                 Ok(Stmt::Fn {
                     name,
                     params,
                     body,
                     line,
                     hints: FnHints {
+                        type_params: fn_type_params,
                         params: param_hints,
                         ret,
                     },
@@ -675,7 +708,7 @@ impl Parser {
             }
             _ => self.expect_ident()?,
         };
-        if !TypeHint::NAMES.contains(&name.as_str()) {
+        if !TypeHint::NAMES.contains(&name.as_str()) && !self.type_params.contains(&name) {
             return Err(format!(
                 "line {}: unknown type '{}' (expected one of {})",
                 line,
@@ -1164,14 +1197,36 @@ impl Parser {
                     line,
                 };
             } else if self.eat(&Tok::Dot) {
-                // `expr.field` is sugar for `expr["field"]`; it works on any
-                // map and keeps the VM/value model untouched.
                 let field = self.expect_ident()?;
-                e = Expr::Index {
-                    target: Box::new(e),
-                    index: Box::new(Expr::Str(field)),
-                    line,
-                };
+                if self.eat(&Tok::LParen) {
+                    let mut args = Vec::new();
+                    if !self.check(&Tok::RParen) {
+                        loop {
+                            args.push(self.parse_expr()?);
+                            if !self.eat(&Tok::Comma) {
+                                break;
+                            }
+                            if self.check(&Tok::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Tok::RParen, "')'")?;
+                    e = Expr::MethodCall {
+                        target: Box::new(e),
+                        method: field,
+                        args,
+                        line,
+                    };
+                } else {
+                    // `expr.field` is sugar for `expr["field"]`; it works on any
+                    // map and keeps the VM/value model untouched.
+                    e = Expr::Index {
+                        target: Box::new(e),
+                        index: Box::new(Expr::Str(field)),
+                        line,
+                    };
+                }
             } else if self.eat(&Tok::QuestionDot) {
                 let index = if self.eat(&Tok::LBracket) {
                     let idx = self.parse_expr()?;
@@ -1281,6 +1336,7 @@ impl Parser {
             body,
             line,
             hints: FnHints {
+                type_params: Vec::new(),
                 params: vec![None; param_names.len()],
                 ret: None,
             },
@@ -1532,6 +1588,7 @@ impl Parser {
             // Only expressions live at interpolation top level, but a lambda
             // body inside one holds statements, so hints can be recorded here.
             annotations: Vec::new(),
+            type_params: Vec::new(),
         };
         let e = p
             .parse_expr()

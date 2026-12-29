@@ -6,15 +6,18 @@ How an agent (an LLM, an MCP client, or a harness) uses Nova as its execution la
 - **`(v0.9)` means the feature is not in this tree.** It is landing in parallel, so it is named for orientation but never demonstrated with invented output. Where a `(v0.9)` flag exists today only as an inert argument, the real current behaviour is shown instead.
 - Paths: examples use `demo.nova`, `tests\`, `data\`; `nova` stands for the CLI binary (`target\release\nova.exe` in this repo). Shell examples are PowerShell 5.1 (no `&&`; use `;` and `$LASTEXITCODE`). Inside Nova string literals use `/` in paths - `\` is an escape character.
 
-> **Update for nova 0.12.0.** This document was written against 0.8.0; the
+> **Update for nova 0.13.0.** This document was written against 0.8.0; the
 > `(v0.9)` labels and the 0.8.0 examples below are historical. Current features:
 > `run`/`check`/`disasm --json`, `--typecheck[=dynamic|gradual|strict]`,
-> `--sandbox` with six capability flags (`--allow-fs-read`, `--allow-fs-write`,
-> `--allow-fs`, `--allow-net`, `--allow-env`, `--allow-process`,
-> `--allow-threads`), `--audit-caps`, `--limit-ops N`, `--timeout MS`,
-> `--stats`, `--coverage`, `nova mcp`, `nova explain <CODE>`, `nova wasm`,
-> `nova dap`, `nova pkg`. See README, `nova help`, `docs/WHATS_NEW_0.12.0.md`
-> and `docs/SECURITY_ARCHITECTURE.md` for the current contract.
+> `--sandbox` with six capability flags (`--allow-fs-read[=DIR]`,
+> `--allow-fs-write[=DIR]`, `--allow-fs`, `--allow-net`, `--allow-env`,
+> `--allow-process`, `--allow-threads`), directory-scoped fs roots, per-VM
+> capability contexts, `--dry-run` (virtual FS/net diff overlay), `--audit-caps`,
+> `--limit-ops N`, `--limit-mem BYTES`, `--timeout MS`,
+> `--stats`, `--coverage`, `nova mcp` (with `dry_run` and `limit_mem`),
+> `nova explain <CODE>`, `nova wasm`, `nova dap`, `nova pkg`. See README,
+> `nova help`, `docs/WHATS_NEW_0.13.0.md` and `docs/SECURITY_ARCHITECTURE.md`
+> for the current contract.
 >
 > **MCP trust model.** `nova_run` runs sandboxed by default (`--sandbox
 > --limit-ops 50000000 --timeout 15000`), accepts `path` files only inside the
@@ -22,11 +25,14 @@ How an agent (an LLM, an MCP client, or a harness) uses Nova as its execution la
 > source with `create_new` so an existing file is never overwritten.
 > `NOVA_MCP_UNSAFE=1` restores the old unrestricted behavior.
 >
-> **Sandbox scope (0.12.0).** `--sandbox` / `NOVA_SANDBOX=1` denies all six
+> **Sandbox scope (0.13.0).** `--sandbox` / `NOVA_SANDBOX=1` denies all six
 > capability groups: `fs.read`, `fs.write`, `net.connect`, `env.read`,
 > `process.spawn`, `threads.create` (including host-metadata builtins and
 > compile-time `import` reads). Grant only what a run needs with `--allow-*`;
-> `--audit-caps` records allow/deny events. These checks are
+> `--allow-fs-read=DIR` / `--allow-fs-write=DIR` scope filesystem access to a
+> directory (traversal-safe); `--limit-mem N` caps VM-accounted heap (uncatchable
+> `E0317`); `--dry-run` overlays virtual FS/net and reports diffs without side
+> effects; `--audit-caps` records allow/deny events. These checks are
 > **application-level policy inside the Rust runtime, not OS isolation** — for
 > hostile native code use an OS/VM sandbox (see `docs/SECURITY_ARCHITECTURE.md`).
 

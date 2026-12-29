@@ -397,7 +397,6 @@ fn b_http_request(args: &[Value]) -> Result<Value, String> {
     if !(2..=4).contains(&args.len()) {
         return Err("http_request expects 2 to 4 argument(s)".to_string());
     }
-    net_allowed("http_request")?;
     let method = need_str("http_request", &args[0])?;
     let url = need_str("http_request", &args[1])?;
     let headers = match args.get(2) {
@@ -408,6 +407,24 @@ fn b_http_request(args: &[Value]) -> Result<Value, String> {
         Some(v) if !v.is_nil() => Some(need_str("http_request", v)?.as_str().to_string()),
         _ => None,
     };
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "http_request",
+            url.as_str(),
+            Some(method.as_str()),
+            body.as_ref().map(|b| b.len()),
+        );
+        let (out, cell) = map_new();
+        {
+            let mut pairs = cell.borrow_mut();
+            pairs.push((str_val("status".to_string()), Value::Int(0)));
+            pairs.push((str_val("headers".to_string()), map_new().0));
+            pairs.push((str_val("body".to_string()), str_val(String::new())));
+            pairs.push((str_val("dry_run".to_string()), Value::Bool(true)));
+        }
+        return Ok(out);
+    }
+    net_allowed("http_request")?;
     http_request_impl(method.as_str(), url.as_str(), &headers, body.as_deref())
 }
 

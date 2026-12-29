@@ -75,23 +75,69 @@ pub fn call(rel: u8, args: Vec<Value>) -> Result<Value, String> {
 }
 
 pub fn call_slice(rel: u8, args: &[Value]) -> Result<Value, String> {
-    let name = match NAMES.get(rel as usize) {
-        Some(n) => *n,
-        None => return Err(format!("unknown builtin id {}", rel)),
-    };
-    match name {
-        "popcount" => b_popcount(&args),
-        "clz" => b_clz(&args),
-        "ctz" => b_ctz(&args),
-        "bit_length" => b_bit_length(&args),
-        "rotl" => b_rotl(&args),
-        "rotr" => b_rotr(&args),
-        "bit_get" => b_bit_get(&args),
-        "bit_set" => b_bit_set(&args),
-        "bit_clear" => b_bit_clear(&args),
-        "swap_bytes" => b_swap_bytes(&args),
-        "reverse_bits" => b_reverse_bits(&args),
+    match rel {
+        0 => b_popcount(args),
+        1 => b_clz(args),
+        2 => b_ctz(args),
+        3 => b_bit_length(args),
+        4 => b_rotl(args),
+        5 => b_rotr(args),
+        6 => b_bit_get(args),
+        7 => b_bit_set(args),
+        8 => b_bit_clear(args),
+        9 => b_swap_bytes(args),
+        10 => b_reverse_bits(args),
         _ => Err(format!("unknown builtin id {}", rel)),
+    }
+}
+
+/// Zero-overhead happy-path helper for VM inline dispatch: handles valid
+/// integer/bool arguments without constructing error strings, returning `None`
+/// on any arity/type/range mismatch so the caller falls back to `call_slice`.
+#[inline(always)]
+pub fn fast_inline(rel: u8, args: &[Value]) -> Option<Value> {
+    match (rel, args) {
+        (0, [x]) => x.as_int().map(|v| Value::Int((v as u64).count_ones() as i64)),
+        (1, [x]) => x.as_int().map(|v| Value::Int((v as u64).leading_zeros() as i64)),
+        (2, [x]) => x.as_int().map(|v| Value::Int((v as u64).trailing_zeros() as i64)),
+        (3, [x]) => x
+            .as_int()
+            .map(|v| Value::Int((64 - v.unsigned_abs().leading_zeros()) as i64)),
+        (4, [x, n]) => match (x.as_int(), n.as_int()) {
+            (Some(v), Some(s)) => {
+                Some(Value::Int((v as u64).rotate_left(s.rem_euclid(64) as u32) as i64))
+            }
+            _ => None,
+        },
+        (5, [x, n]) => match (x.as_int(), n.as_int()) {
+            (Some(v), Some(s)) => {
+                Some(Value::Int((v as u64).rotate_right(s.rem_euclid(64) as u32) as i64))
+            }
+            _ => None,
+        },
+        (6, [x, n]) => match (x.as_int(), n.as_int()) {
+            (Some(v), Some(s)) if (0..64).contains(&s) => {
+                Some(Value::Bool((v as u64 >> (s as u32)) & 1 != 0))
+            }
+            _ => None,
+        },
+        (7, [x, n, on]) => match (x.as_int(), n.as_int(), on.as_bool()) {
+            (Some(v), Some(s), Some(b)) if (0..64).contains(&s) => {
+                let mask = 1u64 << (s as u32);
+                let out = if b { (v as u64) | mask } else { (v as u64) & !mask };
+                Some(Value::Int(out as i64))
+            }
+            _ => None,
+        },
+        (8, [x, n]) => match (x.as_int(), n.as_int()) {
+            (Some(v), Some(s)) if (0..64).contains(&s) => {
+                Some(Value::Int(((v as u64) & !(1u64 << (s as u32))) as i64))
+            }
+            _ => None,
+        },
+        (9, [x]) => x.as_int().map(|v| Value::Int((v as u64).swap_bytes() as i64)),
+        (10, [x]) => x.as_int().map(|v| Value::Int((v as u64).reverse_bits() as i64)),
+        _ => None,
     }
 }
 

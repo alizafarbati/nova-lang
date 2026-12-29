@@ -85,7 +85,7 @@
 
 use crate::ast::{AssignOp, AssignTarget, BinOp, Expr, LetKind, MatchArm, Pattern, PatternList, Stmt, TypeHint, UnOp};
 use crate::parser::Annotation;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// Format Nova source text. Lex and parse errors propagate as `Err`.
 ///
@@ -110,7 +110,8 @@ fn format_once(src: &str) -> Result<String, String> {
     let tokens = crate::lexer::lex(src)?;
     let (stmts, annotations) = crate::parser::parse_program_with_annotation_slots(tokens)?;
     let (comments, braces) = scan_source(src);
-    Ok(render_checked(&stmts, &annotations, &comments, &braces))
+    let raw_lits = scan_special_literals(src);
+    Ok(render_checked(&stmts, &annotations, &comments, &braces, &raw_lits))
 }
 
 /// Format a slice of top-level statements at indent 0.
@@ -121,7 +122,7 @@ fn format_once(src: &str) -> Result<String, String> {
 /// preserve them.
 #[allow(dead_code)]
 pub fn format_stmts(stmts: &[Stmt]) -> String {
-    render_checked(stmts, &[], &[], &[])
+    render_checked(stmts, &[], &[], &[], &RawLits::default())
 }
 
 // ---------------------------------------------------------------------------
@@ -212,6 +213,24 @@ fn scan_source(src: &str) -> (Vec<Comment>, Vec<(usize, usize)>) {
             });
             continue;
         }
+        // Raw string literal: r"..." keeps backslashes literal.
+        if c == 'r' && i + 1 < n && chars[i + 1] == '"' {
+            line_has_code = true;
+            i += 2;
+            while i < n {
+                let ch = chars[i];
+                if ch == '"' {
+                    i += 1;
+                    break;
+                }
+                if ch == '\n' {
+                    line += 1;
+                    line_has_code = false;
+                }
+                i += 1;
+            }
+            continue;
+        }
         // Plain string literal.
         if c == '"' {
             line_has_code = true;
@@ -250,36 +269,80 @@ fn scan_source(src: &str) -> (Vec<Comment>, Vec<(usize, usize)>) {
                 }
                 if ch == '{' {
                     i += 1;
+                    #[derive(Clone, Copy, PartialEq, Eq)]
+                    enum InterpStr {
+                        None,
+                        Plain,
+                        Escaped,
+                    }
                     let mut depth = 1usize;
+                    let mut str_state = InterpStr::None;
                     while i < n && depth > 0 {
                         let cch = chars[i];
-                        if cch == '"' {
-                            // String inside the interpolation.
-                            i += 1;
-                            while i < n {
-                                if chars[i] == '\\' {
-                                    i = (i + 2).min(n);
+                        if cch == '\n' {
+                            line += 1;
+                            line_has_code = false;
+                        }
+                        match str_state {
+                            InterpStr::Plain => {
+                                if cch == '\\' && i + 1 < n {
+                                    i += 2;
                                     continue;
                                 }
-                                if chars[i] == '"' {
+                                if cch == '"' {
+                                    str_state = InterpStr::None;
+                                }
+                                i += 1;
+                            }
+                            InterpStr::Escaped => {
+                                if cch == '\\'
+                                    && i + 2 < n
+                                    && chars[i + 1] == '\\'
+                                    && chars[i + 2] == '"'
+                                {
+                                    i += 3;
+                                    continue;
+                                }
+                                if cch == '\\' && i + 1 < n && chars[i + 1] == '"' {
+                                    str_state = InterpStr::None;
+                                    i += 2;
+                                    continue;
+                                }
+                                if cch == '\\' && i + 1 < n {
+                                    i += 2;
+                                    continue;
+                                }
+                                if cch == '"' {
                                     i += 1;
                                     break;
                                 }
                                 i += 1;
                             }
-                            continue;
+                            InterpStr::None => {
+                                if cch == '\\' && i + 1 < n && chars[i + 1] == '"' {
+                                    str_state = InterpStr::Escaped;
+                                    i += 2;
+                                    continue;
+                                }
+                                match cch {
+                                    '"' => {
+                                        str_state = InterpStr::Plain;
+                                        i += 1;
+                                    }
+                                    '{' => {
+                                        depth += 1;
+                                        i += 1;
+                                    }
+                                    '}' => {
+                                        depth -= 1;
+                                        i += 1;
+                                    }
+                                    _ => {
+                                        i += 1;
+                                    }
+                                }
+                            }
                         }
-                        if cch == '{' {
-                            depth += 1;
-                            i += 1;
-                            continue;
-                        }
-                        if cch == '}' {
-                            depth -= 1;
-                            i += 1;
-                            continue;
-                        }
-                        i += 1;
                     }
                     continue;
                 }
@@ -328,13 +391,309 @@ fn annotations_to_entries(annotations: &[(usize, String, Annotation)]) -> Vec<An
         .collect()
 }
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum LitKey {
+    Int(i64),
+    Float(u64),
+    Str(String),
+}
+
+type RawLits = HashMap<LitKey, VecDeque<Option<String>>>;
+
+/// Rescan `src` for literal spellings that `ast::Expr` erases: hex/bin/oct
+/// ints, `_`-separated ints/floats, raw strings `r"..."`, and strings with
+/// `\xHH` or `\u{...}` escapes. Plain canonical literals enqueue `None` so a
+/// plain literal earlier in the file never steals a later special spelling
+/// with the same decoded value.
+fn scan_special_literals(src: &str) -> RawLits {
+    let mut out: RawLits = HashMap::new();
+    let chars: Vec<char> = src.chars().collect();
+    let n = chars.len();
+    let mut i = 0usize;
+    if n > 0 && chars[0] == '\u{feff}' {
+        i = 1;
+    }
+    let push_lit = |map: &mut RawLits, key: LitKey, raw: Option<String>| {
+        map.entry(key).or_default().push_back(raw);
+    };
+    let scan_esc = |chars: &[char], idx: &mut usize| -> Option<(char, bool)> {
+        let n = chars.len();
+        if *idx >= n {
+            return None;
+        }
+        let e = chars[*idx];
+        *idx += 1;
+        match e {
+            'n' => Some(('\n', false)),
+            't' => Some(('\t', false)),
+            'r' => Some(('\r', false)),
+            '\\' => Some(('\\', false)),
+            '"' => Some(('"', false)),
+            '0' => Some(('\0', false)),
+            '\'' => Some(('\'', false)),
+            '{' => Some(('{', false)),
+            '}' => Some(('}', false)),
+            'x' if *idx + 1 < n => {
+                let hs: String = chars[*idx..*idx + 2].iter().collect();
+                *idx += 2;
+                let code = u32::from_str_radix(&hs, 16).ok()?;
+                Some((char::from_u32(code)?, true))
+            }
+            'u' if *idx < n && chars[*idx] == '{' => {
+                *idx += 1;
+                let mut hs = String::new();
+                while *idx < n && chars[*idx] != '}' {
+                    hs.push(chars[*idx]);
+                    *idx += 1;
+                }
+                if *idx >= n || chars[*idx] != '}' {
+                    return None;
+                }
+                *idx += 1;
+                let code = u32::from_str_radix(&hs, 16).ok()?;
+                Some((char::from_u32(code)?, true))
+            }
+            _ => None,
+        }
+    };
+    fn scan_slice(
+        chars: &[char],
+        out: &mut RawLits,
+        push_lit: &impl Fn(&mut RawLits, LitKey, Option<String>),
+        scan_esc: &impl Fn(&[char], &mut usize) -> Option<(char, bool)>,
+    ) {
+        let n = chars.len();
+        let mut i = 0usize;
+        while i < n {
+            let c = chars[i];
+            if c == '/' && i + 1 < n && chars[i + 1] == '/' {
+                i += 2;
+                while i < n && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if c == '/' && i + 1 < n && chars[i + 1] == '*' {
+                i += 2;
+                while i < n {
+                    if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if c == 'r' && i + 1 < n && chars[i + 1] == '"' {
+                let start = i;
+                i += 2;
+                let mut val = String::new();
+                while i < n && chars[i] != '"' {
+                    val.push(chars[i]);
+                    i += 1;
+                }
+                if i < n {
+                    i += 1;
+                }
+                let raw: String = chars[start..i].iter().collect();
+                push_lit(out, LitKey::Str(val), Some(raw));
+                continue;
+            }
+            if c == 'f' && i + 1 < n && chars[i + 1] == '"' {
+                let start = i + 1;
+                i += 2;
+                let mut val = String::new();
+                let mut has_special = false;
+                let mut has_expr = false;
+                while i < n {
+                    let ch = chars[i];
+                    if ch == '"' {
+                        i += 1;
+                        break;
+                    }
+                    if ch == '\\' {
+                        i += 1;
+                        if let Some((dc, sp)) = scan_esc(chars, &mut i) {
+                            val.push(dc);
+                            has_special |= sp;
+                        }
+                        continue;
+                    }
+                    if ch == '{' {
+                        has_expr = true;
+                        i += 1;
+                        let expr_start = i;
+                        let mut depth = 1usize;
+                        let mut in_plain = false;
+                        let mut in_esc = false;
+                        while i < n && depth > 0 {
+                            let cc = chars[i];
+                            if in_plain {
+                                if cc == '\\' && i + 1 < n {
+                                    i += 2;
+                                    continue;
+                                }
+                                if cc == '"' {
+                                    in_plain = false;
+                                }
+                                i += 1;
+                            } else if in_esc {
+                                if cc == '\\' && i + 2 < n && chars[i + 1] == '\\' && chars[i + 2] == '"' {
+                                    i += 3;
+                                    continue;
+                                }
+                                if cc == '\\' && i + 1 < n && chars[i + 1] == '"' {
+                                    in_esc = false;
+                                    i += 2;
+                                    continue;
+                                }
+                                i += 1;
+                            } else if cc == '\\' && i + 1 < n && chars[i + 1] == '"' {
+                                in_esc = true;
+                                i += 2;
+                            } else if cc == '"' {
+                                in_plain = true;
+                                i += 1;
+                            } else if cc == '{' {
+                                depth += 1;
+                                i += 1;
+                            } else if cc == '}' {
+                                depth -= 1;
+                                if depth == 0 {
+                                    // Unescape `\"` inside interpolation expressions before recursing.
+                                    let inner: String = chars[expr_start..i].iter().collect();
+                                    let unesc = inner.replace("\\\"", "\"").replace("\\\\", "\\");
+                                    let ic: Vec<char> = unesc.chars().collect();
+                                    scan_slice(&ic, out, push_lit, scan_esc);
+                                    i += 1;
+                                    break;
+                                }
+                                i += 1;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        continue;
+                    }
+                    val.push(ch);
+                    i += 1;
+                }
+                if !has_expr {
+                    let raw: String = chars[start..i].iter().collect();
+                    push_lit(out, LitKey::Str(val), if has_special { Some(raw) } else { None });
+                }
+                continue;
+            }
+            if c == '"' {
+                let start = i;
+                i += 1;
+                let mut val = String::new();
+                let mut has_special = false;
+                while i < n {
+                    let ch = chars[i];
+                    if ch == '"' {
+                        i += 1;
+                        break;
+                    }
+                    if ch == '\\' {
+                        i += 1;
+                        if let Some((dc, sp)) = scan_esc(chars, &mut i) {
+                            val.push(dc);
+                            has_special |= sp;
+                        }
+                        continue;
+                    }
+                    val.push(ch);
+                    i += 1;
+                }
+                let raw: String = chars[start..i].iter().collect();
+                push_lit(out, LitKey::Str(val), if has_special { Some(raw) } else { None });
+                continue;
+            }
+            if c.is_ascii_digit() {
+                let start = i;
+                if c == '0' && i + 1 < n && matches!(chars[i + 1], 'x' | 'X' | 'b' | 'B' | 'o' | 'O') {
+                    let radix = match chars[i + 1] {
+                        'x' | 'X' => 16,
+                        'b' | 'B' => 2,
+                        _ => 8,
+                    };
+                    i += 2;
+                    let mut digits = String::new();
+                    while i < n && (chars[i].is_ascii_hexdigit() || chars[i] == '_') {
+                        if chars[i] != '_' {
+                            digits.push(chars[i]);
+                        }
+                        i += 1;
+                    }
+                    if let Ok(u) = u64::from_str_radix(&digits, radix) {
+                        let raw: String = chars[start..i].iter().collect();
+                        push_lit(out, LitKey::Int(u as i64), Some(raw));
+                    }
+                    continue;
+                }
+                let mut has_sep = false;
+                while i < n && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                    has_sep |= chars[i] == '_';
+                    i += 1;
+                }
+                let mut is_float = false;
+                if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                    is_float = true;
+                    i += 1;
+                    while i < n && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                        has_sep |= chars[i] == '_';
+                        i += 1;
+                    }
+                }
+                if i < n && (chars[i] == 'e' || chars[i] == 'E') {
+                    let mut j = i + 1;
+                    if j < n && (chars[j] == '+' || chars[j] == '-') {
+                        j += 1;
+                    }
+                    if j < n && chars[j].is_ascii_digit() {
+                        is_float = true;
+                        i = j;
+                        while i < n && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                            has_sep |= chars[i] == '_';
+                            i += 1;
+                        }
+                    }
+                }
+                let raw: String = chars[start..i].iter().collect();
+                let clean: String = raw.chars().filter(|&ch| ch != '_').collect();
+                if is_float {
+                    if let Ok(f) = clean.parse::<f64>() {
+                        push_lit(out, LitKey::Float(f.to_bits()), if has_sep { Some(raw) } else { None });
+                    }
+                } else if let Ok(v) = clean.parse::<i64>() {
+                    push_lit(out, LitKey::Int(v), if has_sep { Some(raw) } else { None });
+                }
+                continue;
+            }
+            if c.is_ascii_alphabetic() || c == '_' {
+                while i < n && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    let _ = i;
+    scan_slice(&chars, &mut out, &push_lit, &scan_esc);
+    out
+}
+
 fn render_checked(
     stmts: &[Stmt],
     annotations: &[(usize, String, Annotation)],
     comments: &[Comment],
     braces: &[(usize, usize)],
+    raw_lits: &RawLits,
 ) -> String {
-    render_checked_entries(stmts, annotations_to_entries(annotations), comments, braces).0
+    let mut rl = raw_lits.clone();
+    render_checked_entries(stmts, annotations_to_entries(annotations), comments, braces, &mut rl).0
 }
 
 /// Render `stmts` with the f-string re-sugar gate and return the chosen text
@@ -346,9 +705,14 @@ fn render_checked_entries(
     entries: Vec<AnnEntry>,
     comments: &[Comment],
     braces: &[(usize, usize)],
+    raw_lits: &mut RawLits,
 ) -> (String, Vec<AnnEntry>) {
-    let (plain, plain_entries) = render_entries(stmts, entries.clone(), comments, braces, false);
-    let (sugar, sugar_entries) = render_entries(stmts, entries, comments, braces, true);
+    let mut plain_lits = raw_lits.clone();
+    let (plain, plain_entries) =
+        render_entries(stmts, entries.clone(), comments, braces, false, &mut plain_lits);
+    let mut sugar_lits = raw_lits.clone();
+    let (sugar, sugar_entries) =
+        render_entries(stmts, entries, comments, braces, true, &mut sugar_lits);
     if sugar != plain {
         // Accept the re-sugared form only when it re-parses to the identical
         // AST and re-formats byte-identically.
@@ -356,20 +720,24 @@ fn render_checked_entries(
             if let Ok((stmts2, ann2)) = crate::parser::parse_program_with_annotation_slots(tokens) {
                 if same_stmts(stmts, &stmts2) {
                     let (c2, b2) = scan_source(&sugar);
+                    let mut rl2 = scan_special_literals(&sugar);
                     let (again, _) = render_entries(
                         &stmts2,
                         annotations_to_entries(&ann2),
                         &c2,
                         &b2,
                         true,
+                        &mut rl2,
                     );
                     if again == sugar {
+                        *raw_lits = sugar_lits;
                         return (sugar, sugar_entries);
                     }
                 }
             }
         }
     }
+    *raw_lits = plain_lits;
     (plain, plain_entries)
 }
 
@@ -379,6 +747,7 @@ fn render_entries(
     comments: &[Comment],
     braces: &[(usize, usize)],
     sugar: bool,
+    raw_lits: &mut RawLits,
 ) -> (String, Vec<AnnEntry>) {
     let mut f = Fmt {
         out: String::new(),
@@ -388,6 +757,7 @@ fn render_entries(
         brace_idx: 0,
         sugar,
         annotations: entries,
+        raw_lits: std::mem::take(raw_lits),
     };
     for (i, stmt) in stmts.iter().enumerate() {
         if i > 0
@@ -402,6 +772,7 @@ fn render_entries(
     while let Some(c) = f.comments.pop_front() {
         f.emit_comment_raw(&c);
     }
+    *raw_lits = f.raw_lits;
     (f.out, f.annotations)
 }
 
@@ -460,6 +831,25 @@ fn same_expr(a: &Expr, b: &Expr) -> bool {
                 target: t2, index: i2, ..
             },
         ) => same_expr(t1, t2) && same_expr(i1, i2),
+        (
+            Expr::MethodCall {
+                target: t1,
+                method: m1,
+                args: a1,
+                ..
+            },
+            Expr::MethodCall {
+                target: t2,
+                method: m2,
+                args: a2,
+                ..
+            },
+        ) => {
+            m1 == m2
+                && same_expr(t1, t2)
+                && a1.len() == a2.len()
+                && a1.iter().zip(a2.iter()).all(|(x, y)| same_expr(x, y))
+        }
         (Expr::Array(x), Expr::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same_expr(p, q))
         }
@@ -754,7 +1144,10 @@ fn expr_prec(e: &Expr) -> u8 {
         | Expr::MapLit(..) => PREC_PRIMARY,
         Expr::Unary { .. } => PREC_UNARY,
         Expr::Binary { op, .. } => binop_prec(*op),
-        Expr::Call { .. } | Expr::Index { .. } | Expr::OptIndex { .. } => PREC_POSTFIX,
+        Expr::Call { .. }
+        | Expr::Index { .. }
+        | Expr::OptIndex { .. }
+        | Expr::MethodCall { .. } => PREC_POSTFIX,
         Expr::Range(_, _) => PREC_RANGE,
         Expr::Ternary { .. } => PREC_TERNARY,
     }
@@ -772,6 +1165,7 @@ fn expr_prec(e: &Expr) -> u8 {
 struct ExprCtx<'a> {
     sugar: bool,
     annotations: &'a mut Vec<AnnEntry>,
+    raw_lits: &'a mut RawLits,
 }
 
 /// Render the statements of an expression-nested block (lambda body or match
@@ -780,7 +1174,7 @@ struct ExprCtx<'a> {
 /// entries (with the `used` flags of the chosen pass) are written back to `cx`.
 fn render_stmt_body(stmts: &[Stmt], cx: &mut ExprCtx) -> String {
     let entries = std::mem::take(cx.annotations);
-    let (out, entries) = render_checked_entries(stmts, entries, &[], &[]);
+    let (out, entries) = render_checked_entries(stmts, entries, &[], &[], cx.raw_lits);
     *cx.annotations = entries;
     out
 }
@@ -838,11 +1232,17 @@ fn fmt_arm_body(arm: &MatchArm, cx: &mut ExprCtx) -> String {
     format!("{{ {} }}", parts.join(" "))
 }
 
+fn take_raw_lit(map: &mut RawLits, key: LitKey) -> Option<String> {
+    map.get_mut(&key)?.pop_front().flatten()
+}
+
 fn fmt_expr_bare(e: &Expr, cx: &mut ExprCtx) -> String {
     match e {
-        Expr::Int(i) => i.to_string(),
-        Expr::Float(f) => float_literal(*f),
-        Expr::Str(s) => quote_string(s),
+        Expr::Int(i) => take_raw_lit(cx.raw_lits, LitKey::Int(*i)).unwrap_or_else(|| i.to_string()),
+        Expr::Float(f) => take_raw_lit(cx.raw_lits, LitKey::Float(f.to_bits()))
+            .unwrap_or_else(|| float_literal(*f)),
+        Expr::Str(s) => take_raw_lit(cx.raw_lits, LitKey::Str(s.clone()))
+            .unwrap_or_else(|| quote_string(s)),
         Expr::Bool(b) => b.to_string(),
         Expr::Nil => "nil".to_string(),
         Expr::Var(name) => name.clone(),
@@ -890,6 +1290,19 @@ fn fmt_expr_bare(e: &Expr, cx: &mut ExprCtx) -> String {
                 rendered.push(fmt_expr(a, cx));
             }
             format!("{}({})", c, rendered.join(", "))
+        }
+        Expr::MethodCall {
+            target,
+            method,
+            args,
+            ..
+        } => {
+            let t = fmt_expr_prec(target, PREC_POSTFIX, cx);
+            let mut rendered: Vec<String> = Vec::with_capacity(args.len());
+            for a in args {
+                rendered.push(fmt_expr(a, cx));
+            }
+            format!("{}.{}({})", t, method, rendered.join(", "))
         }
         Expr::OptIndex { target, index, .. } => {
             let t = fmt_expr_prec(target, PREC_POSTFIX, cx);
@@ -1184,6 +1597,8 @@ struct Fmt {
     sugar: bool,
     /// Type annotations recovered by the parser, consumed as statements print.
     annotations: Vec<AnnEntry>,
+    /// Preserved raw spellings for special numeric/string literals.
+    raw_lits: RawLits,
 }
 
 /// One pending annotation, keyed by the annotated statement's source line and
@@ -1257,6 +1672,7 @@ impl Fmt {
         ExprCtx {
             sugar: self.sugar,
             annotations: &mut self.annotations,
+            raw_lits: &mut self.raw_lits,
         }
     }
 
@@ -1393,7 +1809,7 @@ impl Fmt {
                 self.emit_line(*line, &text);
             }
             Stmt::Fn {
-                name, params, body, line, ..
+                name, params, body, line, hints, ..
             } => {
                 let ann = self.take_annotation(*line, name);
                 let param_hints = ann
@@ -1404,10 +1820,21 @@ impl Fmt {
                     Some(h) => format!(" -> {}", h.display()),
                     None => String::new(),
                 };
+                let tps = if !hints.type_params.is_empty() {
+                    format!("<{}>", hints.type_params.join(", "))
+                } else {
+                    match ann.as_ref() {
+                        Some(a) if !a.type_params.is_empty() => {
+                            format!("<{}>", a.type_params.join(", "))
+                        }
+                        _ => String::new(),
+                    }
+                };
                 let (_open, close) = self.open_block();
                 let text = format!(
-                    "fn {}({}){} {{",
+                    "fn {}{}({}){} {{",
                     name,
+                    tps,
                     fmt_param_list(params, param_hints),
                     ret
                 );
@@ -2832,5 +3259,38 @@ let z = 2;
             "let m = f\"{match 1 { 1 => { let y: int = 2; y }, _ => 0 }}\";",
             "let m = f\"{match 1 { 1 => { let y: int = 2; y }, _ => 0 }}\";\n",
         );
+    }
+
+    #[test]
+    fn fstring_escaped_quotes_preserve_comments_and_roundtrip() {
+        assert_fmt(
+            "let s = f\"{x ?? \\\"no\\\"}\"; // trailing\nlet y = 1;\n",
+            "let s = f\"{x ?? \"no\"}\"; // trailing\nlet y = 1;\n",
+        );
+        assert_fmt(
+            "let s = f\"{x ?? \\\"a}b\\\"}\";\n",
+            "let s = f\"{x ?? \"a\\}b\"}\";\n",
+        );
+    }
+
+    #[test]
+    fn lossless_special_literals_roundtrip_and_disambiguate() {
+        let src = concat!(
+            "let p = 255;\n",
+            "let h = 0xFF;\n",
+            "let h2 = 0xDE_AD_BE_EF;\n",
+            "let b = 0b1010_0101;\n",
+            "let o = 0o755;\n",
+            "let n = 1_000_000;\n",
+            "let f = 3.14_15;\n",
+            "let plain = \"A\";\n",
+            "let hex_s = \"\\x41\";\n",
+            "let uni_s = \"\\u{1F600}\";\n",
+            "let raw = r\"a\\nb\";\n",
+            "let raw_end = r\"C:\\\"; // trailing ok\n",
+            "let neg = -0x10;\n",
+            "let interp = f\"v={0xFF}\";\n",
+        );
+        assert_fmt(src, src);
     }
 }

@@ -1042,7 +1042,7 @@ impl<W: Write> Shared<W> {
                 .cloned()
                 .ok_or_else(|| "stale variables reference".to_string())?;
             let mut out = Vec::new();
-            if let Some(arr) = v.as_array_cell() {
+            if let Some(arr) = v.as_array() {
                 let items: Vec<Value> = arr.borrow().clone();
                 for (i, item) in items.iter().enumerate() {
                     out.push(self.var_entry(&format!("[{}]", i), item));
@@ -1182,6 +1182,24 @@ fn eval_expr(e: &Expr, ctx: &EvalCtx) -> Result<Value, String> {
             }
             let i = eval_expr(index, ctx)?;
             eval_index(&t, &i)
+        }
+        Expr::MethodCall { target, method, args, .. } => {
+            let t = eval_expr(target, ctx)?;
+            let mut av = Vec::with_capacity(args.len());
+            for a in args {
+                av.push(eval_expr(a, ctx)?);
+            }
+            if let Some(m) = t.as_map() {
+                if let Some((_, v)) = m
+                    .borrow()
+                    .iter()
+                    .find(|(k, _)| k.as_str_ref() == Some(method.as_str()))
+                {
+                    return Err(format!("dap: calling map method '{}' ({}) is not supported in watch eval", method, v.type_name()));
+                }
+            }
+            let _ = av;
+            Err(format!("dap: calling UFCS method '{}' is not supported in watch eval", method))
         }
         Expr::Index { target, index, .. } => {
             let t = eval_expr(target, ctx)?;
@@ -1329,20 +1347,11 @@ fn eval_index(t: &Value, i: &Value) -> Result<Value, String> {
         }
         return Err(format!("key not found: {}", i.display()));
     }
-    if let Some(arr) = t.as_array_cell() {
+    if let Some(arr) = t.as_fast_array() {
         let n = i
             .as_int()
             .ok_or_else(|| format!("index must be an int, got {}", i.type_name()))?;
-        let items = arr.borrow();
-        let len = items.len() as i64;
-        let mut idx = n;
-        if idx < 0 {
-            idx += len;
-        }
-        if idx < 0 || idx >= len {
-            return Err(format!("index {} out of range (length {})", n, len));
-        }
-        return Ok(items[idx as usize].clone());
+        return crate::value::array_get_index(arr, n);
     }
     if let Some(s) = t.as_str_ref() {
         let n = i

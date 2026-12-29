@@ -101,24 +101,41 @@ fn fs_read_allowed(name: &str) -> Result<(), String> {
     crate::capabilities::check(crate::capabilities::Perm::FsRead, name)
 }
 
-fn fs_write_allowed(name: &str) -> Result<(), String> {
-    crate::capabilities::check(crate::capabilities::Perm::FsWrite, name)
+fn fs_read_path(name: &str, path: &str) -> Result<(), String> {
+    crate::capabilities::check_fs_path(crate::capabilities::Perm::FsRead, name, path)
+}
+
+fn fs_write_path(name: &str, path: &str) -> Result<(), String> {
+    crate::capabilities::check_fs_path(crate::capabilities::Perm::FsWrite, name, path)
 }
 
 fn b_read_file(args: &[Value]) -> Result<Value, String> {
     arity("read_file", args, 1)?;
-    fs_read_allowed("read_file")?;
     let path = str_arg("read_file", &args[0])?;
-    fs::read_to_string(path.as_str())
-        .map(|s| Value::Str(Rc::new(s)))
-        .map_err(|e| format!("read_file: cannot read '{}': {}", path, e))
+    if let Some(res) = crate::capabilities::dry_run_read_file(path.as_str()) {
+        let s = res?;
+        crate::vm::mem_account(s.len())?;
+        return Ok(Value::Str(Rc::new(s)));
+    }
+    fs_read_path("read_file", path.as_str())?;
+    if let Ok(meta) = fs::metadata(path.as_str()) {
+        crate::vm::mem_account(meta.len() as usize)?;
+    }
+    let s = fs::read_to_string(path.as_str())
+        .map_err(|e| format!("read_file: cannot read '{}': {}", path, e))?;
+    crate::vm::mem_account(s.len())?;
+    Ok(Value::Str(Rc::new(s)))
 }
 
 fn b_write_file(args: &[Value]) -> Result<Value, String> {
     arity("write_file", args, 2)?;
-    fs_write_allowed("write_file")?;
     let path = str_arg("write_file", &args[0])?;
     let content = str_arg("write_file", &args[1])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_write_file(path.as_str(), content.as_str())?;
+        return Ok(Value::Nil);
+    }
+    fs_write_path("write_file", path.as_str())?;
     fs::write(path.as_str(), content.as_bytes())
         .map_err(|e| format!("write_file: cannot write '{}': {}", path, e))?;
     Ok(Value::Nil)
@@ -126,9 +143,13 @@ fn b_write_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_append_file(args: &[Value]) -> Result<Value, String> {
     arity("append_file", args, 2)?;
-    fs_write_allowed("append_file")?;
     let path = str_arg("append_file", &args[0])?;
     let content = str_arg("append_file", &args[1])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_append_file(path.as_str(), content.as_str())?;
+        return Ok(Value::Nil);
+    }
+    fs_write_path("append_file", path.as_str())?;
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -141,15 +162,22 @@ fn b_append_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_file_exists(args: &[Value]) -> Result<Value, String> {
     arity("file_exists", args, 1)?;
-    fs_read_allowed("file_exists")?;
     let path = str_arg("file_exists", &args[0])?;
+    if let Some(res) = crate::capabilities::dry_run_file_exists(path.as_str()) {
+        return Ok(Value::Bool(res?));
+    }
+    fs_read_path("file_exists", path.as_str())?;
     Ok(Value::Bool(Path::new(path.as_str()).exists()))
 }
 
 fn b_remove_file(args: &[Value]) -> Result<Value, String> {
     arity("remove_file", args, 1)?;
-    fs_write_allowed("remove_file")?;
     let path = str_arg("remove_file", &args[0])?;
+    if crate::capabilities::is_dry_run() {
+        let existed = crate::capabilities::dry_run_remove_file(path.as_str())?;
+        return Ok(Value::Bool(existed));
+    }
+    fs_write_path("remove_file", path.as_str())?;
     if !Path::new(path.as_str()).exists() {
         return Ok(Value::Bool(false));
     }
@@ -160,8 +188,15 @@ fn b_remove_file(args: &[Value]) -> Result<Value, String> {
 
 fn b_list_dir(args: &[Value]) -> Result<Value, String> {
     arity("list_dir", args, 1)?;
-    fs_read_allowed("list_dir")?;
     let path = str_arg("list_dir", &args[0])?;
+    if let Some(mut out) = crate::capabilities::dry_run_list_dir(path.as_str())? {
+        out.sort();
+        crate::vm::mem_account(out.len().saturating_mul(std::mem::size_of::<Value>() + 32))?;
+        return Ok(Value::Array(Rc::new(std::cell::RefCell::new(
+            out.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+        ))));
+    }
+    fs_read_path("list_dir", path.as_str())?;
     let rd = fs::read_dir(path.as_str())
         .map_err(|e| format!("list_dir: cannot read '{}': {}", path, e))?;
     let mut out: Vec<String> = Vec::new();
@@ -170,6 +205,7 @@ fn b_list_dir(args: &[Value]) -> Result<Value, String> {
         out.push(entry.file_name().to_string_lossy().into_owned());
     }
     out.sort();
+    crate::vm::mem_account(out.len().saturating_mul(std::mem::size_of::<Value>() + 32))?;
     Ok(Value::Array(Rc::new(std::cell::RefCell::new(
         out.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
     ))))
@@ -187,6 +223,7 @@ fn b_read_line(args: &[Value]) -> Result<Value, String> {
     while line.ends_with('\n') || line.ends_with('\r') {
         line.pop();
     }
+    crate::vm::mem_account(line.len())?;
     Ok(Value::Str(Rc::new(line)))
 }
 
@@ -196,6 +233,7 @@ fn b_read_all(args: &[Value]) -> Result<Value, String> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .map_err(|e| format!("read_all: {}", e))?;
+    crate::vm::mem_account(buf.len())?;
     Ok(Value::Str(Rc::new(buf)))
 }
 
@@ -237,8 +275,12 @@ fn b_cwd(args: &[Value]) -> Result<Value, String> {
 
 fn b_mkdir(args: &[Value]) -> Result<Value, String> {
     arity("mkdir", args, 1)?;
-    fs_write_allowed("mkdir")?;
     let path = str_arg("mkdir", &args[0])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_mkdir(path.as_str())?;
+        return Ok(Value::Nil);
+    }
+    fs_write_path("mkdir", path.as_str())?;
     fs::create_dir_all(path.as_str())
         .map_err(|e| format!("mkdir: cannot create '{}': {}", path, e))?;
     Ok(Value::Nil)

@@ -4,6 +4,8 @@
 # build / transpiler artifacts
 *.novac
 *.wasm
+# Prebuilt playground demo modules are committed for the static site
+!playground/demos/*.wasm
 *.exe
 *.pdb
 *.o

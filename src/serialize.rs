@@ -1092,7 +1092,7 @@ fn validate_chunk(ci: usize, ch: &Chunk) -> Result<(), String> {
                         ci, ch.name, ip, k, nconsts
                     )));
                 }
-                if ch.consts[k as usize].as_array_cell().is_none() {
+                if ch.consts[k as usize].as_fast_array().is_none() {
                     return Err(corrupt(format!(
                         "chunk {} '{}' instruction {}: UnpackMap index {} refers to a {} constant, expected array",
                         ci,

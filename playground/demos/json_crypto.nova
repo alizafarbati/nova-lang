@@ -1,0 +1,9 @@
+// Pure-WASM JSON (RFC 8259) + FIPS 180-4 SHA-256 + HMAC-SHA-256 + CRC-32.
+
+let raw = "{\"lang\":\"Nova\",\"features\":[\"wasm\",\"ufcs\",\"generics\"],\"version\":13}";
+let data = json_parse(raw);
+print(json_pretty(data));
+print("sha256('abc'):", sha256("abc"));
+print("hmac_sha256:  ", hmac_sha256("secret", "nova-wasm"));
+print("crc32:        ", crc32("123456789"));
+print("adler32:      ", adler32("Wikipedia"));

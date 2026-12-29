@@ -74,6 +74,15 @@ pub fn expand(stmts: Vec<Stmt>, base: &Path) -> Result<Vec<Stmt>, String> {
     expand_inner(stmts, base, &mut ctx)
 }
 
+/// [`expand`] with an explicit capability context for `import` file-read checks.
+pub fn expand_with_caps(
+    stmts: Vec<Stmt>,
+    base: &Path,
+    cap_ctx: &std::sync::Arc<crate::capabilities::CapContext>,
+) -> Result<Vec<Stmt>, String> {
+    crate::capabilities::with_context(cap_ctx, || expand(stmts, base))
+}
+
 /// Expansion state shared by the whole program.
 struct Ctx {
     /// Plain imports already inlined (unchanged legacy dedupe).
@@ -206,8 +215,16 @@ fn expand_namespaced(
 /// imports are compile-time file reads, so they are refused: otherwise a
 /// sandboxed script could use `import` as a file-existence or content oracle.
 fn read_import(p: &Path, line: usize, path: &str) -> Result<String, String> {
-    if let Err(err) = crate::capabilities::check(crate::capabilities::Perm::FsRead, "import") {
-        return Err(format!("line {}: cannot import '{}': {}", line, path, err.strip_prefix("import: ").unwrap_or(&err)));
+    let p_str = p.to_string_lossy();
+    if let Err(err) =
+        crate::capabilities::check_fs_path(crate::capabilities::Perm::FsRead, "import", &p_str)
+    {
+        return Err(format!(
+            "line {}: cannot import '{}': {}",
+            line,
+            path,
+            err.strip_prefix("import: ").unwrap_or(&err)
+        ));
     }
     std::fs::read_to_string(p)
         .map_err(|e| format!("line {}: cannot import '{}': {}", line, path, e))
@@ -532,6 +549,12 @@ impl<'a> Renamer<'a> {
                 self.expr(target);
                 self.expr(index);
             }
+            Expr::MethodCall { target, args, .. } => {
+                self.expr(target);
+                for a in args {
+                    self.expr(a);
+                }
+            }
             Expr::Array(items) => {
                 for i in items {
                     self.expr(i);
@@ -773,6 +796,12 @@ fn collect_expr(e: &Expr, out: &mut HashSet<String>) {
         Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             collect_expr(target, out);
             collect_expr(index, out);
+        }
+        Expr::MethodCall { target, args, .. } => {
+            collect_expr(target, out);
+            for a in args {
+                collect_expr(a, out);
+            }
         }
         Expr::Array(items) => {
             for i in items {

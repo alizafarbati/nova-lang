@@ -87,6 +87,15 @@ pub enum Expr {
         index: Box<Expr>,
         line: usize,
     },
+    /// Method / UFCS call `target.method(args...)`.
+    /// Dispatches to `target["method"](args...)` when `target` is a map
+    /// containing key `"method"`, and otherwise to `method(target, args...)`.
+    MethodCall {
+        target: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+        line: usize,
+    },
     Array(Vec<Expr>),
     /// Map literal `{ k: v, ... }` (key/value pairs, source line).
     MapLit(Vec<(Expr, Expr)>, usize),
@@ -266,6 +275,9 @@ impl TypeHint {
 /// checker and the formatter read them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FnHints {
+    /// Generic type parameter names declared on the function (`fn f<T, U>(...)`).
+    /// Erased before code generation.
+    pub type_params: Vec<String>,
     pub params: Vec<Option<TypeHint>>,
     pub ret: Option<TypeHint>,
 }

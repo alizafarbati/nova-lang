@@ -496,6 +496,19 @@ static REGISTRY: &[Entry] = &[
         ),
     },
     Entry {
+        code: "E0317",
+        title: "memory limit exceeded",
+        hint: "Reduce live allocations or increase --limit-mem.",
+        explain: concat!(
+            "The VM exceeded its configured heap memory cap (`--limit-mem` / `set_mem_limit`).\n",
+            "\n",
+            "Cause: a large string/array allocation or unbounded container growth exceeded ",
+            "the configured memory limit. This limit cannot be caught by `try`/`catch`.\n",
+            "\n",
+            "Fix: drop unused references, process data in smaller chunks, or raise the limit."
+        ),
+    },
+    Entry {
         code: "E0400",
         title: "io error",
         hint: "Check the path, permissions and sandbox setting.",
@@ -724,6 +737,24 @@ static REGISTRY: &[Entry] = &[
     },
 ];
 
+/// Non-fatal warnings (kept separate from `REGISTRY` so error-code registry
+/// invariants remain `E`-prefixed).
+static WARNINGS: &[Entry] = &[
+    Entry {
+        code: "W0801",
+        title: "mutation of by-value captured local",
+        hint: "Wrap the captured state in an array or map (e.g. `let st = [0]`) so closures share mutations.",
+        explain: concat!(
+            "An assignment inside a closure mutates a local variable captured from an enclosing scope.\n", "\n",
+            "Cause: Nova closures capture enclosing local bindings by value (a snapshot at closure creation time). ",
+            "Reassigning the variable (`x = ...` or `x += ...`) inside the closure only mutates the closure's ",
+            "private copy and is not visible outside or across calls.\n", "\n",
+            "Fix: wrap shared mutable state in an array or map (e.g. `let st = [0]; ... st[0] += 1;`) ",
+            "or move the state to a top-level binding."
+        ),
+    },
+];
+
 /// Fallback code for messages no rule recognizes (runtime error).
 const DEFAULT_CODE: &str = "E0300";
 
@@ -866,6 +897,7 @@ static RULES: &[Rule] = rules![
     ["must be "] => "E0307",
     ["pop from empty"] => "E0315",
     ["empty range"] => "E0315",
+    ["memory limit exceeded"] => "E0317",
 ];
 
 /// Classify a Nova error message into a stable error code.
@@ -891,6 +923,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
     let code = code.trim();
     REGISTRY
         .iter()
+        .chain(WARNINGS.iter())
         .find(|entry| entry.code.eq_ignore_ascii_case(code))
         .map(|entry| entry.explain)
 }
@@ -917,6 +950,7 @@ pub fn kind_for(code: &str, message: &str) -> &'static str {
     }
     if lower.contains("operation limit exceeded")
         || lower.contains("op limit exceeded")
+        || lower.contains("memory limit exceeded")
         || lower.contains("instruction limit")
         || lower.contains("call depth exceeded")
         || lower.contains("operand stack overflow")
@@ -1058,6 +1092,7 @@ pub fn codes() -> &'static [(&'static str, &'static str)] {
 fn hint_for(code: &str) -> &'static str {
     REGISTRY
         .iter()
+        .chain(WARNINGS.iter())
         .find(|entry| entry.code == code)
         .map(|entry| entry.hint)
         .unwrap_or("No hint available for this code.")
@@ -1178,6 +1213,7 @@ mod tests {
             "E0314",
         ),
         ("runtime error in <main> at line 1: pop from empty array", "E0315"),
+        ("memory limit exceeded (67108864 bytes)", "E0317"),
         ("runtime error in <main> at line 1: boom", "E0300"),
         ("42", "E0300"),
         // host services
@@ -1343,6 +1379,8 @@ mod tests {
     fn explain_known_and_unknown() {
         assert!(explain("E0001").is_some());
         assert!(explain(" e0001 ").is_some());
+        assert!(explain("W0801").is_some());
+        assert!(explain(" w0801 ").is_some());
         assert_eq!(explain("E9999"), None);
         assert_eq!(explain(""), None);
     }

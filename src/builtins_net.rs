@@ -213,12 +213,21 @@ fn stream_mut<'a>(
 
 fn b_tcp_connect(args: &[Value]) -> Result<Value, String> {
     arity("tcp_connect", args, 2)?;
-    net_allowed("tcp_connect")?;
     let host = need_str("tcp_connect", &args[0])?;
     let port = need_int("tcp_connect", &args[1])?;
     if !(0..=65535).contains(&port) {
         return Err(format!("tcp_connect: port out of range: {}", port));
     }
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "tcp_connect",
+            &format!("{}:{}", host, port),
+            None,
+            None,
+        );
+        return Ok(Value::Int(crate::capabilities::dry_run_next_tcp_handle()));
+    }
+    net_allowed("tcp_connect")?;
     let stream = connect_stream("tcp_connect", host.as_str(), port as u16)?;
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     handles().push((handle, stream));
@@ -227,9 +236,18 @@ fn b_tcp_connect(args: &[Value]) -> Result<Value, String> {
 
 fn b_tcp_send(args: &[Value]) -> Result<Value, String> {
     arity("tcp_send", args, 2)?;
-    net_allowed("tcp_send")?;
     let handle = need_int("tcp_send", &args[0])?;
     let data = need_str("tcp_send", &args[1])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "tcp_send",
+            &format!("handle:{}", handle),
+            None,
+            Some(data.len()),
+        );
+        return Ok(Value::Int(data.len() as i64));
+    }
+    net_allowed("tcp_send")?;
     let mut table = handles();
     let stream = stream_mut("tcp_send", &mut table, handle)?;
     stream
@@ -240,12 +258,21 @@ fn b_tcp_send(args: &[Value]) -> Result<Value, String> {
 
 fn b_tcp_recv(args: &[Value]) -> Result<Value, String> {
     arity("tcp_recv", args, 2)?;
-    net_allowed("tcp_recv")?;
     let handle = need_int("tcp_recv", &args[0])?;
     let max = need_int("tcp_recv", &args[1])?;
     if max <= 0 {
         return Err(format!("tcp_recv: max must be positive, got {}", max));
     }
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "tcp_recv",
+            &format!("handle:{}", handle),
+            None,
+            Some(max.min(MAX_RECV) as usize),
+        );
+        return Ok(str_val(String::new()));
+    }
+    net_allowed("tcp_recv")?;
     let max = max.min(MAX_RECV) as usize;
     let mut buf = vec![0u8; max];
     let mut table = handles();
@@ -259,8 +286,17 @@ fn b_tcp_recv(args: &[Value]) -> Result<Value, String> {
 
 fn b_tcp_close(args: &[Value]) -> Result<Value, String> {
     arity("tcp_close", args, 1)?;
-    net_allowed("tcp_close")?;
     let handle = need_int("tcp_close", &args[0])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "tcp_close",
+            &format!("handle:{}", handle),
+            None,
+            None,
+        );
+        return Ok(Value::Nil);
+    }
+    net_allowed("tcp_close")?;
     let mut table = handles();
     let pos = table
         .iter()
@@ -273,8 +309,17 @@ fn b_tcp_close(args: &[Value]) -> Result<Value, String> {
 
 fn b_tcp_shutdown(args: &[Value]) -> Result<Value, String> {
     arity("tcp_shutdown", args, 1)?;
-    net_allowed("tcp_shutdown")?;
     let handle = need_int("tcp_shutdown", &args[0])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "tcp_shutdown",
+            &format!("handle:{}", handle),
+            None,
+            None,
+        );
+        return Ok(Value::Nil);
+    }
+    net_allowed("tcp_shutdown")?;
     let mut table = handles();
     let stream = stream_mut("tcp_shutdown", &mut table, handle)?;
     stream
@@ -285,12 +330,21 @@ fn b_tcp_shutdown(args: &[Value]) -> Result<Value, String> {
 
 fn b_set_timeout(args: &[Value]) -> Result<Value, String> {
     arity("set_timeout", args, 2)?;
-    net_allowed("set_timeout")?;
     let handle = need_int("set_timeout", &args[0])?;
     let ms = need_int("set_timeout", &args[1])?;
     if ms < 0 {
         return Err(format!("set_timeout: timeout must be >= 0, got {}", ms));
     }
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net(
+            "set_timeout",
+            &format!("handle:{}", handle),
+            None,
+            None,
+        );
+        return Ok(Value::Nil);
+    }
+    net_allowed("set_timeout")?;
     let timeout = if ms == 0 {
         None
     } else {
@@ -309,8 +363,12 @@ fn b_set_timeout(args: &[Value]) -> Result<Value, String> {
 
 fn b_dns_lookup(args: &[Value]) -> Result<Value, String> {
     arity("dns_lookup", args, 1)?;
-    net_allowed("dns_lookup")?;
     let host = need_str("dns_lookup", &args[0])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net("dns_lookup", host.as_str(), None, None);
+        return Ok(arr_val(Vec::new()));
+    }
+    net_allowed("dns_lookup")?;
     let addrs = (host.as_str(), 0u16)
         .to_socket_addrs()
         .map_err(|e| format!("dns_lookup: cannot resolve '{}': {}", host, e))?;
@@ -326,6 +384,10 @@ fn b_dns_lookup(args: &[Value]) -> Result<Value, String> {
 
 fn b_local_ip(args: &[Value]) -> Result<Value, String> {
     arity("local_ip", args, 0)?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net("local_ip", "local", None, None);
+        return Ok(Value::Nil);
+    }
     net_allowed("local_ip")?;
     // Connecting a UDP socket sends no packets; it only asks the OS which
     // local address would be used to route to the probe target.
@@ -343,8 +405,12 @@ fn b_local_ip(args: &[Value]) -> Result<Value, String> {
 
 fn b_http_get(args: &[Value]) -> Result<Value, String> {
     arity("http_get", args, 1)?;
-    net_allowed("http_get")?;
     let url = need_str("http_get", &args[0])?;
+    if crate::capabilities::is_dry_run() {
+        crate::capabilities::dry_run_record_net("http_get", url.as_str(), Some("GET"), None);
+        return Ok(str_val(String::new()));
+    }
+    net_allowed("http_get")?;
     http_get_impl(url.as_str())
 }
 

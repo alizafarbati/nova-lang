@@ -61,14 +61,48 @@ pub struct Value {
 // raw payload helpers (payload is only interpreted when `tag` says so)
 // ---------------------------------------------------------------------------
 
+/// Backing storage for Nova arrays (`Tag::Array`).
+///
+/// Empty arrays and homogeneous `i64`/`f64` arrays stay unboxed without
+/// registering in the cycle collector; heterogeneous inserts or calls to
+/// `Value::as_array()` promote the cell in place to `Boxed` and register it.
+pub enum ArrayKind {
+    Empty,
+    Ints(Vec<i64>),
+    Floats(Vec<f64>),
+    Boxed(Rc<RefCell<Vec<Value>>>),
+}
+
+impl ArrayKind {
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        match self {
+            ArrayKind::Empty => 0,
+            ArrayKind::Ints(v) => v.len(),
+            ArrayKind::Floats(v) => v.len(),
+            ArrayKind::Boxed(rc) => rc.borrow().len(),
+        }
+    }
+
+    #[inline]
+    pub fn get_opt(&self, idx: usize) -> Option<Value> {
+        match self {
+            ArrayKind::Empty => None,
+            ArrayKind::Ints(v) => v.get(idx).copied().map(Value::Int),
+            ArrayKind::Floats(v) => v.get(idx).copied().map(Value::Float),
+            ArrayKind::Boxed(rc) => rc.borrow().get(idx).cloned(),
+        }
+    }
+}
+
 #[inline(always)]
 unsafe fn str_ref_raw(payload: u64) -> &'static String {
     &*(payload as usize as *const String)
 }
 
 #[inline(always)]
-unsafe fn array_ref_raw(payload: u64) -> &'static RefCell<Vec<Value>> {
-    &*(payload as usize as *const RefCell<Vec<Value>>)
+unsafe fn array_ref_raw(payload: u64) -> &'static RefCell<ArrayKind> {
+    &*(payload as usize as *const RefCell<ArrayKind>)
 }
 
 #[inline(always)]
@@ -148,16 +182,71 @@ impl Value {
 
     #[inline(always)]
     pub fn Array(a: Rc<RefCell<Vec<Value>>>) -> Value {
+        let outer = Rc::new(RefCell::new(ArrayKind::Boxed(a)));
         gc_register(
-            Rc::as_ptr(&a) as usize,
+            Rc::as_ptr(&outer) as usize,
             GcKind::Array,
-            GcOwner::Array(Rc::downgrade(&a)),
+            GcOwner::Array(Rc::downgrade(&outer)),
         );
         Value {
             tag: Tag::Array,
-            payload: Rc::into_raw(a) as usize as u64,
+            payload: Rc::into_raw(outer) as usize as u64,
             _marker: PhantomData,
         }
+    }
+
+    #[inline(always)]
+    pub fn fast_array_empty() -> Value {
+        let outer = Rc::new(RefCell::new(ArrayKind::Empty));
+        Value {
+            tag: Tag::Array,
+            payload: Rc::into_raw(outer) as usize as u64,
+            _marker: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub fn fast_array_ints(v: Vec<i64>) -> Value {
+        let outer = Rc::new(RefCell::new(if v.is_empty() {
+            ArrayKind::Empty
+        } else {
+            ArrayKind::Ints(v)
+        }));
+        Value {
+            tag: Tag::Array,
+            payload: Rc::into_raw(outer) as usize as u64,
+            _marker: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub fn fast_array_floats(v: Vec<f64>) -> Value {
+        let outer = Rc::new(RefCell::new(if v.is_empty() {
+            ArrayKind::Empty
+        } else {
+            ArrayKind::Floats(v)
+        }));
+        Value {
+            tag: Tag::Array,
+            payload: Rc::into_raw(outer) as usize as u64,
+            _marker: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub fn fast_array_from_vec(v: Vec<Value>) -> Value {
+        if v.is_empty() {
+            return Value::fast_array_empty();
+        }
+        if v.iter().all(|x| x.as_int().is_some()) {
+            let ints: Vec<i64> = v.into_iter().map(|x| x.as_int().unwrap()).collect();
+            return Value::fast_array_ints(ints);
+        }
+        if v.iter().all(|x| x.as_float().is_some()) {
+            let floats: Vec<f64> = v.into_iter().map(|x| x.as_float().unwrap()).collect();
+            return Value::fast_array_floats(floats);
+        }
+        Value::Array(Rc::new(RefCell::new(v)))
     }
 
     /// Empty map value (insertion-ordered key/value pairs).
@@ -222,7 +311,7 @@ impl Clone for Value {
                 Rc::increment_strong_count(self.payload as usize as *const String);
             },
             Tag::Array => unsafe {
-                Rc::increment_strong_count(self.payload as usize as *const RefCell<Vec<Value>>);
+                Rc::increment_strong_count(self.payload as usize as *const RefCell<ArrayKind>);
             },
             Tag::Range => unsafe {
                 Rc::increment_strong_count(self.payload as usize as *const (i64, i64));
@@ -252,7 +341,7 @@ impl Drop for Value {
             },
             Tag::Array => unsafe {
                 drop_array(Rc::from_raw(
-                    self.payload as usize as *const RefCell<Vec<Value>>,
+                    self.payload as usize as *const RefCell<ArrayKind>,
                 ));
             },
             Tag::Map => unsafe {
@@ -267,12 +356,28 @@ impl Drop for Value {
 /// owner hands its elements to the iterative teardown instead of letting
 /// `Rc` drop them recursively.
 #[inline]
-fn drop_array(rc: Rc<RefCell<Vec<Value>>>) {
+fn drop_array(rc: Rc<RefCell<ArrayKind>>) {
     if Rc::strong_count(&rc) == 1 {
-        gc_unregister(Rc::as_ptr(&rc) as usize);
-        let children = std::mem::take(&mut *rc.borrow_mut());
-        drop(rc);
-        drain_nested(children);
+        let inner = {
+            let mut kind = rc.borrow_mut();
+            match std::mem::replace(&mut *kind, ArrayKind::Empty) {
+                ArrayKind::Empty | ArrayKind::Ints(_) | ArrayKind::Floats(_) => None,
+                ArrayKind::Boxed(inner) => Some(inner),
+            }
+        };
+        if let Some(inner) = inner {
+            gc_unregister(Rc::as_ptr(&rc) as usize);
+            drop(rc);
+            if Rc::strong_count(&inner) == 1 {
+                let children = std::mem::take(&mut *inner.borrow_mut());
+                drop(inner);
+                drain_nested(children);
+            } else {
+                drop(inner);
+            }
+        } else {
+            drop(rc);
+        }
     } else {
         drop(rc);
     }
@@ -319,12 +424,28 @@ fn release_payload(v: &mut Value, worklist: &mut Vec<Value>) {
             drop(Rc::from_raw(v.payload as usize as *const (i64, i64)));
         },
         Tag::Array => unsafe {
-            let rc = Rc::from_raw(v.payload as usize as *const RefCell<Vec<Value>>);
+            let rc = Rc::from_raw(v.payload as usize as *const RefCell<ArrayKind>);
             if Rc::strong_count(&rc) == 1 {
-                gc_unregister(Rc::as_ptr(&rc) as usize);
-                let children = std::mem::take(&mut *rc.borrow_mut());
-                drop(rc);
-                worklist.extend(children);
+                let inner = {
+                    let mut kind = rc.borrow_mut();
+                    match std::mem::replace(&mut *kind, ArrayKind::Empty) {
+                        ArrayKind::Empty | ArrayKind::Ints(_) | ArrayKind::Floats(_) => None,
+                        ArrayKind::Boxed(inner) => Some(inner),
+                    }
+                };
+                if let Some(inner) = inner {
+                    gc_unregister(Rc::as_ptr(&rc) as usize);
+                    drop(rc);
+                    if Rc::strong_count(&inner) == 1 {
+                        let children = std::mem::take(&mut *inner.borrow_mut());
+                        drop(inner);
+                        worklist.extend(children);
+                    } else {
+                        drop(inner);
+                    }
+                } else {
+                    drop(rc);
+                }
             } else {
                 drop(rc);
             }
@@ -403,25 +524,13 @@ impl Value {
                 }
             }
             Tag::Int => (self.payload as i64).to_string(),
-            Tag::Float => {
-                let f = f64::from_bits(self.payload);
-                if f.is_finite() && f == f.trunc() && f.abs() < 1e15 {
-                    format!("{:.0}", f)
-                } else {
-                    format!("{}", f)
-                }
-            }
+            Tag::Float => format_float(f64::from_bits(self.payload)),
             Tag::Str => unsafe { str_ref_raw(self.payload).to_string() },
             Tag::Array => unsafe {
                 if depth >= MAX_DISPLAY_DEPTH {
                     return "...".to_string();
                 }
-                let parts: Vec<String> = array_ref_raw(self.payload)
-                    .borrow()
-                    .iter()
-                    .map(|v| v.display_at(depth + 1))
-                    .collect();
-                format!("[{}]", parts.join(", "))
+                display_array_raw(self.payload, depth)
             },
             Tag::Range => {
                 let (a, b) = unsafe { range_val_raw(self.payload) };
@@ -470,11 +579,9 @@ impl Value {
                     if depth >= MAX_EQ_DEPTH {
                         return false;
                     }
-                    let a = array_ref_raw(self.payload);
-                    let b = array_ref_raw(other.payload);
-                    let x = a.borrow();
-                    let y = b.borrow();
-                    x.len() == y.len() && x.iter().zip(y.iter()).all(|(m, n)| m.eq_at(n, depth + 1))
+                    let a = array_ref_raw(self.payload).borrow();
+                    let b = array_ref_raw(other.payload).borrow();
+                    array_kind_eq(&a, &b, depth)
                 },
                 Tag::Range => unsafe {
                     range_val_raw(self.payload) == range_val_raw(other.payload)
@@ -549,15 +656,38 @@ impl Value {
     }
     #[inline]
     pub fn as_array(&self) -> Option<Rc<RefCell<Vec<Value>>>> {
-        if self.tag == Tag::Array {
-            unsafe {
-                let p = self.payload as usize as *const RefCell<Vec<Value>>;
-                Rc::increment_strong_count(p);
-                Some(Rc::from_raw(p))
-            }
-        } else {
-            None
+        if self.tag != Tag::Array {
+            return None;
         }
+        let cell = unsafe { array_ref_raw(self.payload) };
+        if let ArrayKind::Boxed(ref rc) = *cell.borrow() {
+            return Some(rc.clone());
+        }
+        let rc = {
+            let mut kind = cell.borrow_mut();
+            match &mut *kind {
+                ArrayKind::Boxed(rc) => return Some(rc.clone()),
+                ArrayKind::Empty => {
+                    let rc = Rc::new(RefCell::new(Vec::new()));
+                    *kind = ArrayKind::Boxed(rc.clone());
+                    rc
+                }
+                ArrayKind::Ints(v) => {
+                    let vec: Vec<Value> = v.drain(..).map(Value::Int).collect();
+                    let rc = Rc::new(RefCell::new(vec));
+                    *kind = ArrayKind::Boxed(rc.clone());
+                    rc
+                }
+                ArrayKind::Floats(v) => {
+                    let vec: Vec<Value> = v.drain(..).map(Value::Float).collect();
+                    let rc = Rc::new(RefCell::new(vec));
+                    *kind = ArrayKind::Boxed(rc.clone());
+                    rc
+                }
+            }
+        };
+        gc_register_array_cell(cell);
+        Some(rc)
     }
     /// Shared handle to a map's insertion-ordered pair vector.
     #[inline]
@@ -645,7 +775,7 @@ impl Value {
         }
     }
     #[inline(always)]
-    pub fn as_array_cell(&self) -> Option<&RefCell<Vec<Value>>> {
+    pub fn as_fast_array(&self) -> Option<&RefCell<ArrayKind>> {
         if self.tag == Tag::Array {
             unsafe { Some(array_ref_raw(self.payload)) }
         } else {
@@ -660,6 +790,243 @@ impl Value {
             None
         }
     }
+}
+
+#[inline]
+fn format_float(f: f64) -> String {
+    if f.is_finite() && f == f.trunc() && f.abs() < 1e15 {
+        format!("{:.0}", f)
+    } else {
+        format!("{}", f)
+    }
+}
+
+unsafe fn display_array_raw(payload: u64, depth: usize) -> String {
+    match &*array_ref_raw(payload).borrow() {
+        ArrayKind::Empty => "[]".to_string(),
+        ArrayKind::Ints(xs) => {
+            if xs.is_empty() {
+                return "[]".to_string();
+            }
+            let parts: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        ArrayKind::Floats(xs) => {
+            if xs.is_empty() {
+                return "[]".to_string();
+            }
+            let parts: Vec<String> = xs.iter().map(|&f| format_float(f)).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        ArrayKind::Boxed(rc) => {
+            let parts: Vec<String> = rc
+                .borrow()
+                .iter()
+                .map(|v| v.display_at(depth + 1))
+                .collect();
+            format!("[{}]", parts.join(", "))
+        }
+    }
+}
+
+fn array_kind_eq(a: &ArrayKind, b: &ArrayKind, depth: usize) -> bool {
+    match (a, b) {
+        (ArrayKind::Empty, ArrayKind::Empty) => true,
+        (ArrayKind::Empty, ArrayKind::Ints(v)) | (ArrayKind::Ints(v), ArrayKind::Empty) => {
+            v.is_empty()
+        }
+        (ArrayKind::Empty, ArrayKind::Floats(v)) | (ArrayKind::Floats(v), ArrayKind::Empty) => {
+            v.is_empty()
+        }
+        (ArrayKind::Empty, ArrayKind::Boxed(rc)) | (ArrayKind::Boxed(rc), ArrayKind::Empty) => {
+            rc.borrow().is_empty()
+        }
+        (ArrayKind::Ints(x), ArrayKind::Ints(y)) => x == y,
+        (ArrayKind::Floats(x), ArrayKind::Floats(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(m, n)| m == n)
+        }
+        (ArrayKind::Ints(x), ArrayKind::Floats(y))
+        | (ArrayKind::Floats(y), ArrayKind::Ints(x)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(&m, &n)| (m as f64) == n)
+        }
+        (ArrayKind::Ints(x), ArrayKind::Boxed(rc))
+        | (ArrayKind::Boxed(rc), ArrayKind::Ints(x)) => {
+            let y = rc.borrow();
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(&m, n)| Value::Int(m).eq_at(n, depth + 1))
+        }
+        (ArrayKind::Floats(x), ArrayKind::Boxed(rc))
+        | (ArrayKind::Boxed(rc), ArrayKind::Floats(x)) => {
+            let y = rc.borrow();
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(&m, n)| Value::Float(m).eq_at(n, depth + 1))
+        }
+        (ArrayKind::Boxed(rx), ArrayKind::Boxed(ry)) => {
+            let x = rx.borrow();
+            let y = ry.borrow();
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(m, n)| m.eq_at(n, depth + 1))
+        }
+    }
+}
+
+fn weak_for_array(cell: &RefCell<ArrayKind>) -> Weak<RefCell<ArrayKind>> {
+    unsafe {
+        let ptr = cell as *const RefCell<ArrayKind>;
+        Rc::increment_strong_count(ptr);
+        let rc = Rc::from_raw(ptr);
+        let w = Rc::downgrade(&rc);
+        drop(rc);
+        w
+    }
+}
+
+#[inline]
+pub fn gc_register_array_cell(cell: &RefCell<ArrayKind>) {
+    gc_register(
+        cell as *const RefCell<ArrayKind> as usize,
+        GcKind::Array,
+        GcOwner::Array(weak_for_array(cell)),
+    );
+}
+
+#[inline]
+pub fn array_push_cell(cell: &RefCell<ArrayKind>, val: Value) {
+    let need_gc = {
+        let mut kind = cell.borrow_mut();
+        match &mut *kind {
+            ArrayKind::Empty => {
+                if let Some(i) = val.as_int() {
+                    *kind = ArrayKind::Ints(vec![i]);
+                    false
+                } else if let Some(f) = val.as_float() {
+                    *kind = ArrayKind::Floats(vec![f]);
+                    false
+                } else {
+                    *kind = ArrayKind::Boxed(Rc::new(RefCell::new(vec![val])));
+                    true
+                }
+            }
+            ArrayKind::Ints(v) => {
+                if let Some(i) = val.as_int() {
+                    v.push(i);
+                    false
+                } else {
+                    let mut vec = Vec::with_capacity(v.len() + 1);
+                    vec.extend(v.drain(..).map(Value::Int));
+                    vec.push(val);
+                    *kind = ArrayKind::Boxed(Rc::new(RefCell::new(vec)));
+                    true
+                }
+            }
+            ArrayKind::Floats(v) => {
+                if let Some(f) = val.as_float() {
+                    v.push(f);
+                    false
+                } else {
+                    let mut vec = Vec::with_capacity(v.len() + 1);
+                    vec.extend(v.drain(..).map(Value::Float));
+                    vec.push(val);
+                    *kind = ArrayKind::Boxed(Rc::new(RefCell::new(vec)));
+                    true
+                }
+            }
+            ArrayKind::Boxed(rc) => {
+                rc.borrow_mut().push(val);
+                false
+            }
+        }
+    };
+    if need_gc {
+        gc_register_array_cell(cell);
+    }
+}
+
+#[inline]
+pub fn array_pop_cell(cell: &RefCell<ArrayKind>) -> Result<Value, String> {
+    let mut kind = cell.borrow_mut();
+    match &mut *kind {
+        ArrayKind::Empty => Err("pop from empty array".to_string()),
+        ArrayKind::Ints(v) => v
+            .pop()
+            .map(Value::Int)
+            .ok_or_else(|| "pop from empty array".to_string()),
+        ArrayKind::Floats(v) => v
+            .pop()
+            .map(Value::Float)
+            .ok_or_else(|| "pop from empty array".to_string()),
+        ArrayKind::Boxed(rc) => rc
+            .borrow_mut()
+            .pop()
+            .ok_or_else(|| "pop from empty array".to_string()),
+    }
+}
+
+#[inline]
+pub fn array_get_index(cell: &RefCell<ArrayKind>, i: i64) -> Result<Value, String> {
+    let kind = cell.borrow();
+    let len = kind.len() as i64;
+    let ii = if i < 0 { i + len } else { i };
+    if ii < 0 || ii >= len {
+        return Err(format!("index {} out of range (length {})", i, len));
+    }
+    let idx = ii as usize;
+    Ok(match &*kind {
+        ArrayKind::Empty => unreachable!(),
+        ArrayKind::Ints(v) => Value::Int(v[idx]),
+        ArrayKind::Floats(v) => Value::Float(v[idx]),
+        ArrayKind::Boxed(rc) => rc.borrow()[idx].clone(),
+    })
+}
+
+#[inline]
+pub fn array_set_index(cell: &RefCell<ArrayKind>, i: i64, val: Value) -> Result<(), String> {
+    let mut need_gc = false;
+    {
+        let mut kind = cell.borrow_mut();
+        let len = kind.len() as i64;
+        let ii = if i < 0 { i + len } else { i };
+        if ii < 0 || ii >= len {
+            return Err(format!("index {} out of range (length {})", i, len));
+        }
+        let idx = ii as usize;
+        match &mut *kind {
+            ArrayKind::Empty => unreachable!(),
+            ArrayKind::Ints(v) => {
+                if let Some(x) = val.as_int() {
+                    v[idx] = x;
+                } else {
+                    let mut vec: Vec<Value> = v.drain(..).map(Value::Int).collect();
+                    vec[idx] = val;
+                    *kind = ArrayKind::Boxed(Rc::new(RefCell::new(vec)));
+                    need_gc = true;
+                }
+            }
+            ArrayKind::Floats(v) => {
+                if let Some(f) = val.as_float() {
+                    v[idx] = f;
+                } else {
+                    let mut vec: Vec<Value> = v.drain(..).map(Value::Float).collect();
+                    vec[idx] = val;
+                    *kind = ArrayKind::Boxed(Rc::new(RefCell::new(vec)));
+                    need_gc = true;
+                }
+            }
+            ArrayKind::Boxed(rc) => {
+                rc.borrow_mut()[idx] = val;
+            }
+        }
+    }
+    if need_gc {
+        gc_register_array_cell(cell);
+    }
+    Ok(())
 }
 
 // Keep the (cold) map display/equality code out of the hot `display` /
@@ -1170,7 +1537,7 @@ enum GcKind {
 /// address cannot be recycled, and `upgrade()` is an authoritative liveness
 /// test (it returns `None` once the value is gone).
 enum GcOwner {
-    Array(Weak<RefCell<Vec<Value>>>),
+    Array(Weak<RefCell<ArrayKind>>),
     Map(Weak<MapRef>),
 }
 
@@ -1257,16 +1624,22 @@ fn container_addr(v: &Value) -> Option<(usize, GcKind)> {
 fn gc_visit_children(addr: usize, kind: GcKind, mut visit: impl FnMut(usize, GcKind)) -> bool {
     match kind {
         GcKind::Array => {
-            let cell = unsafe { &*(addr as *const RefCell<Vec<Value>>) };
+            let cell = unsafe { &*(addr as *const RefCell<ArrayKind>) };
             match cell.try_borrow() {
-                Ok(children) => {
-                    for v in children.iter() {
-                        if let Some((child, ckind)) = container_addr(v) {
-                            visit(child, ckind);
+                Ok(kind) => match &*kind {
+                    ArrayKind::Empty | ArrayKind::Ints(_) | ArrayKind::Floats(_) => true,
+                    ArrayKind::Boxed(rc) => match rc.try_borrow() {
+                        Ok(children) => {
+                            for v in children.iter() {
+                                if let Some((child, ckind)) = container_addr(v) {
+                                    visit(child, ckind);
+                                }
+                            }
+                            true
                         }
-                    }
-                    true
-                }
+                        Err(_) => false,
+                    },
+                },
                 Err(_) => false,
             }
         }
@@ -1296,7 +1669,7 @@ fn gc_visit_children(addr: usize, kind: GcKind, mut visit: impl FnMut(usize, GcK
 unsafe fn gc_strong_count(addr: usize, kind: GcKind) -> usize {
     match kind {
         GcKind::Array => {
-            let rc = std::mem::ManuallyDrop::new(Rc::from_raw(addr as *const RefCell<Vec<Value>>));
+            let rc = std::mem::ManuallyDrop::new(Rc::from_raw(addr as *const RefCell<ArrayKind>));
             Rc::strong_count(&rc)
         }
         GcKind::Map => {
@@ -1411,7 +1784,7 @@ fn gc_collect_inner(roots: &[Value]) -> Option<usize> {
 /// Clear the contents of every dead object so `Rc` can reclaim it.
 fn gc_free(dead: &[(usize, GcKind)]) -> usize {
     enum Pin {
-        Array(Rc<RefCell<Vec<Value>>>),
+        Array(Rc<RefCell<ArrayKind>>),
         Map(Rc<MapRef>),
     }
 
@@ -1424,7 +1797,7 @@ fn gc_free(dead: &[(usize, GcKind)]) -> usize {
         unsafe {
             match kind {
                 GcKind::Array => {
-                    let p = *addr as *const RefCell<Vec<Value>>;
+                    let p = *addr as *const RefCell<ArrayKind>;
                     Rc::increment_strong_count(p);
                     pins.push((*addr, Pin::Array(Rc::from_raw(p))));
                 }
@@ -1442,9 +1815,16 @@ fn gc_free(dead: &[(usize, GcKind)]) -> usize {
     for (addr, pin) in pins.iter() {
         match pin {
             Pin::Array(rc) => {
-                if let Ok(mut cell) = rc.try_borrow_mut() {
+                if let Ok(mut kind) = rc.try_borrow_mut() {
+                    if let ArrayKind::Boxed(inner) = &*kind {
+                        if let Ok(mut cell) = inner.try_borrow_mut() {
+                            worklist.extend(cell.drain(..));
+                        } else {
+                            continue;
+                        }
+                    }
                     gc_unregister(*addr);
-                    worklist.extend(cell.drain(..));
+                    *kind = ArrayKind::Empty;
                     freed += 1;
                 }
             }
@@ -1465,6 +1845,106 @@ fn gc_free(dead: &[(usize, GcKind)]) -> usize {
     drain_nested(worklist);
     drop(pins);
     freed
+}
+
+/// Compute live heap bytes reachable from `roots`, deduplicating shared `Rc`
+/// allocations. Inline scalars, functions, and builtins contribute 0 bytes.
+pub fn live_bytes(roots: &[&[Value]]) -> usize {
+    let mut seen: HashSet<usize, FnvBuild> = HashSet::default();
+    let mut total: usize = 0;
+    let mut worklist: Vec<Value> = Vec::new();
+    for slice in roots {
+        for v in *slice {
+            if matches!(v.tag, Tag::Str | Tag::Array | Tag::Map | Tag::Range) {
+                worklist.push(v.clone());
+            }
+        }
+    }
+    while let Some(v) = worklist.pop() {
+        match v.tag {
+            Tag::Str => {
+                if seen.insert(v.payload as usize) {
+                    if let Some(s) = v.as_str_ref() {
+                        total = total
+                            .saturating_add(std::mem::size_of::<String>() + s.len());
+                    }
+                }
+            }
+            Tag::Array => {
+                if let Some(arr) = v.as_fast_array() {
+                    let addr = arr as *const RefCell<ArrayKind> as usize;
+                    if seen.insert(addr) {
+                        total = total.saturating_add(std::mem::size_of::<RefCell<ArrayKind>>());
+                        if let Ok(kind) = arr.try_borrow() {
+                            match &*kind {
+                                ArrayKind::Empty => {}
+                                ArrayKind::Ints(xs) => {
+                                    total = total.saturating_add(
+                                        xs.capacity() * std::mem::size_of::<i64>(),
+                                    );
+                                }
+                                ArrayKind::Floats(xs) => {
+                                    total = total.saturating_add(
+                                        xs.capacity() * std::mem::size_of::<f64>(),
+                                    );
+                                }
+                                ArrayKind::Boxed(rc) => {
+                                    if let Ok(vec) = rc.try_borrow() {
+                                        total = total.saturating_add(
+                                            std::mem::size_of::<RefCell<Vec<Value>>>()
+                                                + vec.capacity() * std::mem::size_of::<Value>(),
+                                        );
+                                        for item in vec.iter() {
+                                            if matches!(
+                                                item.tag,
+                                                Tag::Str | Tag::Array | Tag::Map | Tag::Range
+                                            ) {
+                                                worklist.push(item.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Tag::Map => {
+                if let Some(m) = v.as_map_cell() {
+                    let addr = m as *const RefCell<Vec<(Value, Value)>> as usize;
+                    if seen.insert(addr) {
+                        if let Ok(pairs) = m.try_borrow() {
+                            total = total.saturating_add(
+                                std::mem::size_of::<RefCell<Vec<(Value, Value)>>>()
+                                    + pairs.capacity() * std::mem::size_of::<(Value, Value)>(),
+                            );
+                            for (k, val) in pairs.iter() {
+                                if matches!(
+                                    k.tag,
+                                    Tag::Str | Tag::Array | Tag::Map | Tag::Range
+                                ) {
+                                    worklist.push(k.clone());
+                                }
+                                if matches!(
+                                    val.tag,
+                                    Tag::Str | Tag::Array | Tag::Map | Tag::Range
+                                ) {
+                                    worklist.push(val.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Tag::Range => {
+                if seen.insert(v.payload as usize) {
+                    total = total.saturating_add(std::mem::size_of::<(i64, i64)>());
+                }
+            }
+            _ => {}
+        }
+    }
+    total
 }
 
 /// Cycle-collector counters: `(live tracked allocations, objects reclaimed so
@@ -1686,8 +2166,13 @@ mod tests {
     fn children_of(v: &Value) -> Vec<Value> {
         match v.tag {
             Tag::Array => v
-                .as_array_cell()
-                .map(|c| c.borrow().clone())
+                .as_fast_array()
+                .map(|c| match &*c.borrow() {
+                    ArrayKind::Empty => Vec::new(),
+                    ArrayKind::Ints(xs) => xs.iter().copied().map(Value::Int).collect(),
+                    ArrayKind::Floats(xs) => xs.iter().copied().map(Value::Float).collect(),
+                    ArrayKind::Boxed(rc) => rc.borrow().clone(),
+                })
                 .unwrap_or_default(),
             Tag::Map => v
                 .as_map_cell()
@@ -1929,5 +2414,54 @@ mod tests {
             let _ = collect_cycles(&[]);
             assert_eq!(gc_stats().0, 0, "round {round}: registry not empty after teardown");
         }
+    }
+
+    #[test]
+    fn fast_array_unboxed_equality_display_and_promotion() {
+        let empty = Value::fast_array_empty();
+        let ints = Value::fast_array_ints(vec![1, 2, 3]);
+        let floats = Value::fast_array_floats(vec![1.0, 2.0, 3.0]);
+        let boxed = Value::Array(Rc::new(RefCell::new(vec![
+            Value::Int(1),
+            Value::Float(2.0),
+            Value::Int(3),
+        ])));
+
+        assert_eq!(empty.display(), "[]");
+        assert_eq!(ints.display(), "[1, 2, 3]");
+        assert_eq!(floats.display(), "[1, 2, 3]");
+        assert!(ints.eq_value(&floats));
+        assert!(floats.eq_value(&ints));
+        assert!(ints.eq_value(&boxed));
+        assert!(floats.eq_value(&boxed));
+        assert!(empty.eq_value(&Value::Array(Rc::new(RefCell::new(vec![])))));
+
+        // Aliased in-place materialization via as_array()
+        let alias = ints.clone();
+        let rc = ints.as_array().unwrap();
+        rc.borrow_mut().push(Value::Int(4));
+        assert_eq!(alias.display(), "[1, 2, 3, 4]");
+        assert_eq!(alias.as_fast_array().unwrap().borrow().len(), 4);
+
+        // Heterogeneous promotion via array_push_cell and array_set_index + GC cycle
+        let a = Value::fast_array_empty();
+        let a_alias = a.clone();
+        let cell = a.as_fast_array().unwrap();
+        array_push_cell(cell, Value::Int(10));
+        assert!(matches!(*cell.borrow(), ArrayKind::Ints(_)));
+        array_push_cell(cell, Value::Float(2.5));
+        assert!(matches!(*cell.borrow(), ArrayKind::Boxed(_)));
+        assert_eq!(a_alias.display(), "[10, 2.5]");
+
+        let f_arr = Value::fast_array_floats(vec![1.5, 2.5]);
+        array_set_index(f_arr.as_fast_array().unwrap(), -1, Value::Str(Rc::new("x".into()))).unwrap();
+        assert_eq!(f_arr.display(), "[1.5, x]");
+
+        // Promoted fast array can form and be collected as a cycle
+        let cyc = Value::fast_array_empty();
+        array_push_cell(cyc.as_fast_array().unwrap(), Value::Int(1));
+        array_push_cell(cyc.as_fast_array().unwrap(), cyc.clone());
+        drop(cyc);
+        assert!(collect_cycles(&[]) >= 1);
     }
 }

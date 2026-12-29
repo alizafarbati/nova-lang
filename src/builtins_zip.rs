@@ -116,8 +116,8 @@ fn need_str(name: &str, v: &Value) -> Result<Rc<String>, String> {
 }
 
 /// Capability gate: zip creation requires fs.write, extraction requires fs.read.
-fn fs_perm(perm: crate::capabilities::Perm, name: &str) -> Result<(), String> {
-    crate::capabilities::check(perm, name)
+fn fs_perm(perm: crate::capabilities::Perm, name: &str, path: &str) -> Result<(), String> {
+    crate::capabilities::check_fs_path(perm, name, path)
 }
 
 // ---------------------------------------------------------------------------
@@ -667,7 +667,10 @@ fn b_zip_create(args: &[Value]) -> Result<Value, String> {
             args[1].type_name()
         )
     })?;
-    fs_perm(crate::capabilities::Perm::FsWrite, "zip_create")?;
+    let is_dry = crate::capabilities::is_dry_run();
+    if !is_dry {
+        fs_perm(crate::capabilities::Perm::FsWrite, "zip_create", path.as_str())?;
+    }
 
     let mut out: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
@@ -758,6 +761,11 @@ fn b_zip_create(args: &[Value]) -> Result<Value, String> {
     push_u32(&mut out, cd_offset);
     push_u16(&mut out, 0); // comment
 
+    crate::vm::mem_account(out.len())?;
+    if is_dry {
+        crate::capabilities::dry_run_zip_create(path.as_str(), out, count)?;
+        return Ok(Value::Nil);
+    }
     std::fs::write(path.as_str(), &out).map_err(|e| format!("zip_create: {}", e))?;
     Ok(Value::Nil)
 }
@@ -765,8 +773,15 @@ fn b_zip_create(args: &[Value]) -> Result<Value, String> {
 fn b_zip_extract(args: &[Value]) -> Result<Value, String> {
     arity("zip_extract", args, 1)?;
     let path = need_str("zip_extract", &args[0])?;
-    fs_perm(crate::capabilities::Perm::FsRead, "zip_extract")?;
-    let bytes = std::fs::read(path.as_str()).map_err(|e| format!("zip_extract: {}", e))?;
+    let bytes = if let Some(vfs_bytes) = crate::capabilities::dry_run_zip_extract_vfs(path.as_str()) {
+        vfs_bytes
+    } else {
+        fs_perm(crate::capabilities::Perm::FsRead, "zip_extract", path.as_str())?;
+        if let Ok(meta) = std::fs::metadata(path.as_str()) {
+            crate::vm::mem_account(meta.len() as usize)?;
+        }
+        std::fs::read(path.as_str()).map_err(|e| format!("zip_extract: {}", e))?
+    };
     let eocd = find_eocd(&bytes)
         .ok_or_else(|| "zip_extract: end of central directory not found".to_string())?;
     let count = rd_u16(&bytes, eocd + 10) as usize;
@@ -904,6 +919,7 @@ fn b_zip_extract(args: &[Value]) -> Result<Value, String> {
             return Err(format!("zip_extract: entry '{}' CRC mismatch", name));
         }
         let text = String::from_utf8_lossy(&content).into_owned();
+        crate::vm::mem_account(text.len())?;
         map_set(&cell, str_val(name), str_val(text));
     }
     Ok(out)
@@ -1013,6 +1029,7 @@ fn gzip_decompress_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
 fn b_gzip_compress(args: &[Value]) -> Result<Value, String> {
     arity("gzip_compress", args, 1)?;
     let s = need_str("gzip_compress", &args[0])?;
+    crate::vm::mem_account(s.len())?;
     Ok(str_val(bytes_to_latin1(&gzip_compress_bytes(
         s.as_bytes(),
     ))))
@@ -1023,6 +1040,7 @@ fn b_gzip_decompress(args: &[Value]) -> Result<Value, String> {
     let s = need_str("gzip_decompress", &args[0])?;
     let raw = latin1_to_bytes(&s).map_err(|e| format!("gzip_decompress: {}", e))?;
     let out = gzip_decompress_bytes(&raw).map_err(|e| format!("gzip_decompress: {}", e))?;
+    crate::vm::mem_account(out.len())?;
     Ok(str_val(String::from_utf8_lossy(&out).into_owned()))
 }
 

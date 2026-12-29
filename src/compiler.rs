@@ -1228,6 +1228,58 @@ impl FnCompiler {
                 let end = self.chunk.code.len();
                 self.patch(jend, end);
             }
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                line,
+            } => {
+                let l = *line as u32;
+                if args.len() > 254 {
+                    return Err(format!("line {}: too many arguments (max 254)", line));
+                }
+                let ts = self.alloc_temp();
+                self.expr(target, *line)?;
+                self.emit(Op::SetLocal(ts), l);
+                // If target is a map containing key `method`, call `target[method](args...)`.
+                // Otherwise dispatch via UFCS to `method(target, args...)`.
+                let g_type = self.global_idx("type");
+                self.emit(Op::GetGlobal(g_type), l);
+                self.emit(Op::GetLocal(ts), l);
+                self.emit(Op::Call(1), l);
+                let c_map = self.add_const(Value::Str(std::rc::Rc::new("map".to_string())));
+                self.emit(Op::Const(c_map), l);
+                self.emit(Op::Eq, l);
+                let j_ufcs1 = self.emit(Op::JumpIfFalse(0), l);
+                let g_has = self.global_idx("has");
+                self.emit(Op::GetGlobal(g_has), l);
+                self.emit(Op::GetLocal(ts), l);
+                let c_method = self.add_const(Value::Str(std::rc::Rc::new(method.clone())));
+                self.emit(Op::Const(c_method), l);
+                self.emit(Op::Call(2), l);
+                let j_ufcs2 = self.emit(Op::JumpIfFalse(0), l);
+                // Map-method branch
+                self.emit(Op::GetLocal(ts), l);
+                self.emit(Op::Const(c_method), l);
+                self.emit(Op::GetIndex, l);
+                for a in args {
+                    self.expr(a, *line)?;
+                }
+                self.emit(Op::Call(args.len() as u8), l);
+                let j_end = self.emit(Op::Jump(0), l);
+                // UFCS branch: method(target, args...)
+                let ufcs_ip = self.chunk.code.len();
+                self.patch(j_ufcs1, ufcs_ip);
+                self.patch(j_ufcs2, ufcs_ip);
+                self.expr(&Expr::Var(method.clone()), *line)?;
+                self.emit(Op::GetLocal(ts), l);
+                for a in args {
+                    self.expr(a, *line)?;
+                }
+                self.emit(Op::Call((args.len() + 1) as u8), l);
+                let end = self.chunk.code.len();
+                self.patch(j_end, end);
+            }
             Expr::Ternary {
                 cond,
                 then_expr,

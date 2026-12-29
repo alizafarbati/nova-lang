@@ -82,9 +82,8 @@ fn arity(name: &str, args: &[Value], n: usize) -> Result<(), String> {
     }
 }
 
-fn need_str(name: &str, v: &Value) -> Result<String, String> {
+fn need_str_ref<'a>(name: &str, v: &'a Value) -> Result<&'a str, String> {
     v.as_str_ref()
-        .map(|s| s.to_string())
         .ok_or_else(|| format!("{} expects a string, got {}", name, v.type_name()))
 }
 
@@ -98,7 +97,7 @@ fn display_path(p: &Path) -> String {
     }
 }
 
-/// Lexical normalization shared by `path_normalize` and `path_absolute`.
+/// Lexical normalization shared by `path_absolute` and verbatim-prefix fallback.
 fn normalize_path(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in p.components() {
@@ -124,28 +123,170 @@ fn normalize_path(p: &Path) -> PathBuf {
     }
 }
 
+#[inline(always)]
+fn is_path_sep(b: u8) -> bool {
+    if cfg!(windows) {
+        b == b'/' || b == b'\\'
+    } else {
+        b == b'/'
+    }
+}
+
+/// Zero-extra-alloc lexical normalization matching `display_path(&normalize_path(Path::new(p)))`.
+fn normalize_str(p: &str) -> String {
+    let bytes = p.as_bytes();
+    let n = bytes.len();
+    if n == 0 {
+        return ".".to_string();
+    }
+
+    let mut out = String::with_capacity(n);
+    let mut idx = 0usize;
+    let mut has_root = false;
+
+    if cfg!(windows) {
+        // Fallback for Windows verbatim/device prefixes (`\\?\`, `\\.\`, `//?/`, `//./`).
+        if n >= 4
+            && is_path_sep(bytes[0])
+            && is_path_sep(bytes[1])
+            && (bytes[2] == b'?' || bytes[2] == b'.')
+            && is_path_sep(bytes[3])
+        {
+            return display_path(&normalize_path(Path::new(p)));
+        }
+
+        if n >= 2 && is_path_sep(bytes[0]) && is_path_sep(bytes[1]) {
+            if n == 2 || is_path_sep(bytes[2]) {
+                // `\\` or `///...` is a rooted path, not UNC.
+                out.push('\\');
+                has_root = true;
+                while idx < n && is_path_sep(bytes[idx]) {
+                    idx += 1;
+                }
+            } else {
+                // UNC candidate: `\\server\share...`
+                let srv_start = 2;
+                let mut srv_end = srv_start;
+                while srv_end < n && !is_path_sep(bytes[srv_end]) {
+                    srv_end += 1;
+                }
+                let mut share_start = srv_end;
+                while share_start < n && is_path_sep(bytes[share_start]) {
+                    share_start += 1;
+                }
+                if srv_end == n || share_start == n || share_start > srv_end + 1 {
+                    return display_path(&normalize_path(Path::new(p)));
+                }
+                let mut share_end = share_start;
+                while share_end < n && !is_path_sep(bytes[share_end]) {
+                    share_end += 1;
+                }
+                out.push_str("\\\\");
+                out.push_str(&p[srv_start..srv_end]);
+                out.push('\\');
+                out.push_str(&p[share_start..share_end]);
+                out.push('\\');
+                has_root = true;
+                idx = share_end;
+                while idx < n && is_path_sep(bytes[idx]) {
+                    idx += 1;
+                }
+            }
+        } else if n >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            out.push(bytes[0] as char);
+            out.push(':');
+            idx = 2;
+            if idx < n && is_path_sep(bytes[idx]) {
+                out.push('\\');
+                has_root = true;
+                while idx < n && is_path_sep(bytes[idx]) {
+                    idx += 1;
+                }
+            }
+        } else if is_path_sep(bytes[0]) {
+            out.push('\\');
+            has_root = true;
+            while idx < n && is_path_sep(bytes[idx]) {
+                idx += 1;
+            }
+        }
+    } else if bytes[0] == b'/' {
+        out.push('/');
+        has_root = true;
+        while idx < n && bytes[idx] == b'/' {
+            idx += 1;
+        }
+    }
+
+    let base_len = out.len();
+    let mut normal_depth = 0usize;
+    let sep = std::path::MAIN_SEPARATOR;
+
+    while idx < n {
+        while idx < n && is_path_sep(bytes[idx]) {
+            idx += 1;
+        }
+        if idx >= n {
+            break;
+        }
+        let start = idx;
+        while idx < n && !is_path_sep(bytes[idx]) {
+            idx += 1;
+        }
+        let seg = &p[start..idx];
+        if seg == "." {
+            continue;
+        } else if seg == ".." {
+            if normal_depth > 0 {
+                normal_depth -= 1;
+                if let Some(pos) = out[base_len..].rfind(sep) {
+                    out.truncate(base_len + pos);
+                } else {
+                    out.truncate(base_len);
+                }
+            } else if !has_root {
+                if out.len() > base_len {
+                    out.push(sep);
+                }
+                out.push_str("..");
+            }
+        } else {
+            if out.len() > base_len {
+                out.push(sep);
+            }
+            normal_depth += 1;
+            out.push_str(seg);
+        }
+    }
+
+    if out.is_empty() {
+        out.push('.');
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // builtins
 // ---------------------------------------------------------------------------
 
 fn b_path_join(args: &[Value]) -> Result<Value, String> {
     arity("path_join", args, 2)?;
-    let a = need_str("path_join", &args[0])?;
-    let b = need_str("path_join", &args[1])?;
+    let a = need_str_ref("path_join", &args[0])?;
+    let b = need_str_ref("path_join", &args[1])?;
     let joined = if a.is_empty() {
-        PathBuf::from(&b)
+        PathBuf::from(b)
     } else if b.is_empty() {
-        PathBuf::from(&a)
+        PathBuf::from(a)
     } else {
-        Path::new(&a).join(&b)
+        Path::new(a).join(b)
     };
     Ok(str_val(display_path(&joined)))
 }
 
 fn b_basename(args: &[Value]) -> Result<Value, String> {
     arity("basename", args, 1)?;
-    let p = need_str("basename", &args[0])?;
-    let name = Path::new(&p)
+    let p = need_str_ref("basename", &args[0])?;
+    let name = Path::new(p)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -154,11 +295,11 @@ fn b_basename(args: &[Value]) -> Result<Value, String> {
 
 fn b_dirname(args: &[Value]) -> Result<Value, String> {
     arity("dirname", args, 1)?;
-    let p = need_str("dirname", &args[0])?;
+    let p = need_str_ref("dirname", &args[0])?;
     if p.is_empty() {
         return Ok(str_val(".".to_string()));
     }
-    let path = Path::new(&p);
+    let path = Path::new(p);
     let parent = match path.parent() {
         None => path.to_path_buf(),                     // root: keep it
         Some(par) if par.as_os_str().is_empty() => PathBuf::from("."),
@@ -169,8 +310,8 @@ fn b_dirname(args: &[Value]) -> Result<Value, String> {
 
 fn b_extension(args: &[Value]) -> Result<Value, String> {
     arity("extension", args, 1)?;
-    let p = need_str("extension", &args[0])?;
-    match Path::new(&p).extension() {
+    let p = need_str_ref("extension", &args[0])?;
+    match Path::new(p).extension() {
         Some(ext) => Ok(str_val(ext.to_string_lossy().into_owned())),
         None => Ok(Value::Nil),
     }
@@ -178,17 +319,17 @@ fn b_extension(args: &[Value]) -> Result<Value, String> {
 
 fn b_path_normalize(args: &[Value]) -> Result<Value, String> {
     arity("path_normalize", args, 1)?;
-    let p = need_str("path_normalize", &args[0])?;
-    Ok(str_val(display_path(&normalize_path(Path::new(&p)))))
+    let p = need_str_ref("path_normalize", &args[0])?;
+    Ok(str_val(normalize_str(p)))
 }
 
 fn b_path_absolute(args: &[Value]) -> Result<Value, String> {
     arity("path_absolute", args, 1)?;
-    crate::capabilities::check(crate::capabilities::Perm::FsRead, "path_absolute")?;
-    let p = need_str("path_absolute", &args[0])?;
+    let p = need_str_ref("path_absolute", &args[0])?;
+    crate::capabilities::check_fs_path(crate::capabilities::Perm::FsRead, "path_absolute", p)?;
     let cwd = std::env::current_dir()
         .map_err(|e| format!("path_absolute: cannot read current directory: {}", e))?;
-    Ok(str_val(display_path(&normalize_path(&cwd.join(&p)))))
+    Ok(str_val(display_path(&normalize_path(&cwd.join(p)))))
 }
 
 // ---------------------------------------------------------------------------
@@ -418,5 +559,81 @@ mod tests {
         let root = pv("path_absolute", "\\");
         assert!(root.ends_with('\\'), "{}", root);
         assert_eq!(pv("path_absolute", "\\x"), format!("{}x", root));
+    }
+
+    #[test]
+    fn normalize_str_matches_std_path_differential() {
+        let cases = [
+            "",
+            ".",
+            "./",
+            "./.",
+            "..",
+            "../",
+            "../..",
+            "../../..",
+            "a",
+            "a/",
+            "a/.",
+            "a/./b",
+            "a//b///c",
+            "a/b/../c",
+            "a/../../b",
+            "a/../../b/..",
+            "a/..",
+            "./a",
+            "/",
+            "//",
+            "///",
+            "/.",
+            "/..",
+            "/../x",
+            "/a/b/../c/./d//",
+            "root/./a12/b/../c3.txt",
+            // Deep path (> 32 segments to exercise SegStack heap spill)
+            "s1/s2/s3/s4/s5/s6/s7/s8/s9/s10/s11/s12/s13/s14/s15/s16/s17/s18/s19/s20/s21/s22/s23/s24/s25/s26/s27/s28/s29/s30/s31/s32/s33/s34/../s35",
+            "s1/s2/s3/s4/s5/s6/s7/s8/s9/s10/s11/s12/s13/s14/s15/s16/s17/s18/s19/s20/s21/s22/s23/s24/s25/s26/s27/s28/s29/s30/s31/s32/s33/s34/../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../..",
+            // Windows forms (also safe to run on POSIX)
+            "C:\\",
+            "C:/",
+            "C:\\.",
+            "C:\\..",
+            "C:\\..\\x",
+            "C:/a/../b",
+            "C:\\a\\b\\..\\..\\..\\c",
+            "C:a\\..\\..\\b",
+            "C:a\\..",
+            "C:.",
+            "C:..",
+            "C:",
+            "c:\\foo\\bar\\..",
+            "\\",
+            "\\.",
+            "\\..",
+            "\\..\\x",
+            "///a/b/../c",
+            "\\\\\\a\\b\\..\\c",
+            "\\\\server\\share",
+            "\\\\server\\share\\",
+            "\\\\server\\share\\.",
+            "\\\\server\\share\\..",
+            "\\\\server\\share\\..\\x",
+            "//server/share/a/../b",
+            "\\\\server\\\\share\\a",
+            "\\\\server",
+            "\\\\server\\",
+            "\\\\?\\C:\\a\\..\\b",
+            "\\\\.\\pipe\\foo\\..\\bar",
+            "//?/C:/a/../b",
+        ];
+        for input in cases {
+            let expected = display_path(&normalize_path(Path::new(input)));
+            let actual = normalize_str(input);
+            assert_eq!(
+                actual, expected,
+                "normalize_str mismatch for {:?}",
+                input
+            );
+        }
     }
 }

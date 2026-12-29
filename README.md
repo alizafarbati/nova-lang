@@ -4,9 +4,9 @@
 
 # Nova
 
-[![version](https://img.shields.io/badge/nova-0.12.0-blue)](https://github.com/alizafarbati/nova-lang)
+[![version](https://img.shields.io/badge/nova-0.13.0-blue)](https://github.com/alizafarbati/nova-lang)
 [![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
-[![tests](https://img.shields.io/badge/cargo%20tests-1%2C458%20passing-brightgreen)](CONTRIBUTING.md)
+[![tests](https://img.shields.io/badge/cargo%20tests-1%2C571%20passing-brightgreen)](CONTRIBUTING.md)
 [![CI](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/alizafarbati/nova-lang/actions/workflows/ci.yml)
 
 **A complete scripting language, compiler and toolchain in one zero-dependency Rust binary.**
@@ -36,10 +36,10 @@ fib(9) = 34
 | Pillar | What you get |
 |---|---|
 | **LLM-native** | Tiny consistent grammar · `f"..."` strings · `match` expressions · maps + JSON first-class · self-describing `nova doc --json` · graded 60-task corpus · curated prompt/guide docs |
-| **Agent runtime** | JSON envelopes on `run`/`check`/`disasm` · stable error codes + `nova explain` · MCP server (`nova_run`, `nova_check`, `nova_test`, `nova_doc`) · `--sandbox` / `--allow-fs` / `--allow-net` capabilities · `--limit-ops` / `--timeout` VM limits |
+| **Agent runtime** | JSON envelopes on `run`/`check`/`disasm` (with multi-error `diagnostics` + `column` on `check --json`) · stable error codes + `nova explain` · MCP server (`nova_run` with `dry_run` and `limit_mem`, `nova_check`, `nova_test`, `nova_doc`) · `--sandbox` / `--allow-fs-read[=DIR]` / `--allow-fs-write[=DIR]` / `--allow-net` / `--dry-run` capabilities · `--limit-ops` / `--limit-mem` / `--timeout` VM limits |
 | **Batteries included** | 192 documented builtins: strings, arrays, maps, JSON, regex (hand-rolled engine), crypto hashes, encoding, file IO, paths, time, system, bits, TCP/HTTP(S), CSV/text, formatting, zip/gzip, threads/channels |
 | **Real toolchain** | Formatter · test runner (coverage, filters, JSON) · bench runner · line-level profiler · REPL with Tab-completion line editor · LSP · DAP debugger · package manager · `.novac` bytecode files |
-| **Two native backends** | `nova cc` transpiles to C99 and builds a native executable with gcc (full stdlib parity) · `nova wasm` emits a WASI WebAssembly module |
+| **Two native backends** | `nova cc` transpiles to C99 and builds a native executable with gcc (full stdlib parity) · `nova wasm` emits a self-contained WASI WebAssembly module (77 builtins including JSON, SHA-256/HMAC/CRC-32/Adler-32, regex, IEEE `pow`, and Unicode case/trim) · offline browser playground in `playground/` |
 | **Embeddable** | `libnova` Rust crate: `Engine` API with eval/call, output capture, interrupts, op/deadline limits |
 | **Hardened** | Fuzz-tested parser/VM/serializer (zero panics across fuzz rounds) · recursion and display depth caps · cycle collector · CRC32 bytecode validation |
 
@@ -65,8 +65,8 @@ cargo build --release
 Verify the install:
 
 ```powershell
-.\target\release\nova.exe version     # nova 0.12.0
-cargo test --release                  # 1,517 passed, 0 failed, 5 ignored
+.\target\release\nova.exe version     # nova 0.13.0
+cargo test --release                  # 1,571 passed, 0 failed, 5 ignored
 ```
 
 ---
@@ -443,6 +443,7 @@ Nova aims to be a complete *scripting* language and toolchain, not a systems lan
 | [`docs/COMPILER_INTERNALS.md`](docs/COMPILER_INTERNALS.md) | Bytecode, disassembly walkthroughs, optimizer, extension guide |
 | [`docs/TYPE_SYSTEM_DESIGN.md`](docs/TYPE_SYSTEM_DESIGN.md) | Static type-system design, test matrix and implementation status (`--typecheck`) |
 | [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md) | Assets, trust boundaries, attack surfaces, six-capability policy, residual risks, OS-isolation guidance, reproducible security tests |
+| [`docs/WHATS_NEW_0.13.0.md`](docs/WHATS_NEW_0.13.0.md) | v0.13.0 release notes: UFCS, generics, type narrowing, 77 pure-WASM builtins (JSON, SHA-256/HMAC/CRC-32/Adler-32, regex, pow, Unicode), per-VM capabilities, directory-scoped fs roots, `--dry-run`, `--limit-mem`, lossless fmt, WASM playground, perf |
 | [`docs/WHATS_NEW_0.12.0.md`](docs/WHATS_NEW_0.12.0.md) | v0.12.0 release notes: type checker, WASM parity, agent runtime/MCP hardening, capability security, performance mega-wave |
 | [`docs/WHATS_NEW_0.11.0.md`](docs/WHATS_NEW_0.11.0.md) | v0.11.0 release notes: cross-platform CI/releases, openssl TLS fallback, crates.io-ready package, sandbox/MCP deep-test fixes, `NOVA_GC_THRESHOLD` |
 | [`docs/WHATS_NEW_0.10.1.md`](docs/WHATS_NEW_0.10.1.md) | Security hardening release notes |

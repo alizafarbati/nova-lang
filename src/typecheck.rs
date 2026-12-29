@@ -110,13 +110,24 @@ pub fn effective_mode() -> Mode {
     mode_from_file().unwrap_or(Mode::Dynamic)
 }
 
+/// Severity of a type-checker diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
 /// One type-checker diagnostic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// Stable diagnostic code (`E08xx`).
+    /// Stable diagnostic code (`E08xx` or `W08xx`).
     pub code: &'static str,
-    /// 1-based source line (line-only; no column spans in v1).
+    /// Severity level (`Error` or `Warning`).
+    pub severity: Severity,
+    /// 1-based source line.
     pub line: usize,
+    /// 1-based source column (resolved from source via [`resolve_columns`], defaults to 1).
+    pub col: usize,
     /// Human-readable message (no `line N:` prefix).
     pub message: String,
     /// One-line hint.
@@ -148,6 +159,7 @@ pub fn code_hint(code: &'static str) -> &'static str {
         "E0810" => "Add a type hint (`name: TYPE` / `-> TYPE`) or use gradual mode.",
         "E0811" => "Keep assignments consistent, or annotate the binding to make it hard.",
         "E0812" => "Declare the variable before using it (or use gradual mode).",
+        "W0801" => "Wrap the captured state in an array or map (e.g. `let st = [0]`) so closures share mutations.",
         _ => "Fix the type error.",
     }
 }
@@ -170,6 +182,8 @@ pub enum Type {
     Array(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Fn(FnSig),
+    /// Generic type parameter (`T` inside `fn f<T>(x: T) -> T`).
+    Param(String),
     Union(Vec<Type>),
 }
 
@@ -199,10 +213,19 @@ impl Type {
 
     /// Convert a surface hint (`int`, `int[]`, `map`, ...) to a type.
     pub fn from_hint(h: &TypeHint) -> Type {
+        Self::from_hint_with_params(h, &[])
+    }
+
+    /// Convert a surface hint while treating names in `type_params` as `Type::Param`.
+    pub fn from_hint_with_params(h: &TypeHint, type_params: &[String]) -> Type {
         if h.name == "any" {
             return Type::Any;
         }
-        let mut base = Type::from_base_name(&h.name);
+        let mut base = if type_params.iter().any(|tp| tp == &h.name) {
+            Type::Param(h.name.clone())
+        } else {
+            Type::from_base_name(&h.name)
+        };
         for _ in 0..h.dims {
             base = Type::Array(Box::new(base));
         }
@@ -232,6 +255,7 @@ impl Type {
                 }
             }
             Type::Fn(sig) => sig.display(),
+            Type::Param(p) => p.clone(),
             Type::Union(ts) => ts
                 .iter()
                 .map(|t| t.display())
@@ -333,7 +357,8 @@ fn type_rank(t: &Type) -> (u8, String) {
         Type::Array(_) => 8,
         Type::Map(_, _) => 9,
         Type::Fn(_) => 10,
-        Type::Union(_) => 11,
+        Type::Param(_) => 11,
+        Type::Union(_) => 12,
     };
     (r, t.display())
 }
@@ -415,7 +440,210 @@ pub fn assignable(actual: &Type, expected: &Type) -> bool {
                 .all(|(pa, pb)| assignable(pb, pa));
             params_ok && assignable(&a.ret, &b.ret)
         }
+        (Type::Param(a), Type::Param(b)) => a == b,
         _ => false,
+    }
+}
+
+fn subst_type(t: &Type, subst: &HashMap<String, Type>) -> Type {
+    match t {
+        Type::Param(p) => subst.get(p).cloned().unwrap_or_else(|| t.clone()),
+        Type::Array(e) => Type::Array(Box::new(subst_type(e, subst))),
+        Type::Map(k, v) => Type::Map(
+            Box::new(subst_type(k, subst)),
+            Box::new(subst_type(v, subst)),
+        ),
+        Type::Fn(sig) => Type::Fn(FnSig {
+            params: sig.params.iter().map(|p| subst_type(p, subst)).collect(),
+            ret: Box::new(subst_type(&sig.ret, subst)),
+            variadic: sig.variadic,
+        }),
+        Type::Union(ts) => union_of(ts.iter().map(|x| subst_type(x, subst)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Bind generic type parameters by unifying `formal` against `actual`.
+/// Returns `Err(expected)` when a type parameter is bound inconsistently.
+fn unify_param(
+    formal: &Type,
+    actual: &Type,
+    subst: &mut HashMap<String, Type>,
+) -> Result<(), Type> {
+    if *actual == Type::Any {
+        return Ok(());
+    }
+    match formal {
+        Type::Param(name) => match subst.get(name) {
+            None => {
+                subst.insert(name.clone(), actual.clone());
+                Ok(())
+            }
+            Some(prev) => {
+                if assignable(actual, prev) {
+                    Ok(())
+                } else if assignable(prev, actual) {
+                    subst.insert(name.clone(), actual.clone());
+                    Ok(())
+                } else {
+                    Err(prev.clone())
+                }
+            }
+        },
+        Type::Array(fe) => match actual {
+            Type::Array(ae) => unify_param(fe, ae, subst),
+            _ => Ok(()),
+        },
+        Type::Map(fk, fv) => match actual {
+            Type::Map(ak, av) => {
+                unify_param(fk, ak, subst)?;
+                unify_param(fv, av, subst)
+            }
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+fn contains_param(t: &Type) -> bool {
+    match t {
+        Type::Param(_) => true,
+        Type::Array(e) => contains_param(e),
+        Type::Map(k, v) => contains_param(k) || contains_param(v),
+        Type::Fn(sig) => sig.params.iter().any(contains_param) || contains_param(&sig.ret),
+        Type::Union(ts) => ts.iter().any(contains_param),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Debug)]
+enum NarrowOp {
+    Is(Type),
+    Not(Type),
+}
+
+fn narrow_type(cur: &Type, op: &NarrowOp) -> Type {
+    match op {
+        NarrowOp::Is(target) => match cur {
+            Type::Any => target.clone(),
+            Type::Union(ts) => {
+                if ts.iter().any(|t| assignable(t, target)) {
+                    target.clone()
+                } else {
+                    cur.clone()
+                }
+            }
+            _ => target.clone(),
+        },
+        NarrowOp::Not(excluded) => match cur {
+            Type::Union(ts) => {
+                let kept: Vec<Type> = ts.iter().filter(|t| *t != excluded).cloned().collect();
+                if kept.is_empty() {
+                    cur.clone()
+                } else {
+                    union_of(kept)
+                }
+            }
+            other if other == excluded => Type::Never,
+            other => other.clone(),
+        },
+    }
+}
+
+fn type_from_typename_str(s: &str) -> Option<Type> {
+    match s {
+        "nil" => Some(Type::Nil),
+        "bool" => Some(Type::Bool),
+        "int" => Some(Type::Int),
+        "float" => Some(Type::Float),
+        "string" => Some(Type::Str),
+        "array" => Some(Type::Array(Box::new(Type::Any))),
+        "map" => Some(Type::Map(Box::new(Type::Any), Box::new(Type::Any))),
+        "range" => Some(Type::Range),
+        _ => None,
+    }
+}
+
+fn narrow_from_cond(cond: &Expr, positive: bool) -> Vec<(String, NarrowOp)> {
+    match cond {
+        Expr::Unary {
+            op: UnOp::Not,
+            expr,
+            ..
+        } => narrow_from_cond(expr, !positive),
+        Expr::Binary {
+            op: BinOp::And,
+            left,
+            right,
+            ..
+        } if positive => {
+            let mut out = narrow_from_cond(left, true);
+            out.extend(narrow_from_cond(right, true));
+            out
+        }
+        Expr::Binary {
+            op: BinOp::Or,
+            left,
+            right,
+            ..
+        } if !positive => {
+            let mut out = narrow_from_cond(left, false);
+            out.extend(narrow_from_cond(right, false));
+            out
+        }
+        Expr::Binary {
+            op: op @ (BinOp::Eq | BinOp::Ne),
+            left,
+            right,
+            ..
+        } => {
+            let is_eq = (*op == BinOp::Eq) == positive;
+            // x == nil / x != nil
+            let nil_var = match (left.as_ref(), right.as_ref()) {
+                (Expr::Var(n), Expr::Nil) | (Expr::Nil, Expr::Var(n)) => Some(n.as_str()),
+                _ => None,
+            };
+            if let Some(name) = nil_var {
+                let nop = if is_eq {
+                    NarrowOp::Is(Type::Nil)
+                } else {
+                    NarrowOp::Not(Type::Nil)
+                };
+                return vec![(name.to_string(), nop)];
+            }
+            // type(x) == "int" / type(x) != "string"
+            let type_check = match (left.as_ref(), right.as_ref()) {
+                (
+                    Expr::Call { callee, args, .. },
+                    Expr::Str(tn),
+                )
+                | (
+                    Expr::Str(tn),
+                    Expr::Call { callee, args, .. },
+                ) if matches!(callee.as_ref(), Expr::Var(fn_name) if fn_name == "type")
+                    && args.len() == 1 =>
+                {
+                    if let (Expr::Var(var_name), Some(t)) =
+                        (&args[0], type_from_typename_str(tn))
+                    {
+                        Some((var_name.clone(), t))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((var_name, t)) = type_check {
+                let nop = if is_eq {
+                    NarrowOp::Is(t)
+                } else {
+                    NarrowOp::Not(t)
+                };
+                return vec![(var_name, nop)];
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -465,6 +693,7 @@ struct Binding {
 
 #[derive(Clone, Debug)]
 struct FnInfo {
+    type_params: Vec<String>,
     params: Vec<String>,
     param_types: Vec<Type>,
     param_hard: Vec<bool>,
@@ -611,7 +840,9 @@ impl Checker {
         }
         self.diags.push(Diagnostic {
             code,
+            severity: Severity::Error,
             line,
+            col: 1,
             message,
             hint: code_hint(code),
             file: self.file.clone(),
@@ -705,7 +936,7 @@ impl Checker {
                     for i in 0..params.len() {
                         match hints.params.get(i).and_then(|h| h.as_ref()) {
                             Some(h) => {
-                                param_types.push(Type::from_hint(h));
+                                param_types.push(Type::from_hint_with_params(h, &hints.type_params));
                                 param_hard.push(true);
                             }
                             None => {
@@ -715,12 +946,13 @@ impl Checker {
                         }
                     }
                     let (ret, ret_hard) = match &hints.ret {
-                        Some(h) => (Type::from_hint(h), true),
+                        Some(h) => (Type::from_hint_with_params(h, &hints.type_params), true),
                         None => (Type::Any, false),
                     };
                     self.fn_infos.insert(
                         name.clone(),
                         FnInfo {
+                            type_params: hints.type_params.clone(),
                             params: params.clone(),
                             param_types,
                             param_hard,
@@ -855,8 +1087,48 @@ impl Checker {
 
     /// Check a list of statements; returns the type of a trailing
     /// `ExprStmt` (the block's value), or `nil`.
+    fn apply_narrows(&mut self, facts: &[(String, NarrowOp)]) -> Vec<(String, usize, Binding)> {
+        let mut saved = Vec::new();
+        for (name, op) in facts {
+            if let Some(idx) = self.scopes.iter().rposition(|sc| sc.contains_key(name)) {
+                let prev = self.scopes[idx][name].clone();
+                let next_ty = narrow_type(&prev.ty, op);
+                saved.push((name.clone(), idx, prev.clone()));
+                self.scopes[idx].insert(
+                    name.clone(),
+                    Binding {
+                        ty: next_ty,
+                        hard: prev.hard,
+                    },
+                );
+            } else if let Some(prev) = self.globals.get(name).cloned() {
+                let next_ty = narrow_type(&prev.ty, op);
+                saved.push((name.clone(), usize::MAX, prev.clone()));
+                self.globals.insert(
+                    name.clone(),
+                    Binding {
+                        ty: next_ty,
+                        hard: prev.hard,
+                    },
+                );
+            }
+        }
+        saved
+    }
+
+    fn restore_narrows(&mut self, saved: Vec<(String, usize, Binding)>) {
+        for (name, idx, prev) in saved.into_iter().rev() {
+            if idx == usize::MAX {
+                self.globals.insert(name, prev);
+            } else if let Some(sc) = self.scopes.get_mut(idx) {
+                sc.insert(name, prev);
+            }
+        }
+    }
+
     fn check_stmts(&mut self, stmts: &[Stmt]) -> Type {
         let mut last = Type::Nil;
+        let mut early_saved: Vec<(String, usize, Binding)> = Vec::new();
         let n = stmts.len();
         for (i, s) in stmts.iter().enumerate() {
             self.cur_line = stmt_line(s);
@@ -867,9 +1139,23 @@ impl Checker {
                         last = t;
                     }
                 }
+                Stmt::If { cond, then, els, .. } => {
+                    self.check_stmt(s);
+                    // Early-return / throw narrowing for the rest of this block.
+                    if els.is_none() && !body_may_fall_through(then) {
+                        let facts = narrow_from_cond(cond, false);
+                        early_saved.extend(self.apply_narrows(&facts));
+                    } else if let Some(e) = els {
+                        if !body_may_fall_through(e) && body_may_fall_through(then) {
+                            let facts = narrow_from_cond(cond, true);
+                            early_saved.extend(self.apply_narrows(&facts));
+                        }
+                    }
+                }
                 _ => self.check_stmt(s),
             }
         }
+        self.restore_narrows(early_saved);
         last
     }
 
@@ -947,9 +1233,15 @@ impl Checker {
                 ..
             } => {
                 let _ = self.infer_expr(cond);
+                let then_facts = narrow_from_cond(cond, true);
+                let saved_then = self.apply_narrows(&then_facts);
                 self.check_block(then);
+                self.restore_narrows(saved_then);
                 if let Some(e) = els {
+                    let else_facts = narrow_from_cond(cond, false);
+                    let saved_else = self.apply_narrows(&else_facts);
                     self.check_block(e);
+                    self.restore_narrows(saved_else);
                 }
             }
             Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
@@ -1041,6 +1333,7 @@ impl Checker {
             None => {
                 // Should not happen (collect walks nested fns), but stay safe.
                 FnInfo {
+                    type_params: Vec::new(),
                     params: params.to_vec(),
                     param_types: vec![Type::Any; params.len()],
                     param_hard: vec![false; params.len()],
@@ -1224,6 +1517,34 @@ impl Checker {
                 self.bin_ty(*op, &l, &r, pow_ok, *line)
             }
             Expr::Call { callee, args, line } => self.call_expr(callee, args, *line),
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                line,
+            } => {
+                self.cur_line = *line;
+                let target_ty = self.infer_expr(target);
+                let mut arg_tys = Vec::with_capacity(args.len() + 1);
+                arg_tys.push(target_ty.clone());
+                for a in args {
+                    arg_tys.push(self.infer_expr(a));
+                }
+                // Maps may carry callable fields shadowing UFCS names; treat map/any receivers flexibly.
+                if matches!(target_ty, Type::Any | Type::Map(..)) {
+                    return Type::Any;
+                }
+                if let Some(info) = self.fn_infos.get(method.as_str()).cloned() {
+                    return self.call_user_fn_tys(method, &info, &arg_tys, *line);
+                }
+                if let Some(sig) = builtin_types::signature(method) {
+                    return self.builtin_call_tys(method, &sig, &arg_tys, *line);
+                }
+                if self.mode == Mode::Strict && !is_known_builtin(method) && self.lookup(method).is_none() {
+                    self.diag("E0812", *line, format!("undefined variable '{}' (not declared)", method));
+                }
+                Type::Any
+            }
             Expr::OptIndex { target, index, .. } => {
                 let t = self.infer_expr(target);
                 let _ = self.infer_expr(index);
@@ -1388,6 +1709,10 @@ impl Checker {
 
     fn call_user_fn(&mut self, name: &str, info: &FnInfo, args: &[Expr], line: usize) -> Type {
         let arg_tys: Vec<Type> = args.iter().map(|a| self.infer_expr(a)).collect();
+        self.call_user_fn_tys(name, info, &arg_tys, line)
+    }
+
+    fn call_user_fn_tys(&mut self, name: &str, info: &FnInfo, arg_tys: &[Type], line: usize) -> Type {
         if arg_tys.len() != info.params.len() {
             self.soft_diag(
                 "E0805",
@@ -1400,8 +1725,26 @@ impl Checker {
                 ),
             );
         }
+        let mut subst: HashMap<String, Type> = HashMap::new();
         for (i, at) in arg_tys.iter().enumerate() {
             if let Some(pt) = info.param_types.get(i) {
+                if !info.type_params.is_empty() && contains_param(pt) {
+                    if let Err(prev) = unify_param(pt, at, &mut subst) {
+                        self.diag(
+                            "E0801",
+                            line,
+                            format!(
+                                "argument {} of '{}' expects {}, found {}",
+                                i + 1,
+                                name,
+                                subst_type(pt, &subst).short(),
+                                at.short()
+                            ),
+                        );
+                        let _ = prev;
+                    }
+                    continue;
+                }
                 if info.param_hard.get(i).copied().unwrap_or(false) && !assignable(at, pt) {
                     self.diag(
                         "E0801",
@@ -1417,7 +1760,11 @@ impl Checker {
                 }
             }
         }
-        info.ret.clone()
+        if info.type_params.is_empty() {
+            info.ret.clone()
+        } else {
+            subst_type(&info.ret, &subst)
+        }
     }
 
     fn call_value(&mut self, ty: &Type, label: &str, args: &[Expr], line: usize) -> Type {
@@ -1541,6 +1888,16 @@ impl Checker {
         line: usize,
     ) -> Type {
         let arg_tys: Vec<Type> = args.iter().map(|a| self.infer_expr(a)).collect();
+        self.builtin_call_tys(name, sig, &arg_tys, line)
+    }
+
+    fn builtin_call_tys(
+        &mut self,
+        name: &str,
+        sig: &BuiltinSig,
+        arg_tys: &[Type],
+        line: usize,
+    ) -> Type {
         let n = arg_tys.len();
         let too_few = n < sig.min;
         let too_many = sig.max.map(|m| n > m).unwrap_or(false);
@@ -1960,6 +2317,331 @@ fn stmt_may_fall_through(s: &Stmt) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Non-fatal warnings (W08xx)
+// ---------------------------------------------------------------------------
+
+struct WarnFrame {
+    is_closure: bool,
+    is_fn_decl: bool,
+    in_fn: bool,
+    scopes: Vec<std::collections::HashSet<String>>,
+}
+
+struct WarnWalker {
+    file: Option<String>,
+    frames: Vec<WarnFrame>,
+    diags: Vec<Diagnostic>,
+}
+
+impl WarnWalker {
+    fn new(file: Option<String>) -> Self {
+        Self {
+            file,
+            frames: vec![WarnFrame {
+                is_closure: false,
+                is_fn_decl: false,
+                in_fn: false,
+                scopes: vec![std::collections::HashSet::new()],
+            }],
+            diags: Vec::new(),
+        }
+    }
+
+    fn declare_local(&mut self, name: &str) {
+        if let Some(frame) = self.frames.last_mut() {
+            if let Some(scope) = frame.scopes.last_mut() {
+                scope.insert(name.to_string());
+            }
+        }
+    }
+
+    fn push_block(&mut self) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.scopes.push(std::collections::HashSet::new());
+        }
+    }
+
+    fn pop_block(&mut self) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.scopes.pop();
+        }
+    }
+
+    fn is_local_in_current_frame(&self, name: &str) -> bool {
+        self.frames
+            .last()
+            .map(|f| f.scopes.iter().any(|s| s.contains(name)))
+            .unwrap_or(false)
+    }
+
+    fn is_captured_enclosing_local(&self, name: &str) -> bool {
+        let n = self.frames.len();
+        if n <= 1 || !self.frames[n - 1].is_closure {
+            return false;
+        }
+        if self.is_local_in_current_frame(name) {
+            return false;
+        }
+        for f in self.frames[..n - 1].iter().rev() {
+            if f.scopes.iter().any(|s| s.contains(name)) {
+                return true;
+            }
+            if f.is_fn_decl {
+                break;
+            }
+        }
+        false
+    }
+
+    fn warn_w0801(&mut self, line: usize, name: &str) {
+        if self.diags.len() >= MAX_DIAGS {
+            return;
+        }
+        let message = format!(
+            "assignment to captured local '{}' mutates a by-value copy; wrap it in an array or map (e.g. let st = [0]) to share state",
+            name
+        );
+        if self
+            .diags
+            .iter()
+            .any(|d| d.code == "W0801" && d.line == line && d.message == message)
+        {
+            return;
+        }
+        self.diags.push(Diagnostic {
+            code: "W0801",
+            severity: Severity::Warning,
+            line,
+            col: 1,
+            message,
+            hint: code_hint("W0801"),
+            file: self.file.clone(),
+        });
+    }
+
+    fn walk_stmts(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            self.walk_stmt(s);
+        }
+    }
+
+    fn walk_stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let {
+                name, init, kind, ..
+            } => {
+                self.walk_expr(init);
+                let in_fn = self.frames.last().map(|f| f.in_fn).unwrap_or(false);
+                if in_fn {
+                    match kind {
+                        LetKind::Plain | LetKind::Const => self.declare_local(name),
+                        LetKind::Array(pat) | LetKind::Map(pat) => {
+                            let names: Vec<String> = pat.iter().cloned().collect();
+                            for n in names {
+                                self.declare_local(&n);
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Fn { params, body, .. } => {
+                let mut scope = std::collections::HashSet::new();
+                for p in params {
+                    scope.insert(p.clone());
+                }
+                self.frames.push(WarnFrame {
+                    is_closure: false,
+                    is_fn_decl: true,
+                    in_fn: true,
+                    scopes: vec![scope],
+                });
+                self.walk_stmts(body);
+                self.frames.pop();
+            }
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                self.walk_expr(cond);
+                self.push_block();
+                self.walk_stmts(then);
+                self.pop_block();
+                if let Some(e) = els {
+                    self.push_block();
+                    self.walk_stmts(e);
+                    self.pop_block();
+                }
+            }
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
+                self.walk_expr(cond);
+                self.push_block();
+                self.walk_stmts(body);
+                self.pop_block();
+            }
+            Stmt::For {
+                index,
+                var,
+                iter,
+                body,
+                ..
+            } => {
+                self.walk_expr(iter);
+                self.push_block();
+                if let Some(ix) = index {
+                    self.declare_local(ix);
+                }
+                self.declare_local(var);
+                self.walk_stmts(body);
+                self.pop_block();
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.walk_expr(v);
+                }
+            }
+            Stmt::Assign {
+                target,
+                value,
+                line,
+                ..
+            } => {
+                self.walk_expr(value);
+                match target {
+                    AssignTarget::Var(name) => {
+                        if self.is_captured_enclosing_local(name) {
+                            self.warn_w0801(*line, name);
+                        }
+                    }
+                    AssignTarget::Index { target, index } => {
+                        self.walk_expr(target);
+                        self.walk_expr(index);
+                    }
+                }
+            }
+            Stmt::ExprStmt { expr, .. } => self.walk_expr(expr),
+            Stmt::Throw { value, .. } => self.walk_expr(value),
+            Stmt::Try {
+                body,
+                catch_name,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                self.push_block();
+                self.walk_stmts(body);
+                self.pop_block();
+                self.push_block();
+                self.declare_local(catch_name);
+                self.walk_stmts(catch_body);
+                self.pop_block();
+                if let Some(f) = finally_body {
+                    self.push_block();
+                    self.walk_stmts(f);
+                    self.pop_block();
+                }
+            }
+            Stmt::Block(b) => {
+                self.push_block();
+                self.walk_stmts(b);
+                self.pop_block();
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Import { .. } => {}
+        }
+    }
+
+    fn walk_expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Var(_) => {}
+            Expr::Unary { expr, .. } => self.walk_expr(expr),
+            Expr::Binary { left, right, .. } => {
+                self.walk_expr(left);
+                self.walk_expr(right);
+            }
+            Expr::Call { callee, args, .. } => {
+                self.walk_expr(callee);
+                for a in args {
+                    self.walk_expr(a);
+                }
+            }
+            Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
+                self.walk_expr(target);
+                self.walk_expr(index);
+            }
+            Expr::MethodCall { target, args, .. } => {
+                self.walk_expr(target);
+                for a in args {
+                    self.walk_expr(a);
+                }
+            }
+            Expr::Array(items) => {
+                for it in items {
+                    self.walk_expr(it);
+                }
+            }
+            Expr::MapLit(pairs, _) => {
+                for (k, v) in pairs {
+                    self.walk_expr(k);
+                    self.walk_expr(v);
+                }
+            }
+            Expr::Range(a, b) => {
+                self.walk_expr(a);
+                self.walk_expr(&b.expr);
+            }
+            Expr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.walk_expr(cond);
+                self.walk_expr(then_expr);
+                self.walk_expr(else_expr);
+            }
+            Expr::FnLit { params, body, .. } => {
+                let mut scope = std::collections::HashSet::new();
+                for p in params {
+                    scope.insert(p.clone());
+                }
+                self.frames.push(WarnFrame {
+                    is_closure: true,
+                    is_fn_decl: false,
+                    in_fn: true,
+                    scopes: vec![scope],
+                });
+                self.walk_stmts(body);
+                self.frames.pop();
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.walk_expr(scrutinee);
+                for arm in arms {
+                    self.push_block();
+                    if let Ok(names) = arm.binding_names() {
+                        for n in names {
+                            self.declare_local(&n);
+                        }
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.walk_expr(g);
+                    }
+                    if let Some(blk) = &arm.block {
+                        self.walk_stmts(blk);
+                    }
+                    self.walk_expr(&arm.body);
+                    self.pop_block();
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Public entry points
 // ---------------------------------------------------------------------------
 
@@ -1982,6 +2664,39 @@ pub fn check_or_error(stmts: &[Stmt]) -> Result<(), String> {
     }
 }
 
+/// Resolve 1-based column positions for diagnostics against `src` using the
+/// lexer's token columns (falls back to 1 when no token matches).
+pub fn resolve_columns(src: &str, diags: &mut [Diagnostic]) {
+    if diags.is_empty() {
+        return;
+    }
+    let tokens = crate::lexer::lex(src).ok();
+    let lines: Vec<&str> = src.lines().collect();
+    for d in diags.iter_mut() {
+        // Extract first single-quoted identifier/token name from message (e.g. `'x'`).
+        let target: Option<&str> = d.message.split('\'').nth(1).filter(|s| !s.is_empty());
+        if let (Some(toks), Some(name)) = (&tokens, target) {
+            if let Some(t) = toks.iter().find(|t| {
+                t.line == d.line
+                    && matches!(&t.kind, crate::lexer::Tok::Ident(id) if id == name)
+            }) {
+                d.col = t.col.max(1);
+                continue;
+            }
+        }
+        if let Some(line_txt) = d.line.checked_sub(1).and_then(|i| lines.get(i)) {
+            if let Some(name) = target {
+                if let Some(byte_idx) = line_txt.find(name) {
+                    d.col = line_txt[..byte_idx].chars().count() + 1;
+                    continue;
+                }
+            }
+            let lead_ws = line_txt.chars().take_while(|c| c.is_whitespace()).count();
+            d.col = lead_ws + 1;
+        }
+    }
+}
+
 /// Like [`check`] but tags every diagnostic with a file label.
 pub fn check_with_file(stmts: &[Stmt], mode: Mode, file: Option<&str>) -> Vec<Diagnostic> {
     if mode == Mode::Dynamic {
@@ -1992,6 +2707,28 @@ pub fn check_with_file(stmts: &[Stmt], mode: Mode, file: Option<&str>) -> Vec<Di
     c.infer_all_returns(stmts);
     c.check_toplevel(stmts);
     c.diags
+}
+
+/// Collect non-fatal warnings (such as `W0801` mutation of by-value captured locals).
+pub fn warnings(stmts: &[Stmt]) -> Vec<Diagnostic> {
+    warnings_with_file(stmts, None)
+}
+
+/// Like [`warnings`] but tags every warning with a file label.
+pub fn warnings_with_file(stmts: &[Stmt], file: Option<&str>) -> Vec<Diagnostic> {
+    let mut w = WarnWalker::new(file.map(|s| s.to_string()));
+    w.walk_stmts(stmts);
+    w.diags
+}
+
+/// Run both type checking and non-fatal warning analysis, returning `(errors, warnings)`.
+#[allow(dead_code)]
+pub fn check_with_warnings(
+    stmts: &[Stmt],
+    mode: Mode,
+    file: Option<&str>,
+) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+    (check_with_file(stmts, mode, file), warnings_with_file(stmts, file))
 }
 
 #[cfg(test)]
@@ -2086,5 +2823,44 @@ mod tests {
         assert_eq!(Mode::parse(" GRADUAL "), Some(Mode::Gradual));
         assert_eq!(Mode::parse("strict"), Some(Mode::Strict));
         assert_eq!(Mode::parse("bogus"), None);
+    }
+
+    #[test]
+    fn w0801_warns_only_on_captured_local_reassignment() {
+        let parse = |src: &str| {
+            let toks = crate::lexer::lex(src).unwrap();
+            crate::parser::parse_program(toks).unwrap()
+        };
+
+        // Captured local mutated inside closure -> W0801.
+        let s1 = parse("fn make() -> any {\n    let calls = 0;\n    return fn() { calls += 1; return calls; };\n}\n");
+        let w1 = warnings(&s1);
+        assert_eq!(w1.len(), 1, "{:?}", w1);
+        assert_eq!(w1[0].code, "W0801");
+        assert_eq!(w1[0].severity, Severity::Warning);
+        assert_eq!(w1[0].line, 3);
+        assert!(w1[0].message.contains("calls"), "{}", w1[0].message);
+        // `check()` still returns errors only.
+        assert!(check(&s1, Mode::Gradual).is_empty());
+        assert!(check(&s1, Mode::Strict).is_empty());
+
+        // Boxed array element mutation -> no warning (03_retry_circuit_breaker pattern).
+        let s2 = parse("fn make_flaky() {\n    let st = [0];\n    return fn() { st[0] += 1; return st[0]; };\n}\n");
+        assert!(warnings(&s2).is_empty());
+
+        // Top-level global mutation -> no warning.
+        let s3 = parse("let calls = 0;\nfn inc() { calls += 1; }\nlet f = fn() { calls += 1; };\n");
+        assert!(warnings(&s3).is_empty());
+
+        // Shadowed local inside closure -> no warning.
+        let s4 = parse("fn make() {\n    let calls = 0;\n    return fn() { let calls = 5; calls += 1; return calls; };\n}\n");
+        assert!(warnings(&s4).is_empty());
+
+        // Nested closure mutating outer function's local -> W0801.
+        let s5 = parse("fn outer() {\n    let n = 0;\n    return fn() { return fn() { n = n + 1; }; };\n}\n");
+        let w5 = warnings(&s5);
+        assert_eq!(w5.len(), 1, "{:?}", w5);
+        assert_eq!(w5[0].code, "W0801");
+        assert_eq!(w5[0].line, 3);
     }
 }

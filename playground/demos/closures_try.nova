@@ -1,0 +1,17 @@
+// Closures, destructuring, maps, arrays, and try/catch running in WASM.
+
+fn make_adder(base: int) {
+    return fn(x) { base + x };
+}
+
+let add10 = make_adder(10);
+let [a, b, c] = [10, 20, 30];
+let {name, rank} = {"rank": 1, "name": "nova"};
+print(name, rank, a + b + c, add10(7));
+
+try {
+    let m = {};
+    print(m["missing"]);
+} catch e {
+    print("caught key_not_found:", contains(e, "key not found"));
+}

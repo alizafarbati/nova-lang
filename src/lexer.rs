@@ -117,6 +117,8 @@ pub enum Tok {
 pub struct Token {
     pub kind: Tok,
     pub line: usize,
+    /// 1-based column (in Unicode scalar values) where this token starts.
+    pub col: usize,
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, String> {
@@ -124,6 +126,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     let n = chars.len();
     let mut i = 0usize;
     let mut line = 1usize;
+    let mut line_start = 0usize;
     let mut out: Vec<Token> = Vec::new();
     // skip UTF-8 BOM if present (Windows editors / PowerShell often add one)
     if n > 0 && chars[0] == '\u{feff}' {
@@ -136,6 +139,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         if c == '\n' {
             line += 1;
             i += 1;
+            line_start = i;
             continue;
         }
         if c == ' ' || c == '\t' || c == '\r' {
@@ -160,6 +164,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             while i < n {
                 if chars[i] == '\n' {
                     line += 1;
+                    line_start = i + 1;
                 }
                 if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
                     i += 2;
@@ -177,6 +182,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         // raw string literal: r"..." keeps backslashes literal
         if c == 'r' && i + 1 < n && chars[i + 1] == '"' {
             let start_line = line;
+            let start_col = i - line_start + 1;
             i += 2;
             let mut cur = String::new();
             let mut closed = false;
@@ -199,6 +205,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             out.push(Token {
                 kind: Tok::Str(cur),
                 line,
+                col: start_col,
             });
             continue;
         }
@@ -206,6 +213,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
         // string literal; f"a {expr} b" is an interpolated (f-)string, plain
         // "..." strings keep braces literal. \{ \} escape literal braces.
         if c == '"' || (c == 'f' && i + 1 < n && chars[i + 1] == '"') {
+            let start_col = i - line_start + 1;
             let interp_enabled = c == 'f';
             if interp_enabled {
                 i += 1; // skip the 'f' prefix; chars[i] is now '"'
@@ -289,51 +297,97 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         parts.push(InterpSeg::Lit(std::mem::take(&mut cur)));
                     }
                     i += 1;
+                    #[derive(Clone, Copy, PartialEq, Eq)]
+                    enum InterpStr {
+                        None,
+                        Plain,
+                        Escaped,
+                    }
                     let mut depth = 1usize;
                     let mut src = String::new();
-                    let mut in_str = false;
+                    let mut str_state = InterpStr::None;
                     while i < n && depth > 0 {
                         let cch = chars[i];
                         if cch == '\n' {
                             return Err(format!("line {}: unterminated string literal", start_line));
                         }
-                        if in_str {
-                            if cch == '\\' && i + 1 < n {
-                                src.push(cch);
-                                src.push(chars[i + 1]);
-                                i += 2;
-                                continue;
-                            }
-                            if cch == '"' {
-                                in_str = false;
-                            }
-                            src.push(cch);
-                            i += 1;
-                            continue;
-                        }
-                        match cch {
-                            '"' => {
-                                in_str = true;
-                                src.push(cch);
-                                i += 1;
-                            }
-                            '{' => {
-                                depth += 1;
-                                src.push(cch);
-                                i += 1;
-                            }
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    i += 1;
-                                    break;
+                        match str_state {
+                            InterpStr::Plain => {
+                                if cch == '\\' && i + 1 < n {
+                                    src.push(cch);
+                                    src.push(chars[i + 1]);
+                                    i += 2;
+                                    continue;
+                                }
+                                if cch == '"' {
+                                    str_state = InterpStr::None;
                                 }
                                 src.push(cch);
                                 i += 1;
                             }
-                            _ => {
+                            InterpStr::Escaped => {
+                                if cch == '\\'
+                                    && i + 2 < n
+                                    && chars[i + 1] == '\\'
+                                    && chars[i + 2] == '"'
+                                {
+                                    src.push_str("\\\"");
+                                    i += 3;
+                                    continue;
+                                }
+                                if cch == '\\' && i + 1 < n && chars[i + 1] == '"' {
+                                    str_state = InterpStr::None;
+                                    src.push('"');
+                                    i += 2;
+                                    continue;
+                                }
+                                if cch == '\\' && i + 1 < n {
+                                    src.push(cch);
+                                    src.push(chars[i + 1]);
+                                    i += 2;
+                                    continue;
+                                }
+                                if cch == '"' {
+                                    return Err(format!(
+                                        "line {}: unterminated interpolation",
+                                        start_line
+                                    ));
+                                }
                                 src.push(cch);
                                 i += 1;
+                            }
+                            InterpStr::None => {
+                                if cch == '\\' && i + 1 < n && chars[i + 1] == '"' {
+                                    str_state = InterpStr::Escaped;
+                                    src.push('"');
+                                    i += 2;
+                                    continue;
+                                }
+                                match cch {
+                                    '"' => {
+                                        str_state = InterpStr::Plain;
+                                        src.push(cch);
+                                        i += 1;
+                                    }
+                                    '{' => {
+                                        depth += 1;
+                                        src.push(cch);
+                                        i += 1;
+                                    }
+                                    '}' => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            i += 1;
+                                            break;
+                                        }
+                                        src.push(cch);
+                                        i += 1;
+                                    }
+                                    _ => {
+                                        src.push(cch);
+                                        i += 1;
+                                    }
+                                }
                             }
                         }
                     }
@@ -363,11 +417,13 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 out.push(Token {
                     kind: Tok::Interp(parts),
                     line,
+                    col: start_col,
                 });
             } else {
                 out.push(Token {
                     kind: Tok::Str(cur),
                     line,
+                    col: start_col,
                 });
             }
             continue;
@@ -409,6 +465,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 out.push(Token {
                     kind: Tok::Int(u as i64),
                     line,
+                    col: start - line_start + 1,
                 });
                 continue;
             }
@@ -460,6 +517,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 out.push(Token {
                     kind: Tok::Float(f),
                     line,
+                    col: start - line_start + 1,
                 });
             } else {
                 let v: i64 = text
@@ -468,6 +526,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 out.push(Token {
                     kind: Tok::Int(v),
                     line,
+                    col: start - line_start + 1,
                 });
             }
             continue;
@@ -510,7 +569,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 "not" => Tok::Bang,
                 _ => Tok::Ident(text),
             };
-            out.push(Token { kind, line });
+            out.push(Token {
+                kind,
+                line,
+                col: start - line_start + 1,
+            });
             continue;
         }
 
@@ -673,13 +736,59 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 return Err(format!("line {}: unexpected character '{}'", line, other));
             }
         };
-        out.push(Token { kind, line });
+        out.push(Token {
+            kind,
+            line,
+            col: i - line_start + 1,
+        });
         i += len;
     }
 
     out.push(Token {
         kind: Tok::Eof,
         line,
+        col: i - line_start + 1,
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fstring_escaped_quotes_inside_interpolation() {
+        let toks = lex(r#"let s = f"{x ?? \"no\"}";"#).unwrap();
+        let interp = toks
+            .iter()
+            .find_map(|t| match &t.kind {
+                Tok::Interp(segs) => Some(segs),
+                _ => None,
+            })
+            .expect("interp token");
+        assert_eq!(interp, &vec![InterpSeg::Expr("x ?? \"no\"".to_string())]);
+
+        let toks2 = lex(r#"let s = f"{x ?? \"a}b\"}";"#).unwrap();
+        let interp2 = toks2
+            .iter()
+            .find_map(|t| match &t.kind {
+                Tok::Interp(segs) => Some(segs),
+                _ => None,
+            })
+            .expect("interp token");
+        assert_eq!(interp2, &vec![InterpSeg::Expr("x ?? \"a}b\"".to_string())]);
+
+        let toks3 = lex(r#"let s = f"{x ?? \"a\\"b\"}";"#).unwrap();
+        let interp3 = toks3
+            .iter()
+            .find_map(|t| match &t.kind {
+                Tok::Interp(segs) => Some(segs),
+                _ => None,
+            })
+            .expect("interp token");
+        assert_eq!(interp3, &vec![InterpSeg::Expr("x ?? \"a\\\"b\"".to_string())]);
+
+        let err = lex(r#"let s = f"{x ?? \"no"}";"#).unwrap_err();
+        assert!(err.contains("unterminated interpolation"), "got: {}", err);
+    }
 }

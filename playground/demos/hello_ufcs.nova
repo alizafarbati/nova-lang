@@ -1,0 +1,21 @@
+// Nova v0.13: UFCS chaining, generic functions, and f-strings in WASM.
+
+fn id<T>(x: T) -> T {
+    return x;
+}
+
+fn double(x: int) -> int {
+    return x * 2;
+}
+
+fn add(x: int, y: int) -> int {
+    return x + y;
+}
+
+let label = "  nova wasm  ".trim().upper();
+let score = 5.double().add(3).id();
+let sorted = [9, 3, 7, 1, 5].sort();
+print(f"banner: {label}");
+print(f"score:  {score}");
+print(f"sorted: {sorted}");
+print(f"pow:    {pow(2, 10)} (2^10), sqrt(9)={pow(9.0, 0.5)}");

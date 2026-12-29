@@ -57,7 +57,7 @@ fn print_usage() {
     println!("USAGE:");
     println!("  nova run [flags] <file>    compile and run a .nova program (or a .novac bytecode file)");
     println!("  --typecheck[=MODE]         opt-in static type check (gradual or strict); also NOVA_TYPECHECK / nova.toml [types] mode");
-    println!("      flags: --json  --coverage  --limit-ops N  --timeout MS  --sandbox  --allow-fs  --allow-fs-read  --allow-fs-write  --allow-net  --allow-env  --allow-process  --allow-threads  --audit-caps");
+    println!("      flags: --json  --coverage  --limit-ops N  --limit-mem B  --timeout MS  --dry-run  --sandbox  --allow-fs  --allow-fs-read[=DIR]  --allow-fs-write[=DIR]  --allow-net  --allow-env  --allow-process  --allow-threads  --audit-caps");
     println!("  nova profile <file>        run once and print the hottest source lines (top 20) + total ops");
     println!("  nova check [--json] <file.nova>  parse + compile + optimize only");
     println!("  nova ast <file.nova>       print the parsed AST");
@@ -101,23 +101,82 @@ fn base_of(path: &str) -> &std::path::Path {
         .unwrap_or(std::path::Path::new("."))
 }
 
-fn compile_source(src: &str, base: &std::path::Path) -> Result<bytecode::Program, String> {
+fn compile_source_with_caps(
+    src: &str,
+    base: &std::path::Path,
+    file: Option<&str>,
+    cap_ctx: Option<&std::sync::Arc<capabilities::CapContext>>,
+) -> Result<(bytecode::Program, Vec<typecheck::Diagnostic>), String> {
     let tokens = lexer::lex(src)?;
     let stmts = parser::parse_program(tokens)?;
-    let stmts = modules::expand(stmts, base)?;
-    if let Some(mode) = Some(typecheck::effective_mode()) {
-        if mode != typecheck::Mode::Dynamic {
-            let diags = typecheck::check(&stmts, mode);
-            if let Some(d) = diags.first() {
-                return Err(d.text());
-            }
+    let stmts = match cap_ctx {
+        Some(ctx) => modules::expand_with_caps(stmts, base, ctx)?,
+        None => modules::expand(stmts, base)?,
+    };
+    let mode = typecheck::effective_mode();
+    if mode != typecheck::Mode::Dynamic {
+        let diags = typecheck::check_with_file(&stmts, mode, file);
+        if let Some(d) = diags.first() {
+            return Err(d.text());
         }
     }
+    let warnings = typecheck::warnings_with_file(&stmts, file);
     let mut program = compiler::compile(&stmts)?;
     if env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
         optimizer::optimize(&mut program);
     }
-    Ok(program)
+    Ok((program, warnings))
+}
+
+fn compile_source_with_warnings(
+    src: &str,
+    base: &std::path::Path,
+    file: Option<&str>,
+) -> Result<(bytecode::Program, Vec<typecheck::Diagnostic>), String> {
+    compile_source_with_caps(src, base, file, None)
+}
+
+fn compile_source(src: &str, base: &std::path::Path) -> Result<bytecode::Program, String> {
+    compile_source_with_warnings(src, base, None).map(|(p, _)| p)
+}
+
+fn warnings_json_array(warnings: &[typecheck::Diagnostic]) -> String {
+    let items: Vec<String> = warnings
+        .iter()
+        .map(|w| {
+            format!(
+                "{{\"code\":\"{}\",\"severity\":\"warning\",\"line\":{},\"column\":{},\"message\":\"{}\",\"hint\":\"{}\"}}",
+                json_escape(w.code),
+                w.line,
+                w.col.max(1),
+                json_escape(&w.message),
+                json_escape(w.hint)
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn diags_json_array(diags: &[typecheck::Diagnostic]) -> String {
+    let items: Vec<String> = diags
+        .iter()
+        .map(|d| {
+            let sev = match d.severity {
+                typecheck::Severity::Error => "error",
+                typecheck::Severity::Warning => "warning",
+            };
+            format!(
+                "{{\"code\":\"{}\",\"severity\":\"{}\",\"line\":{},\"column\":{},\"message\":\"{}\",\"hint\":\"{}\"}}",
+                json_escape(d.code),
+                sev,
+                d.line,
+                d.col.max(1),
+                json_escape(&d.message),
+                json_escape(d.hint)
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
 }
 
 fn is_bytecode_path(path: &str) -> bool {
@@ -148,6 +207,10 @@ struct RunOpts {
     allow_threads: bool,
     audit_caps: bool,
     stats: bool,
+    limit_mem: Option<usize>,
+    dry_run: bool,
+    fs_read_roots: Vec<std::path::PathBuf>,
+    fs_write_roots: Vec<std::path::PathBuf>,
     file: String,
     /// Everything after the file, handed to the `args()` builtin.
     script_args: Vec<String>,
@@ -183,6 +246,32 @@ fn parse_run_args(rest: &[String]) -> Result<RunOpts, String> {
             "--allow-threads" => opts.allow_threads = true,
             "--audit-caps" => opts.audit_caps = true,
             "--stats" => opts.stats = true,
+            "--dry-run" => opts.dry_run = true,
+            "--limit-mem" => {
+                i += 1;
+                let v = rest.get(i).ok_or("--limit-mem requires a value")?;
+                opts.limit_mem = Some(parse_u64("--limit-mem", v)? as usize);
+            }
+            _ if a.starts_with("--limit-mem=") => {
+                opts.limit_mem =
+                    Some(parse_u64("--limit-mem", &a["--limit-mem=".len()..])? as usize);
+            }
+            _ if a.starts_with("--allow-fs-read=") => {
+                let d = &a["--allow-fs-read=".len()..];
+                if d.is_empty() {
+                    return Err("--allow-fs-read= requires a directory path".to_string());
+                }
+                opts.allow_fs_read = true;
+                opts.fs_read_roots.push(std::path::PathBuf::from(d));
+            }
+            _ if a.starts_with("--allow-fs-write=") => {
+                let d = &a["--allow-fs-write=".len()..];
+                if d.is_empty() {
+                    return Err("--allow-fs-write= requires a directory path".to_string());
+                }
+                opts.allow_fs_write = true;
+                opts.fs_write_roots.push(std::path::PathBuf::from(d));
+            }
             "--limit-ops" => {
                 i += 1;
                 let v = rest.get(i).ok_or("--limit-ops requires a value")?;
@@ -216,7 +305,7 @@ fn parse_run_args(rest: &[String]) -> Result<RunOpts, String> {
     }
     if opts.file.is_empty() {
         return Err(
-            "usage: nova run [--json] [--coverage] [--limit-ops N] [--timeout MS] [--sandbox|--allow-fs|--allow-net] <file>"
+            "usage: nova run [--json] [--coverage] [--limit-ops N] [--limit-mem B] [--timeout MS] [--dry-run] [--sandbox|--allow-fs|--allow-fs-read[=DIR]|--allow-fs-write[=DIR]|--allow-net] <file>"
                 .to_string(),
         );
     }
@@ -270,16 +359,39 @@ fn apply_caps(opts: &RunOpts) {
     capabilities::set(caps);
 }
 
-/// A VM configured from the run flags (op budget / wall-clock deadline).
+/// A VM configured from the run flags (op/mem budget, deadline, scoped caps, dry-run).
 fn vm_for(opts: &RunOpts) -> vm::VM {
     let mut machine = vm::VM::new();
+    // Propagate CLI capability flags (`--sandbox`, `--allow-*`, `--audit-caps`)
+    // into this VM's per-VM CapContext (VM::new starts from env vars).
+    machine.set_capabilities(capabilities::get());
+    if opts.audit_caps {
+        machine.set_audit_caps(true);
+    }
     if let Some(n) = opts.limit_ops {
         machine.set_op_limit(Some(n));
+    }
+    if let Some(b) = opts.limit_mem.or_else(|| {
+        env::var("NOVA_LIMIT_MEM")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+    }) {
+        machine.set_mem_limit(Some(b));
     }
     if let Some(ms) = opts.timeout_ms {
         if let Some(deadline) = Instant::now().checked_add(Duration::from_millis(ms)) {
             machine.set_deadline(Some(deadline));
         }
+    }
+    if !opts.fs_read_roots.is_empty() {
+        machine.set_fs_read_roots(opts.fs_read_roots.clone());
+    }
+    if !opts.fs_write_roots.is_empty() {
+        machine.set_fs_write_roots(opts.fs_write_roots.clone());
+    }
+    let dry = opts.dry_run || env::var("NOVA_DRY_RUN").ok().as_deref() == Some("1");
+    if dry {
+        machine.set_dry_run(true);
     }
     machine
 }
@@ -348,15 +460,32 @@ struct RunStats {
     chunks: usize,
     functions: usize,
     instructions: usize,
+    warnings: Vec<typecheck::Diagnostic>,
+    audit_json: Option<String>,
+    dry_run_json: Option<String>,
+    dry_run_text: Option<String>,
 }
 
 fn run_path_opts(path: &str, opts: &RunOpts) -> (Result<(), String>, RunStats) {
     let started = Instant::now();
     let mut stats = RunStats::default();
-    let (program, source) = match if is_bytecode_path(path) {
-        serialize::decode_file(path).map(|p| (p, None))
+    let mut machine = vm_for(opts);
+    let use_cap_ctx = opts.dry_run
+        || !opts.fs_read_roots.is_empty()
+        || !opts.fs_write_roots.is_empty()
+        || env::var("NOVA_DRY_RUN").ok().as_deref() == Some("1");
+    let (program, source, warnings) = match if is_bytecode_path(path) {
+        serialize::decode_file(path).map(|p| (p, None, Vec::new()))
     } else {
-        read_file_res(path).and_then(|src| compile_source(&src, base_of(path)).map(|p| (p, Some(src))))
+        read_file_res(path).and_then(|src| {
+            compile_source_with_caps(
+                &src,
+                base_of(path),
+                Some(path),
+                if use_cap_ctx { Some(machine.cap_context()) } else { None },
+            )
+            .map(|(p, w)| (p, Some(src), w))
+        })
     } {
         Ok(v) => v,
         Err(e) => {
@@ -367,8 +496,8 @@ fn run_path_opts(path: &str, opts: &RunOpts) -> (Result<(), String>, RunStats) {
     stats.chunks = program.chunks.len();
     stats.functions = program.functions.len();
     stats.instructions = program.chunks.iter().map(|c| c.code.len()).sum();
+    stats.warnings = warnings;
     let instrumented = opts.coverage || opts.profile;
-    let mut machine = vm_for(opts);
     if instrumented {
         vm::coverage::reset();
         vm::coverage::enable();
@@ -376,6 +505,13 @@ fn run_path_opts(path: &str, opts: &RunOpts) -> (Result<(), String>, RunStats) {
     let result = machine.run_program(&program);
     stats.ops = machine.ops_executed();
     stats.duration_ms = started.elapsed().as_millis() as u64;
+    if opts.audit_caps {
+        stats.audit_json = Some(machine.audit_caps_json());
+    }
+    if use_cap_ctx && (opts.dry_run || env::var("NOVA_DRY_RUN").ok().as_deref() == Some("1")) {
+        stats.dry_run_json = Some(machine.dry_run_json());
+        stats.dry_run_text = Some(machine.dry_run_summary_text());
+    }
     if instrumented {
         vm::coverage::disable();
         if opts.profile {
@@ -409,9 +545,22 @@ fn report_run_stats(
     audit_caps: bool,
 ) -> i32 {
     let perms_fragment = if audit_caps {
-        format!(",\"permissions\":{}", capabilities::audit_json())
+        let j = stats
+            .audit_json
+            .clone()
+            .unwrap_or_else(capabilities::audit_json);
+        format!(",\"permissions\":{}", j)
     } else {
         String::new()
+    };
+    let warnings_fragment = if stats.warnings.is_empty() {
+        String::new()
+    } else {
+        format!(",\"warnings\":{}", warnings_json_array(&stats.warnings))
+    };
+    let dry_run_fragment = match &stats.dry_run_json {
+        Some(dj) => format!(",\"dry_run\":{}", dj),
+        None => String::new(),
     };
     match result {
         Ok(()) => {
@@ -421,11 +570,20 @@ fn report_run_stats(
                     None => "null".to_string(),
                 };
                 println!(
-                    "{{\"ok\":true,\"status\":\"success\",\"summary\":{{\"file\":{},\"chunks\":{},\"functions\":{},\"instructions\":{},\"exit_code\":0}},\"resources\":{{\"ops\":{},\"duration_ms\":{}}}{}}}",
-                    f, stats.chunks, stats.functions, stats.instructions, stats.ops, stats.duration_ms, perms_fragment
+                    "{{\"ok\":true,\"status\":\"success\",\"summary\":{{\"file\":{},\"chunks\":{},\"functions\":{},\"instructions\":{},\"exit_code\":0}},\"resources\":{{\"ops\":{},\"duration_ms\":{}}}{}{}{}}}",
+                    f, stats.chunks, stats.functions, stats.instructions, stats.ops, stats.duration_ms, perms_fragment, warnings_fragment, dry_run_fragment
                 );
-            } else if audit_caps {
-                eprintln!("permissions: {}", capabilities::audit_json());
+            } else {
+                if audit_caps {
+                    let j = stats
+                        .audit_json
+                        .clone()
+                        .unwrap_or_else(capabilities::audit_json);
+                    eprintln!("permissions: {}", j);
+                }
+                if let Some(txt) = &stats.dry_run_text {
+                    eprintln!("{}", txt);
+                }
             }
             0
         }
@@ -434,17 +592,25 @@ fn report_run_stats(
                 let code = diagnostics::code_for(&e);
                 let kind = diagnostics::kind_for(code, &e);
                 println!(
-                    "{{\"ok\":false,\"status\":\"{}\",\"error\":{},\"resources\":{{\"ops\":{},\"duration_ms\":{}}}{}}}",
+                    "{{\"ok\":false,\"status\":\"{}\",\"error\":{},\"resources\":{{\"ops\":{},\"duration_ms\":{}}}{}{}}}",
                     kind,
                     diagnostics::error_json_rich(&e, file),
                     stats.ops,
                     stats.duration_ms,
-                    perms_fragment
+                    perms_fragment,
+                    dry_run_fragment
                 );
             } else {
                 eprintln!("error: {}", e);
                 if audit_caps {
-                    eprintln!("permissions: {}", capabilities::audit_json());
+                    let j = stats
+                        .audit_json
+                        .clone()
+                        .unwrap_or_else(capabilities::audit_json);
+                    eprintln!("permissions: {}", j);
+                }
+                if let Some(txt) = &stats.dry_run_text {
+                    eprintln!("{}", txt);
                 }
             }
             1
@@ -586,7 +752,7 @@ fn main() {
             if a.starts_with("--") {
                 if matches!(
                     a.as_str(),
-                    "--limit-ops" | "--timeout" | "--runs" | "--filter" | "-o"
+                    "--limit-ops" | "--limit-mem" | "--timeout" | "--runs" | "--filter" | "-o"
                 ) {
                     i += 2;
                 } else {
@@ -645,17 +811,102 @@ fn main() {
                 eprintln!("usage: nova check [--json] <file.nova>");
                 exit(1);
             };
-            match read_file_res(path).and_then(|src| compile_source(&src, base_of(path))) {
-                Ok(program) => {
+            let check_res = read_file_res(path)
+                .map_err(|e| {
+                    vec![typecheck::Diagnostic {
+                        code: diagnostics::code_for(&e),
+                        severity: typecheck::Severity::Error,
+                        line: 1,
+                        col: 1,
+                        message: e,
+                        hint: "",
+                        file: Some(path.clone()),
+                    }]
+                })
+                .and_then(|src| {
+                let tokens = lexer::lex(&src).map_err(|e| {
+                    let msg = e.strip_prefix("line ").and_then(|r| r.split_once(": ").map(|(_, m)| m.to_string())).unwrap_or_else(|| e.clone());
+                    let ln = e.strip_prefix("line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or(1);
+                    vec![typecheck::Diagnostic {
+                        code: diagnostics::code_for(&e),
+                        severity: typecheck::Severity::Error,
+                        line: ln,
+                        col: 1,
+                        message: msg,
+                        hint: "",
+                        file: Some(path.clone()),
+                    }]
+                })?;
+                let stmts = parser::parse_program(tokens).map_err(|e| {
+                    let msg = e.strip_prefix("line ").and_then(|r| r.split_once(": ").map(|(_, m)| m.to_string())).unwrap_or_else(|| e.clone());
+                    let ln = e.strip_prefix("line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or(1);
+                    vec![typecheck::Diagnostic {
+                        code: diagnostics::code_for(&e),
+                        severity: typecheck::Severity::Error,
+                        line: ln,
+                        col: 1,
+                        message: msg,
+                        hint: "",
+                        file: Some(path.clone()),
+                    }]
+                })?;
+                let stmts = modules::expand(stmts, base_of(path)).map_err(|e| vec![typecheck::Diagnostic {
+                    code: diagnostics::code_for(&e),
+                    severity: typecheck::Severity::Error,
+                    line: 1,
+                    col: 1,
+                    message: e,
+                    hint: "",
+                    file: Some(path.clone()),
+                }])?;
+                let mode = typecheck::effective_mode();
+                if mode != typecheck::Mode::Dynamic {
+                    let mut diags = typecheck::check_with_file(&stmts, mode, Some(path));
+                    if !diags.is_empty() {
+                        typecheck::resolve_columns(&src, &mut diags);
+                        return Err(diags);
+                    }
+                }
+                let mut warnings = typecheck::warnings_with_file(&stmts, Some(path));
+                typecheck::resolve_columns(&src, &mut warnings);
+                let mut program = compiler::compile(&stmts).map_err(|e| vec![typecheck::Diagnostic {
+                    code: diagnostics::code_for(&e),
+                    severity: typecheck::Severity::Error,
+                    line: 1,
+                    col: 1,
+                    message: e,
+                    hint: "",
+                    file: Some(path.clone()),
+                }])?;
+                if env::var("NOVA_NO_OPT").ok().as_deref() != Some("1") {
+                    optimizer::optimize(&mut program);
+                }
+                Ok((program, warnings))
+            });
+            match check_res {
+                Ok((program, warnings)) => {
                     let ins: usize = program.chunks.iter().map(|c| c.code.len()).sum();
                     if json {
-                        println!(
-                            "{{\"ok\":true,\"chunks\":{},\"functions\":{},\"instructions\":{}}}",
-                            program.chunks.len(),
-                            program.functions.len(),
-                            ins
-                        );
+                        if warnings.is_empty() {
+                            println!(
+                                "{{\"ok\":true,\"chunks\":{},\"functions\":{},\"instructions\":{}}}",
+                                program.chunks.len(),
+                                program.functions.len(),
+                                ins
+                            );
+                        } else {
+                            println!(
+                                "{{\"ok\":true,\"chunks\":{},\"functions\":{},\"instructions\":{},\"warnings\":{}}}",
+                                program.chunks.len(),
+                                program.functions.len(),
+                                ins,
+                                warnings_json_array(&warnings)
+                            );
+                        }
                     } else {
+                        for w in &warnings {
+                            eprintln!("warning: {}", w.text());
+                        }
                         println!(
                             "ok: {} chunk(s), {} function(s), {} instruction(s)",
                             program.chunks.len(),
@@ -665,11 +916,29 @@ fn main() {
                     }
                     0
                 }
-                Err(e) => {
+                Err(diags) => {
                     if json {
-                        println!("{}", error_envelope(&e));
+                        let first_msg = if diags[0].code.starts_with("E08") {
+                            diags[0].text()
+                        } else {
+                            diags[0].message.clone()
+                        };
+                        let code = diagnostics::code_for(&first_msg);
+                        let kind = diagnostics::kind_for(code, &first_msg);
+                        println!(
+                            "{{\"ok\":false,\"status\":\"{}\",\"error\":{},\"diagnostics\":{}}}",
+                            kind,
+                            diagnostics::error_json_rich(&first_msg, Some(path)),
+                            diags_json_array(&diags)
+                        );
                     } else {
-                        eprintln!("error: {}", e);
+                        for d in &diags {
+                            if d.code.starts_with("E08") || d.message.starts_with("line ") {
+                                eprintln!("error: {}", if d.code.starts_with("E08") { d.text() } else { d.message.clone() });
+                            } else {
+                                eprintln!("error: line {}: {}", d.line, d.message);
+                            }
+                        }
                     }
                     1
                 }

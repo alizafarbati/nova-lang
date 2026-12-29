@@ -14,12 +14,33 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
-use crate::value::Value;
+use crate::value::{ArrayKind, Value};
 
 /// First builtin id owned by this module.
 pub const FIRST_ID: u8 = 10;
+
+/// First builtin id owned by `builtins_bits` (11 functions).
+pub fn bits_first_id() -> u8 {
+    static BASE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| {
+        let offset = NAMES.len()
+            + crate::builtins_map::names().len()
+            + crate::builtins_encode::names().len()
+            + crate::builtins_json::names().len()
+            + crate::builtins_crypto::names().len()
+            + crate::builtins_mathx::names().len()
+            + crate::builtins_io::names().len()
+            + crate::builtins_re::names().len()
+            + crate::builtins_fmtx::names().len()
+            + crate::builtins_path::names().len()
+            + crate::builtins_time::names().len()
+            + crate::builtins_system::names().len();
+        FIRST_ID + offset as u8
+    })
+}
 
 /// Documentation record for one builtin.
 #[derive(Clone, Copy, Debug)]
@@ -281,7 +302,7 @@ fn str_val(s: String) -> Value {
 }
 
 fn arr_val(v: Vec<Value>) -> Value {
-    Value::Array(Rc::new(RefCell::new(v)))
+    Value::fast_array_from_vec(v)
 }
 
 fn arity(name: &str, args: &[Value], n: usize) -> Result<(), String> {
@@ -307,9 +328,48 @@ fn need_num(name: &str, v: &Value) -> Result<f64, String> {
         .ok_or_else(|| format!("{} expects a number, got {}", name, v.type_name()))
 }
 
-fn need_array(name: &str, v: &Value) -> Result<Rc<RefCell<Vec<Value>>>, String> {
-    v.as_array()
+fn need_str_ref<'a>(name: &str, v: &'a Value) -> Result<&'a str, String> {
+    v.as_str_ref()
+        .ok_or_else(|| format!("{} expects a string, got {}", name, v.type_name()))
+}
+
+fn need_fast_array<'a>(name: &str, v: &'a Value) -> Result<&'a RefCell<ArrayKind>, String> {
+    v.as_fast_array()
         .ok_or_else(|| format!("{} expects an array, got {}", name, v.type_name()))
+}
+
+fn array_find_index(arr: &RefCell<ArrayKind>, needle: &Value) -> i64 {
+    match &*arr.borrow() {
+        ArrayKind::Empty => -1,
+        ArrayKind::Ints(xs) => {
+            if let Some(i) = needle.as_int() {
+                xs.iter().position(|&x| x == i).map(|p| p as i64).unwrap_or(-1)
+            } else if let Some(f) = needle.as_float() {
+                xs.iter()
+                    .position(|&x| (x as f64) == f)
+                    .map(|p| p as i64)
+                    .unwrap_or(-1)
+            } else {
+                -1
+            }
+        }
+        ArrayKind::Floats(xs) => {
+            if let Some(f) = needle.as_float() {
+                xs.iter().position(|&x| x == f).map(|p| p as i64).unwrap_or(-1)
+            } else if let Some(i) = needle.as_int() {
+                let f = i as f64;
+                xs.iter().position(|&x| x == f).map(|p| p as i64).unwrap_or(-1)
+            } else {
+                -1
+            }
+        }
+        ArrayKind::Boxed(rc) => rc
+            .borrow()
+            .iter()
+            .position(|x| x.eq_value(needle))
+            .map(|p| p as i64)
+            .unwrap_or(-1),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -333,11 +393,41 @@ fn b_split(args: &[Value]) -> Result<Value, String> {
 
 fn b_join(args: &[Value]) -> Result<Value, String> {
     arity("join", args, 2)?;
-    let arr = need_array("join", &args[0])?;
-    let sep = need_str("join", &args[1])?;
-    let v = arr.borrow();
-    let parts: Vec<String> = v.iter().map(|x| x.display()).collect();
-    Ok(str_val(parts.join(sep.as_str())))
+    let arr = need_fast_array("join", &args[0])?;
+    let sep = need_str_ref("join", &args[1])?;
+    let out = match &*arr.borrow() {
+        ArrayKind::Empty => String::new(),
+        ArrayKind::Ints(xs) => {
+            let mut s = String::with_capacity(xs.len() * (2 + sep.len()));
+            for (idx, &x) in xs.iter().enumerate() {
+                if idx > 0 {
+                    s.push_str(sep);
+                }
+                let _ = write!(&mut s, "{}", x);
+            }
+            s
+        }
+        ArrayKind::Floats(xs) => {
+            let mut s = String::with_capacity(xs.len() * (4 + sep.len()));
+            for (idx, &f) in xs.iter().enumerate() {
+                if idx > 0 {
+                    s.push_str(sep);
+                }
+                if f.is_finite() && f == f.trunc() && f.abs() < 1e15 {
+                    let _ = write!(&mut s, "{:.0}", f);
+                } else {
+                    let _ = write!(&mut s, "{}", f);
+                }
+            }
+            s
+        }
+        ArrayKind::Boxed(rc) => {
+            let v = rc.borrow();
+            let parts: Vec<String> = v.iter().map(|x| x.display()).collect();
+            parts.join(sep)
+        }
+    };
+    Ok(str_val(out))
 }
 
 fn b_upper(args: &[Value]) -> Result<Value, String> {
@@ -368,12 +458,11 @@ fn b_replace(args: &[Value]) -> Result<Value, String> {
 
 fn b_contains(args: &[Value]) -> Result<Value, String> {
     arity("contains", args, 2)?;
-    if let Some(hay) = args[0].as_str() {
-        let needle = need_str("contains", &args[1])?;
-        Ok(Value::Bool(hay.as_str().contains(needle.as_str())))
-    } else if let Some(arr) = args[0].as_array() {
-        let found = arr.borrow().iter().any(|x| x.eq_value(&args[1]));
-        Ok(Value::Bool(found))
+    if let Some(hay) = args[0].as_str_ref() {
+        let needle = need_str_ref("contains", &args[1])?;
+        Ok(Value::Bool(hay.contains(needle)))
+    } else if let Some(arr) = args[0].as_fast_array() {
+        Ok(Value::Bool(array_find_index(arr, &args[1]) >= 0))
     } else {
         Err(format!(
             "contains expects a string or array, got {}",
@@ -398,23 +487,16 @@ fn b_ends_with(args: &[Value]) -> Result<Value, String> {
 
 fn b_index_of(args: &[Value]) -> Result<Value, String> {
     arity("index_of", args, 2)?;
-    if let Some(hay) = args[0].as_str() {
-        let needle = need_str("index_of", &args[1])?;
-        let text = hay.as_str();
-        let idx = match text.find(needle.as_str()) {
+    if let Some(hay) = args[0].as_str_ref() {
+        let needle = need_str_ref("index_of", &args[1])?;
+        let idx = match hay.find(needle) {
             // Convert the byte offset reported by str::find into a char index.
-            Some(byte_idx) => text[..byte_idx].chars().count() as i64,
+            Some(byte_idx) => hay[..byte_idx].chars().count() as i64,
             None => -1,
         };
         Ok(Value::Int(idx))
-    } else if let Some(arr) = args[0].as_array() {
-        let idx = arr
-            .borrow()
-            .iter()
-            .position(|x| x.eq_value(&args[1]))
-            .map(|p| p as i64)
-            .unwrap_or(-1);
-        Ok(Value::Int(idx))
+    } else if let Some(arr) = args[0].as_fast_array() {
+        Ok(Value::Int(array_find_index(arr, &args[1])))
     } else {
         Err(format!(
             "index_of expects a string or array, got {}",
@@ -546,8 +628,8 @@ fn b_slice(args: &[Value]) -> Result<Value, String> {
     if args.len() != 2 && args.len() != 3 {
         return Err("slice expects 2 or 3 argument(s)".to_string());
     }
-    let is_str = args[0].as_str().is_some();
-    let is_arr = args[0].as_array().is_some();
+    let is_str = args[0].as_str_ref().is_some();
+    let is_arr = args[0].as_fast_array().is_some();
     if !is_str && !is_arr {
         return Err(format!(
             "slice expects a string or array, got {}",
@@ -561,52 +643,78 @@ fn b_slice(args: &[Value]) -> Result<Value, String> {
         None
     };
 
-    if let Some(s) = args[0].as_str() {
-        let chars: Vec<char> = s.as_str().chars().collect();
+    if let Some(s) = args[0].as_str_ref() {
+        let chars: Vec<char> = s.chars().collect();
         let (a, b) = slice_bounds(chars.len(), start, end);
         let out: String = chars[a..b].iter().copied().collect();
         Ok(str_val(out))
     } else {
-        let arr = args[0].as_array().expect("checked above");
-        let v = arr.borrow();
-        let (a, b) = slice_bounds(v.len(), start, end);
-        Ok(arr_val(v[a..b].to_vec()))
+        let arr = args[0].as_fast_array().expect("checked above");
+        Ok(match &*arr.borrow() {
+            ArrayKind::Empty => Value::fast_array_empty(),
+            ArrayKind::Ints(v) => {
+                let (a, b) = slice_bounds(v.len(), start, end);
+                Value::fast_array_ints(v[a..b].to_vec())
+            }
+            ArrayKind::Floats(v) => {
+                let (a, b) = slice_bounds(v.len(), start, end);
+                Value::fast_array_floats(v[a..b].to_vec())
+            }
+            ArrayKind::Boxed(rc) => {
+                let v = rc.borrow();
+                let (a, b) = slice_bounds(v.len(), start, end);
+                Value::fast_array_from_vec(v[a..b].to_vec())
+            }
+        })
     }
 }
 
 fn b_sort(args: &[Value]) -> Result<Value, String> {
     arity("sort", args, 1)?;
-    let arr = need_array("sort", &args[0])?;
+    let arr = need_fast_array("sort", &args[0])?;
     {
-        let mut v = arr.borrow_mut();
-        let all_num = v.iter().all(|x| x.as_num().is_some());
-        let all_str = !all_num && v.iter().all(|x| x.as_str().is_some());
-        if all_num {
-            v.sort_by(|a, b| {
-                let x = a.as_num().unwrap_or(0.0);
-                let y = b.as_num().unwrap_or(0.0);
-                x.total_cmp(&y)
-            });
-        } else if all_str {
-            v.sort_by(|a, b| match (a.as_str(), b.as_str()) {
-                (Some(x), Some(y)) => x.as_str().cmp(y.as_str()),
-                _ => Ordering::Equal,
-            });
-        } else {
-            return Err("sort expects all numbers or all strings".to_string());
+        match &mut *arr.borrow_mut() {
+            ArrayKind::Empty => {}
+            ArrayKind::Ints(v) => v.sort_unstable(),
+            ArrayKind::Floats(v) => v.sort_unstable_by(|a, b| a.total_cmp(b)),
+            ArrayKind::Boxed(rc) => {
+                let mut v = rc.borrow_mut();
+                let all_num = v.iter().all(|x| x.as_num().is_some());
+                let all_str = !all_num && v.iter().all(|x| x.as_str_ref().is_some());
+                if all_num {
+                    v.sort_by(|a, b| {
+                        let x = a.as_num().unwrap_or(0.0);
+                        let y = b.as_num().unwrap_or(0.0);
+                        x.total_cmp(&y)
+                    });
+                } else if all_str {
+                    v.sort_by(|a, b| match (a.as_str_ref(), b.as_str_ref()) {
+                        (Some(x), Some(y)) => x.cmp(y),
+                        _ => Ordering::Equal,
+                    });
+                } else {
+                    return Err("sort expects all numbers or all strings".to_string());
+                }
+            }
         }
     }
-    Ok(Value::Array(arr))
+    Ok(args[0].clone())
 }
 
 fn b_reverse(args: &[Value]) -> Result<Value, String> {
     arity("reverse", args, 1)?;
-    if let Some(s) = args[0].as_str() {
-        let out: String = s.as_str().chars().rev().collect();
+    if let Some(s) = args[0].as_str_ref() {
+        let out: String = s.chars().rev().collect();
         Ok(str_val(out))
-    } else if let Some(arr) = args[0].as_array() {
-        let out: Vec<Value> = arr.borrow().iter().rev().cloned().collect();
-        Ok(arr_val(out))
+    } else if let Some(arr) = args[0].as_fast_array() {
+        Ok(match &*arr.borrow() {
+            ArrayKind::Empty => Value::fast_array_empty(),
+            ArrayKind::Ints(v) => Value::fast_array_ints(v.iter().rev().copied().collect()),
+            ArrayKind::Floats(v) => Value::fast_array_floats(v.iter().rev().copied().collect()),
+            ArrayKind::Boxed(rc) => {
+                Value::fast_array_from_vec(rc.borrow().iter().rev().cloned().collect())
+            }
+        })
     } else {
         Err(format!(
             "reverse expects a string or array, got {}",
@@ -617,42 +725,55 @@ fn b_reverse(args: &[Value]) -> Result<Value, String> {
 
 fn b_sum(args: &[Value]) -> Result<Value, String> {
     arity("sum", args, 1)?;
-    let arr = need_array("sum", &args[0])?;
-    let v = arr.borrow();
-    let mut any_float = false;
-    let mut int_sum: i64 = 0;
-    let mut float_sum: f64 = 0.0;
-    for item in v.iter() {
-        if let Some(i) = item.as_int() {
-            int_sum = int_sum.wrapping_add(i);
-            float_sum += i as f64;
-        } else if let Some(f) = item.as_float() {
-            any_float = true;
-            float_sum += f;
-        } else {
-            return Err(format!(
-                "sum expects an array of numbers, got {}",
-                item.type_name()
-            ));
+    let arr = need_fast_array("sum", &args[0])?;
+    match &*arr.borrow() {
+        ArrayKind::Empty => Ok(Value::Int(0)),
+        ArrayKind::Ints(v) => {
+            let mut sum: i64 = 0;
+            for &i in v {
+                sum = sum.wrapping_add(i);
+            }
+            Ok(Value::Int(sum))
         }
-    }
-    if any_float {
-        Ok(Value::Float(float_sum))
-    } else {
-        Ok(Value::Int(int_sum))
+        ArrayKind::Floats(v) => {
+            let mut sum: f64 = 0.0;
+            for &f in v {
+                sum += f;
+            }
+            Ok(Value::Float(sum))
+        }
+        ArrayKind::Boxed(rc) => {
+            let v = rc.borrow();
+            let mut any_float = false;
+            let mut int_sum: i64 = 0;
+            let mut float_sum: f64 = 0.0;
+            for item in v.iter() {
+                if let Some(i) = item.as_int() {
+                    int_sum = int_sum.wrapping_add(i);
+                    float_sum += i as f64;
+                } else if let Some(f) = item.as_float() {
+                    any_float = true;
+                    float_sum += f;
+                } else {
+                    return Err(format!(
+                        "sum expects an array of numbers, got {}",
+                        item.type_name()
+                    ));
+                }
+            }
+            if any_float {
+                Ok(Value::Float(float_sum))
+            } else {
+                Ok(Value::Int(int_sum))
+            }
+        }
     }
 }
 
 fn b_find(args: &[Value]) -> Result<Value, String> {
     arity("find", args, 2)?;
-    let arr = need_array("find", &args[0])?;
-    let idx = arr
-        .borrow()
-        .iter()
-        .position(|x| x.eq_value(&args[1]))
-        .map(|p| p as i64)
-        .unwrap_or(-1);
-    Ok(Value::Int(idx))
+    let arr = need_fast_array("find", &args[0])?;
+    Ok(Value::Int(array_find_index(arr, &args[1])))
 }
 
 // ---------------------------------------------------------------------------
@@ -695,43 +816,79 @@ fn min_max(name: &str, args: &[Value], want_min: bool) -> Result<Value, String> 
         return Ok(Value::Float(if pick_a { fa } else { fb }));
     }
 
-    let arr = need_array(name, &args[0])?;
-    let v = arr.borrow();
-    if v.is_empty() {
-        return Err(format!("{} expects a non-empty array", name));
-    }
-    let mut all_int = true;
-    for item in v.iter() {
-        if item.as_num().is_none() {
-            return Err(format!(
-                "{} expects a number, got {}",
-                name,
-                item.type_name()
-            ));
+    let arr = need_fast_array(name, &args[0])?;
+    match &*arr.borrow() {
+        ArrayKind::Empty => Err(format!("{} expects a non-empty array", name)),
+        ArrayKind::Ints(v) => {
+            if v.is_empty() {
+                return Err(format!("{} expects a non-empty array", name));
+            }
+            let mut best = v[0];
+            for &x in &v[1..] {
+                if want_min {
+                    if x < best {
+                        best = x;
+                    }
+                } else if x > best {
+                    best = x;
+                }
+            }
+            Ok(Value::Int(best))
         }
-        if item.as_int().is_none() {
-            all_int = false;
+        ArrayKind::Floats(v) => {
+            if v.is_empty() {
+                return Err(format!("{} expects a non-empty array", name));
+            }
+            let mut best = v[0];
+            for &x in &v[1..] {
+                let ord = x.total_cmp(&best);
+                if (want_min && ord == Ordering::Less)
+                    || (!want_min && ord == Ordering::Greater)
+                {
+                    best = x;
+                }
+            }
+            Ok(Value::Float(best))
         }
-    }
-    let mut best = v[0].as_num().expect("validated numeric");
-    let mut best_val = v[0].clone();
-    for item in v.iter().skip(1) {
-        let x = item.as_num().expect("validated numeric");
-        let ord = x.total_cmp(&best);
-        let better = if want_min {
-            ord == Ordering::Less
-        } else {
-            ord == Ordering::Greater
-        };
-        if better {
-            best = x;
-            best_val = item.clone();
+        ArrayKind::Boxed(rc) => {
+            let v = rc.borrow();
+            if v.is_empty() {
+                return Err(format!("{} expects a non-empty array", name));
+            }
+            let mut all_int = true;
+            for item in v.iter() {
+                if item.as_num().is_none() {
+                    return Err(format!(
+                        "{} expects a number, got {}",
+                        name,
+                        item.type_name()
+                    ));
+                }
+                if item.as_int().is_none() {
+                    all_int = false;
+                }
+            }
+            let mut best = v[0].as_num().expect("validated numeric");
+            let mut best_val = v[0].clone();
+            for item in v.iter().skip(1) {
+                let x = item.as_num().expect("validated numeric");
+                let ord = x.total_cmp(&best);
+                let better = if want_min {
+                    ord == Ordering::Less
+                } else {
+                    ord == Ordering::Greater
+                };
+                if better {
+                    best = x;
+                    best_val = item.clone();
+                }
+            }
+            if all_int {
+                Ok(Value::Int(best_val.as_int().expect("all ints validated")))
+            } else {
+                Ok(Value::Float(best))
+            }
         }
-    }
-    if all_int {
-        Ok(Value::Int(best_val.as_int().expect("all ints validated")))
-    } else {
-        Ok(Value::Float(best))
     }
 }
 

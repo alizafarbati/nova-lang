@@ -104,6 +104,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// `NOVA_MCP_UNSAFE=1` in the server's environment to drop `--sandbox` and
 /// these limits (the pre-0.11 behavior: full host access).
 const RUN_LIMIT_OPS: &str = "50000000";
+const RUN_LIMIT_MEM: &str = "134217728";
 const RUN_TIMEOUT_MS: &str = "15000";
 
 /// True when the operator opted out of the default sandbox for `nova_run`.
@@ -775,6 +776,26 @@ fn tools_list_result() -> Json {
                         vec![
                             ("source", string_prop("Nova source code to execute.")),
                             ("path", string_prop("Path to a .nova program file.")),
+                            (
+                                "dry_run",
+                                jobj(vec![
+                                    ("type", jstr("boolean")),
+                                    (
+                                        "description",
+                                        jstr("Intercept filesystem and network operations in a virtual sandbox and return the diff."),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                "limit_mem",
+                                jobj(vec![
+                                    ("type", jstr("integer")),
+                                    (
+                                        "description",
+                                        jstr("Optional heap memory limit in bytes (default 134217728 when sandboxed)."),
+                                    ),
+                                ]),
+                            ),
                         ],
                         None,
                     ),
@@ -920,7 +941,7 @@ fn reject_unknown_args(tool: &str, args: &Json, allowed: &[&str]) -> Result<(), 
 fn dispatch_tool(name: &str, args: &Json) -> (String, bool) {
     match name {
         "nova_run" => {
-            if let Err(e) = reject_unknown_args("nova_run", args, &["source", "path"]) {
+            if let Err(e) = reject_unknown_args("nova_run", args, &["source", "path", "dry_run", "limit_mem"]) {
                 return (e, true);
             }
             tool_nova_run(args)
@@ -978,6 +999,32 @@ fn tool_nova_run(args: &Json) -> (String, bool) {
         Ok(v) => v,
         Err(e) => return (e, true),
     };
+    let dry_run = match args.get("dry_run") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(b)) => *b,
+        Some(other) => {
+            return (
+                format!(
+                    "argument 'dry_run' must be a boolean, got {}",
+                    json_type_name(other)
+                ),
+                true,
+            )
+        }
+    };
+    let limit_mem = match args.get("limit_mem") {
+        None | Some(Json::Null) => None,
+        Some(Json::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as u64),
+        Some(other) => {
+            return (
+                format!(
+                    "argument 'limit_mem' must be a non-negative integer, got {}",
+                    json_type_name(other)
+                ),
+                true,
+            )
+        }
+    };
     match (source, path) {
         (Some(_), Some(_)) => ("nova_run: pass only one of 'source' or 'path'".to_string(), true),
         (None, None) => (
@@ -995,12 +1042,12 @@ fn tool_nova_run(args: &Json) -> (String, bool) {
                 );
             }
             match TempNovaFile::create(src) {
-            Ok(tmp) => run_file_captured(&tmp.path),
-            Err(e) => (e, true),
+                Ok(tmp) => run_file_captured_opts(&tmp.path, dry_run, limit_mem),
+                Err(e) => (e, true),
             }
         }
         (None, Some(p)) => match confine_to_workspace("nova_run", p) {
-            Ok(path) => run_file_captured(&path),
+            Ok(path) => run_file_captured_opts(&path, dry_run, limit_mem),
             Err(e) => (e, true),
         },
     }
@@ -1214,8 +1261,13 @@ fn compile_in_proc(src: &str, base: &Path) -> Result<crate::bytecode::Program, S
     Ok(program)
 }
 
+#[allow(dead_code)]
 fn run_file_captured(path: &Path) -> (String, bool) {
-    match run_via_cli(path) {
+    run_file_captured_opts(path, false, None)
+}
+
+fn run_file_captured_opts(path: &Path, dry_run: bool, limit_mem: Option<u64>) -> (String, bool) {
+    match run_via_cli_opts(path, dry_run, limit_mem) {
         Some(result) => result,
         None => run_in_process_file(path),
     }
@@ -1224,13 +1276,33 @@ fn run_file_captured(path: &Path) -> (String, bool) {
 /// Run `path` through this same binary's `run` subcommand and capture its
 /// output. Returns `None` when the current executable is not the Nova CLI
 /// (e.g. under `cargo test`), so the caller falls back to in-process execution.
+#[allow(dead_code)]
 fn run_via_cli(path: &Path) -> Option<(String, bool)> {
+    run_via_cli_opts(path, false, None)
+}
+
+fn run_via_cli_opts(path: &Path, dry_run: bool, limit_mem: Option<u64>) -> Option<(String, bool)> {
     let exe = std::env::current_exe().ok()?;
     if !is_nova_cli(&exe) {
         return None;
     }
     let path_str = path.to_string_lossy();
-    let (stdout, stderr, code) = run_child_captured(&exe, &run_cli_args(&path_str), RUN_TIMEOUT).ok()?;
+    let mem_str = limit_mem.map(|n| n.to_string());
+    let mut args = run_cli_args(&path_str);
+    let pos = args.len() - 1; // keep file path last
+    if dry_run {
+        args.insert(pos, "--dry-run");
+    }
+    if let Some(ms) = mem_str.as_deref() {
+        let idx = args.len() - 1;
+        args.insert(idx, "--limit-mem");
+        args.insert(idx + 1, ms);
+    } else if !unsafe_opt_out() {
+        let idx = args.len() - 1;
+        args.insert(idx, "--limit-mem");
+        args.insert(idx + 1, RUN_LIMIT_MEM);
+    }
+    let (stdout, stderr, code) = run_child_captured(&exe, &args, RUN_TIMEOUT).ok()?;
     let mut text = stdout;
     if !stderr.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {

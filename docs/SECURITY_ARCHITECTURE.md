@@ -1,4 +1,4 @@
-# Nova Security Architecture & Threat Model (v0.12.0)
+# Nova Security Architecture & Threat Model (v0.13.0)
 
 > **Critical Scope Statement — Application-Level Policy vs OS Isolation**
 >
@@ -63,9 +63,9 @@
 | `src/vm.rs` execution | Infinite loops, runaway wall-clock execution, deep recursion | Medium | Mitigated: `--limit-ops`, `--timeout`, frame/stack caps |
 | `src/codegen_wasm.rs` | Untrusted WASM module execution | Low–Medium | Mitigated: self-contained linear memory (fixed arena, trap on overflow), single `fd_write` import only; no fs/net/env/process/thread imports |
 | `src/builtins_zip.rs` | Zip bomb (small compressed payload or huge declared `usize_field`, single or multi-entry) | Medium | Mitigated: `MAX_INFLATE = 64 MiB` per entry + `MAX_TOTAL_INFLATE = 256 MiB` aggregate pre-scan and actual-byte cap |
-| `src/builtins_io.rs` | `read_all` / `read_file` on multi-GB files; `exit()` terminates host process when called inside `thread_run` | Medium | **Residual risk**: `exit()` terminates the whole process; no file-size cap on `read_file` |
-| `src/builtins_io.rs` | No per-path allowlist/scoping inside `fs.read` / `fs.write` | Medium | **Residual risk**: granting `fs.read` or `fs.write` grants access to any OS-readable/writable path |
-| `src/capabilities.rs` | Process-global mutex state | Low | **Residual risk**: embedders running multiple untrusted VMs in one process cannot assign distinct per-VM `Caps` concurrently without spawning separate processes |
+| `src/builtins_io.rs` | `read_all` / `read_file` on multi-GB files; `exit()` terminates host process when called inside `thread_run` | Medium | **Partially mitigated**: `--limit-mem` (`NOVA_LIMIT_MEM`) caps VM-accounted allocations including `read_file`/`read_all` buffers; `exit()` still terminates the whole process |
+| `src/builtins_io.rs` | Directory-scoped `fs.read` / `fs.write` roots | Medium | Mitigated (app-level): `--allow-fs-read=<dir>` / `--allow-fs-write=<dir>` normalize paths, reject NUL bytes, enforce segment boundaries, and block `..` traversal |
+| `src/capabilities.rs` | Per-VM capability context + dry-run virtual FS/net overlay | Low | Mitigated (app-level): `CapContext` isolates concurrent VMs via `with_context`; `vm_for` syncs CLI `--sandbox`/`--allow-*`/`--audit-caps` flags into the per-VM context; `--dry-run` / `NOVA_DRY_RUN=1` records virtual FS/net diffs without touching disk or sockets (respecting `fs.read` roots when computing diffs of existing files) |
 | `src/pkg.rs` | `nova pkg` invokes `git` for remote operations (intentional CLI behavior) | Low | Documented: `nova pkg` is a developer CLI command, not a sandboxed script API |
 
 ---
@@ -111,13 +111,13 @@ Because Nova's built-in checks run inside the same process and address space as 
 
 ## 7. Residual Risks
 
-1. **No path-scoped filesystem grants:** `fs.read` and `fs.write` are binary toggles, not directory-scoped capabilities.
-2. **No per-VM capability context:** Capabilities are process-global (one `Mutex<Option<Caps>>`). Use separate OS processes (as `nova mcp` does) for concurrent runs with different policies.
-3. **No memory-allocation cap inside the VM:** `--limit-ops` and `--timeout` bound CPU steps and wall-clock time, not peak RSS (e.g. repeated string doubling or zip-bomb inflation). Use OS cgroups / Job Objects for hard memory ceilings.
-4. **Bounded (not unlimited) zip caps in `builtins_zip.rs`:** Each entry is capped at `MAX_INFLATE` (64 MiB) and each `zip_extract` call is capped at `MAX_TOTAL_INFLATE` (256 MiB) across both central-directory pre-scan and actual inflated bytes; use OS memory limits for multi-call or tighter per-process budgets.
-5. **`confine_to_workspace` TOCTOU window:** `canonicalize` followed by opening in a child process has a theoretical race if another local actor swaps a directory entry for a symlink between check and open.
-6. **`NOVA_MCP_UNSAFE=1` and default `nova run`:** Operators opting out of `--sandbox` grant full host process privileges.
-7. **SChannel/OpenSSL external trust:** HTTPS verification delegates to the host OS TLS store or `openssl` binary.
+1. **Application-level checks remain in-process:** Even with per-VM `CapContext`, directory-scoped `--allow-fs-read=<dir>` / `--allow-fs-write=<dir>`, `--dry-run`, and `--limit-mem`, all checks run in the same host process and address space. Use OS-level sandboxes (Section 6) for hard multi-tenant isolation.
+2. **Memory cap scope:** `--limit-mem` (`NOVA_LIMIT_MEM`, `E0317` / `limit_error`, uncatchable by `try`/`catch`) caps VM-accounted heap allocations, not Rust allocator metadata, thread stacks, or third-party native library buffers. Use OS cgroups / Job Objects for hard RSS ceilings.
+3. **Bounded (not unlimited) zip caps in `builtins_zip.rs`:** Each entry is capped at `MAX_INFLATE` (64 MiB) and each `zip_extract` call is capped at `MAX_TOTAL_INFLATE` (256 MiB) across both central-directory pre-scan and actual inflated bytes; use OS memory limits for multi-call or tighter per-process budgets.
+4. **`confine_to_workspace` and path-root TOCTOU window:** `canonicalize` followed by opening in a child process or host syscall has a theoretical race if another local actor swaps a directory entry for a symlink between check and open.
+5. **`NOVA_MCP_UNSAFE=1` and default `nova run`:** Operators opting out of `--sandbox` grant full host process privileges.
+6. **SChannel/OpenSSL external trust:** HTTPS verification delegates to the host OS TLS store or `openssl` binary.
+7. **`exit()` inside `thread_run`:** Calling `exit()` terminates the whole host process.
 
 ---
 

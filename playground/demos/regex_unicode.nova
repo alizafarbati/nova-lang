@@ -1,0 +1,10 @@
+// Pure-WASM regex engine + full Unicode case conversion & trimming.
+
+let text = "user=ali role=admin year=2026";
+print("pairs:", re_find_all("\\w+=\\w+", text));
+print("swap: ", re_replace("(\\w+)=(\\w+)", text, "$2:$1"));
+print("date: ", re_groups("(\\d{4})-(\\d{2})-(\\d{2})", "build 2026-12-29"));
+print("split:", re_split("[,;]+\\s*", "rust, wasm;;c99, vm"));
+print("upper:", upper("café straße привет αβγ"));
+print("lower:", lower("CAFÉ ÜBER ПРИВЕТ ΑΒΓ"));
+print("trim: ", "[" + trim("  \u{00a0}\u{2003}nova\u{3000}\n ") + "]");

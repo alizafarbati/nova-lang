@@ -1344,3 +1344,14 @@ Tests added: `tests/typecheck_lang.rs` (30 library-level cases) and
 `nova.toml`, JSON envelope code, strict annotations, usage error, `explain`,
 clean strict program). The full `tests_nova` suite (68 files) and all 61
 golden examples also pass under `NOVA_TYPECHECK=gradual`.
+
+---
+
+## 23. Scaling wave additions (shipped in v0.13.0)
+
+- **UFCS (`Expr::MethodCall`):** `x.f(a, b)` dispatches to `x["f"](a, b)` when `x` is a map containing key `"f"`, otherwise to `f(x, a, b)` across VM, `.novac`, WASM (zero new opcodes), C99, `nova fmt`, and `typecheck.rs`.
+- **Generics (`FnHints::type_params`, `Type::Param`):** `fn f<T, U>(x: T) -> T` parses, formats, and type-checks with per-call parameter unification and return substitution; erased before code generation.
+- **Flow-sensitive type narrowing:** `if x != nil`, `if x == nil`, `if type(x) == "T"`, `&&`/`||`/`!` combinations, and early-return/throw narrowing (`if x == nil { return ...; }`).
+- **Column-accurate multi-error diagnostics:** `Token.col` (1-based) in `src/lexer.rs`, `Diagnostic.col` + `resolve_columns()` in `src/typecheck.rs`, multi-error `nova check` / `nova check --json` (`"diagnostics":[{code,severity,line,column,message,hint}, ...]`), and column-accurate ranges in `src/lsp.rs`.
+- **Closure capture warning (`W0801`):** warns when a closure mutates a by-value captured local (published by CLI and LSP).
+- **Tests:** `tests/r1_ux_fixes_lang.rs` (5 tests) and `tests/scaling_v013_lang.rs` (4 tests, including VM == WASM == C99 UFCS parity).

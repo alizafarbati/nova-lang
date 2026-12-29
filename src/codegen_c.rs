@@ -7491,6 +7491,16 @@ fn validate_expr(e: &Expr, in_fn: bool, loops: usize, out: &mut Option<String>) 
                 validate_expr(a, in_fn, loops, out);
             }
         }
+        Expr::MethodCall { target, args, line, .. } => {
+            if args.len() > 254 {
+                *out = Some(format!("line {}: too many arguments (max 254)", line));
+                return;
+            }
+            validate_expr(target, in_fn, loops, out);
+            for a in args {
+                validate_expr(a, in_fn, loops, out);
+            }
+        }
         Expr::Unary { expr, .. } => validate_expr(expr, in_fn, loops, out),
         Expr::Binary { left, right, .. } => {
             validate_expr(left, in_fn, loops, out);
@@ -7783,6 +7793,12 @@ fn analyze_expr(
         Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             analyze_expr(target, in_fn, scopes, globals);
             analyze_expr(index, in_fn, scopes, globals);
+        }
+        Expr::MethodCall { target, args, .. } => {
+            analyze_expr(target, in_fn, scopes, globals);
+            for a in args {
+                analyze_expr(a, in_fn, scopes, globals);
+            }
         }
         Expr::Array(items) => {
             for it in items {
@@ -8086,6 +8102,12 @@ impl Cg {
                 t
             }
             Expr::Call { callee, args, line } => self.expr_call(callee, args, *line, fb),
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                line,
+            } => self.expr_method_call(target, method, args, *line, fb),
             Expr::Index {
                 target,
                 index,
@@ -8589,6 +8611,80 @@ impl Cg {
         ));
         self.check_exc();
         t
+    }
+
+    fn expr_method_call(
+        &mut self,
+        target: &Expr,
+        method: &str,
+        args: &[Expr],
+        line: usize,
+        fb: usize,
+    ) -> String {
+        let tg = self.expr(target, fb);
+        let arg_temps: Vec<String> = args.iter().map(|a| self.expr(a, fb)).collect();
+        let has_m = self.temp();
+        let mf = self.temp();
+        let res = self.temp();
+        let ctx = self.errctx(line);
+        self.emit(&format!("int {} = 0; NvVal {} = nv_nil(); NvVal {} = nv_nil();", has_m, mf, res));
+        self.emit(&format!(
+            "if ({}.tag == NV_MAP) {{ {} = nv_map_get({}.u.m, nv_str_lit({}, {}), &{}); }}",
+            tg,
+            mf,
+            tg,
+            c_str_lit(method),
+            method.len(),
+            has_m
+        ));
+        self.emit(&format!("if ({}) {{", has_m));
+        self.emit(&format!(
+            "{} = nv_call_val({}, {}, {}, {});",
+            res,
+            mf,
+            arg_temps.len(),
+            Self::args_array(&arg_temps),
+            ctx
+        ));
+        self.check_exc();
+        self.emit("} else {");
+        let mut ufcs_temps = Vec::with_capacity(arg_temps.len() + 1);
+        ufcs_temps.push(tg);
+        ufcs_temps.extend(arg_temps);
+        let ufcs_res = if let Some(cname) = self.resolve(method) {
+            let tc = self.temp();
+            self.emit(&format!("NvVal {} = {};", tc, cname));
+            self.dynamic_call(&tc, &ufcs_temps, line)
+        } else if self.globals_written.contains(method) {
+            let tc = self.temp();
+            self.emit(&format!(
+                "NvVal {} = nv_global_get(g_{}, g_{}_def, {}, {});",
+                tc,
+                method,
+                method,
+                c_str_lit(method),
+                ctx
+            ));
+            self.check_exc();
+            self.dynamic_call(&tc, &ufcs_temps, line)
+        } else if let Some(&idx) = self.fn_index.get(method) {
+            self.emit_fn_call(idx, &ufcs_temps, line)
+        } else if let Some(id) = builtin_id(method) {
+            self.emit_builtin_call(method, id, &ufcs_temps, line)
+        } else {
+            let t = self.temp();
+            self.emit(&format!(
+                "NvVal {} = nv_undefined({}, {});",
+                t,
+                c_str_lit(method),
+                ctx
+            ));
+            self.check_exc();
+            t
+        };
+        self.emit(&format!("{} = {};", res, ufcs_res));
+        self.emit("}");
+        res
     }
 
     fn expr_call(&mut self, callee: &Expr, args: &[Expr], line: usize, fb: usize) -> String {

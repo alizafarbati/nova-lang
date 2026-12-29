@@ -35,6 +35,7 @@ use crate::compiler;
 use crate::fmt;
 use crate::lexer;
 use crate::parser;
+use crate::typecheck;
 
 // ---------------------------------------------------------------------------
 // Minimal JSON value, parser, and serializer
@@ -783,6 +784,37 @@ fn first_error_line(msg: &str) -> usize {
     0
 }
 
+fn warning_diagnostics(src: &str) -> Vec<Json> {
+    let Ok(tokens) = lexer::lex(src) else {
+        return Vec::new();
+    };
+    let Ok(stmts) = parser::parse_program(tokens) else {
+        return Vec::new();
+    };
+    let raw_lines: Vec<&str> = src.split('\n').collect();
+    let mut warnings = typecheck::warnings(&stmts);
+    typecheck::resolve_columns(src, &mut warnings);
+    warnings
+        .into_iter()
+        .map(|w| {
+            let line0 = w.line.saturating_sub(1);
+            let start_col = w.col.saturating_sub(1);
+            let end_col = raw_lines
+                .get(line0)
+                .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count())
+                .unwrap_or(start_col + 1)
+                .max(start_col + 1);
+            jobj(vec![
+                ("range", jrange(line0, start_col, line0, end_col)),
+                ("severity", jint(2)),
+                ("source", jstr("nova")),
+                ("code", jstr(w.code)),
+                ("message", jstr(&w.message)),
+            ])
+        })
+        .collect()
+}
+
 fn diagnostics_for(src: &str) -> Vec<Json> {
     let mut diags = match check_source(src) {
         Ok(()) => Vec::new(),
@@ -797,6 +829,27 @@ fn diagnostics_for(src: &str) -> Vec<Json> {
         }
     };
     diags.extend(undefined_name_diagnostics(src));
+    let mode = typecheck::effective_mode();
+    if mode != typecheck::Mode::Dynamic {
+        if let Ok(tokens) = lexer::lex(src) {
+            if let Ok(stmts) = parser::parse_program(tokens) {
+                let mut tdiags = typecheck::check_with_file(&stmts, mode, None);
+                typecheck::resolve_columns(src, &mut tdiags);
+                for td in tdiags {
+                    let line0 = td.line.saturating_sub(1);
+                    let col0 = td.col.saturating_sub(1);
+                    diags.push(jobj(vec![
+                        ("range", jrange(line0, col0, line0, col0 + 1)),
+                        ("severity", jint(1)),
+                        ("source", jstr("nova")),
+                        ("code", jstr(td.code)),
+                        ("message", jstr(&td.message)),
+                    ]));
+                }
+            }
+        }
+    }
+    diags.extend(warning_diagnostics(src));
     diags
 }
 
@@ -947,6 +1000,12 @@ fn declare_expr(expr: &Expr, out: &mut HashSet<String>) {
             declare_expr(target, out);
             declare_expr(index, out);
         }
+        Expr::MethodCall { target, args, .. } => {
+            declare_expr(target, out);
+            for a in args {
+                declare_expr(a, out);
+            }
+        }
         Expr::Array(items) => {
             for i in items {
                 declare_expr(i, out);
@@ -1055,6 +1114,12 @@ fn calls_expr(expr: &Expr, out: &mut Vec<(String, usize)>) {
         Expr::Index { target, index, .. } | Expr::OptIndex { target, index, .. } => {
             calls_expr(target, out);
             calls_expr(index, out);
+        }
+        Expr::MethodCall { target, args, .. } => {
+            calls_expr(target, out);
+            for a in args {
+                calls_expr(a, out);
+            }
         }
         Expr::Array(items) => {
             for i in items {
@@ -2778,6 +2843,17 @@ mod tests {
                 .as_f64(),
             Some(1.0)
         );
+
+        let w = diagnostics_for("fn f() {\n    let calls = 0;\n    return fn() { calls += 1; return calls; };\n}\n");
+        assert_eq!(w.len(), 1, "expected W0801 warning, got {:?}", w);
+        assert_eq!(w[0].get("severity").unwrap().as_f64(), Some(2.0));
+        assert_eq!(w[0].get("code").unwrap().as_str(), Some("W0801"));
+        assert!(w[0]
+            .get("message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("by-value copy"));
     }
 
     #[test]

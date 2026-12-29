@@ -789,7 +789,7 @@ fn ty_of_value(v: &Value) -> Ty {
         Ty::Float
     } else if v.as_str_ref().is_some() {
         Ty::Str
-    } else if v.as_array_cell().is_some() {
+    } else if v.as_fast_array().is_some() {
         Ty::Array
     } else if v.as_map_cell().is_some() {
         Ty::Map
@@ -1017,7 +1017,7 @@ fn abstract_stack_types(chunk: &Chunk, targeted: &[bool]) -> Vec<Option<Vec<ASlo
                 let count = chunk
                     .consts
                     .get(k as usize)
-                    .and_then(|v| v.as_array_cell())
+                    .and_then(|v| v.as_fast_array())
                     .map(|c| c.borrow().len())
                     .unwrap_or(0);
                 for _ in 0..count {

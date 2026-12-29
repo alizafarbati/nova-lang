@@ -1,20 +1,153 @@
 //! Nova stack-based bytecode VM.
 
 use crate::bytecode::{Chunk, Op, Program};
-use crate::value::Value;
+use crate::capabilities::{CapContext, Caps};
+use crate::value::{
+    array_get_index, array_pop_cell, array_push_cell, array_set_index, ArrayKind, Value,
+};
 
 // Line coverage / profiling counters (see `coverage.rs`). Declared here rather
 // than in lib.rs/main.rs so the module exists in both targets unchanged; its
 // public API is reachable as `vm::coverage`.
 #[path = "coverage.rs"]
 pub mod coverage;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+#[derive(Clone, Copy)]
+struct MemTracker {
+    allocated_since_recount: usize,
+    base_live: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+thread_local! {
+    static MEM_CAP: Cell<Option<MemTracker>> = const { Cell::new(None) };
+}
+
+struct MemCapGuard(Option<MemTracker>);
+
+impl Drop for MemCapGuard {
+    fn drop(&mut self) {
+        MEM_CAP.with(|c| c.set(self.0.take()));
+    }
+}
+
+/// Account `added_bytes` against the active VM's memory limit (if any).
+///
+/// Zero overhead when no memory limit is configured (`MEM_CAP` is `None`).
+#[inline]
+pub fn mem_account(added_bytes: usize) -> Result<(), String> {
+    MEM_CAP.with(|cell| {
+        let Some(mut t) = cell.get() else {
+            return Ok(());
+        };
+        if t.exceeded || added_bytes > t.limit {
+            t.exceeded = true;
+            cell.set(Some(t));
+            return Err(format!("memory limit exceeded ({} bytes)", t.limit));
+        }
+        t.allocated_since_recount = t.allocated_since_recount.saturating_add(added_bytes);
+        if t.base_live.saturating_add(t.allocated_since_recount) > t.limit.saturating_mul(2) {
+            t.exceeded = true;
+            cell.set(Some(t));
+            return Err(format!("memory limit exceeded ({} bytes)", t.limit));
+        }
+        cell.set(Some(t));
+        Ok(())
+    })
+}
+
+#[inline(always)]
+fn mem_cap_exceeded() -> bool {
+    MEM_CAP.with(|c| c.get().map_or(false, |t| t.exceeded))
+}
+
+#[inline(always)]
+fn mem_cap_needs_recount() -> bool {
+    MEM_CAP.with(|c| {
+        c.get()
+            .map_or(false, |t| t.exceeded || t.base_live.saturating_add(t.allocated_since_recount) > t.limit)
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn mem_recount_slow(added_bytes: usize, roots: &[&[Value]]) -> Result<(), String> {
+    MEM_CAP.with(|cell| {
+        let Some(mut t) = cell.get() else {
+            return Ok(());
+        };
+        if t.exceeded || added_bytes > t.limit {
+            t.exceeded = true;
+            cell.set(Some(t));
+            return Err(format!("memory limit exceeded ({} bytes)", t.limit));
+        }
+        crate::value::collect_cycles(&[]);
+        let live = crate::value::live_bytes(roots);
+        t.base_live = live;
+        t.allocated_since_recount = 0;
+        if live.saturating_add(added_bytes) > t.limit {
+            t.exceeded = true;
+            cell.set(Some(t));
+            return Err(format!("memory limit exceeded ({} bytes)", t.limit));
+        }
+        cell.set(Some(t));
+        Ok(())
+    })
+}
+
+#[inline]
+fn mem_check_with_roots<'a>(added_bytes: usize, roots_fn: impl FnOnce() -> Vec<&'a [Value]>) -> Result<(), String> {
+    let needs = MEM_CAP.with(|cell| {
+        let Some(mut t) = cell.get() else {
+            return Ok(false);
+        };
+        if t.exceeded || added_bytes > t.limit {
+            t.exceeded = true;
+            cell.set(Some(t));
+            return Err(format!("memory limit exceeded ({} bytes)", t.limit));
+        }
+        t.allocated_since_recount = t.allocated_since_recount.saturating_add(added_bytes);
+        let over = t.base_live.saturating_add(t.allocated_since_recount) > t.limit;
+        cell.set(Some(t));
+        Ok(over)
+    })?;
+    if needs {
+        let roots = roots_fn();
+        mem_recount_slow(added_bytes, &roots)?;
+    }
+    Ok(())
+}
+
+#[inline]
+fn add_alloc_estimate(a: &Value, b: &Value) -> usize {
+    match (a.as_str_ref(), b.as_str_ref()) {
+        (Some(sa), Some(sb)) => {
+            if a.str_strong_count() == Some(1) {
+                sb.len()
+            } else {
+                sa.len().saturating_add(sb.len())
+            }
+        }
+        (Some(sa), None) => {
+            if a.str_strong_count() == Some(1) {
+                32
+            } else {
+                sa.len().saturating_add(32)
+            }
+        }
+        (None, Some(sb)) => sb.len().saturating_add(32),
+        (None, None) => 0,
+    }
+}
 
 /// Caller-frame record. The *active* frame's state lives in the local
 /// variables `cid` / `ip` / `base` inside `execute`, so a call push/pop is
@@ -73,6 +206,29 @@ struct Closure {
     chunk: usize,
     captures: Vec<Value>,
 }
+
+/// Caller-frame record for the fast execution engine (12 bytes vs 24 bytes
+/// for `Frame`).
+#[derive(Clone, Copy)]
+struct FastFrame {
+    chunk: u32,
+    ip: u32,
+    base: u32,
+}
+
+/// Active exception handler for `execute_fast` (24 bytes vs 48 bytes for
+/// `Handler`).
+struct FastHandler {
+    frames_len: u32,
+    cid: u32,
+    ip: u32,
+    base: u32,
+    stack_len: u32,
+    locals_len: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<FastFrame>() == 12);
+const _: () = assert!(std::mem::size_of::<FastHandler>() == 24);
 
 /// One active exception handler pushed by `Op::Try`: the full machine state
 /// to restore when an error unwinds to its catch block.
@@ -210,6 +366,10 @@ pub struct VM {
     output_capture: Mutex<OutputCapture>,
     /// Shared flag: when raised, the run aborts with an `interrupted` error.
     interrupt: Option<Arc<AtomicBool>>,
+    /// Per-VM capability context (enforced via TLS guard during execution).
+    cap_ctx: Arc<CapContext>,
+    /// Hard cap on live VM heap allocations (`None` = unlimited, zero overhead).
+    mem_limit: Option<usize>,
 }
 
 impl VM {
@@ -232,6 +392,8 @@ impl VM {
                 buf: String::new(),
             }),
             interrupt: None,
+            cap_ctx: Arc::new(CapContext::from_env()),
+            mem_limit: None,
         };
         // native builtin ids 0..=9
         vm.globals.insert("print".into(), Value::Builtin(0));
@@ -356,6 +518,70 @@ impl VM {
         self.interrupt = Some(flag);
     }
 
+    // -- per-VM capability context & memory limit ---------------------------
+
+    #[allow(dead_code)]
+    pub fn set_cap_context(&mut self, ctx: Arc<CapContext>) {
+        self.cap_ctx = ctx;
+    }
+
+    #[allow(dead_code)]
+    pub fn cap_context(&self) -> &Arc<CapContext> {
+        &self.cap_ctx
+    }
+
+    #[allow(dead_code)]
+    pub fn set_capabilities(&mut self, caps: Caps) {
+        self.cap_ctx.set_caps(caps);
+    }
+
+    #[allow(dead_code)]
+    pub fn capabilities(&self) -> Caps {
+        self.cap_ctx.get_caps()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_fs_read_roots(&mut self, roots: Vec<PathBuf>) {
+        self.cap_ctx.set_fs_read_roots(roots);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_fs_write_roots(&mut self, roots: Vec<PathBuf>) {
+        self.cap_ctx.set_fs_write_roots(roots);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_audit_caps(&mut self, on: bool) {
+        self.cap_ctx.set_audit_enabled(on);
+    }
+
+    #[allow(dead_code)]
+    pub fn audit_caps_json(&self) -> String {
+        self.cap_ctx.audit_json()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_mem_limit(&mut self, bytes: Option<usize>) {
+        self.mem_limit = bytes;
+    }
+
+    #[allow(dead_code)]
+    pub fn mem_limit(&self) -> Option<usize> {
+        self.mem_limit
+    }
+
+    pub fn set_dry_run(&mut self, on: bool) {
+        self.cap_ctx.set_dry_run(on);
+    }
+
+    pub fn dry_run_json(&self) -> String {
+        self.cap_ctx.dry_run_json()
+    }
+
+    pub fn dry_run_summary_text(&self) -> String {
+        self.cap_ctx.dry_run_summary_text()
+    }
+
     // -- debug hook API (see `DebugState`) --------------------------------
 
     /// Install (or clear) the debug hook. While a hook is installed the VM
@@ -407,7 +633,38 @@ impl VM {
         // loop must not chase a field pointer) and is written back here on
         // every exit path, errors included.
         let mut ops = self.ops;
-        let result = self.execute_counted(entry, &mut ops);
+        let _mem_guard = if let Some(limit) = self.mem_limit {
+            let mut g_roots: Vec<Value> = Vec::new();
+            for v in self.globals.values() {
+                if !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none() {
+                    g_roots.push(v.clone());
+                }
+            }
+            let mut roots: Vec<&[Value]> = Vec::with_capacity(1 + self.closures.len());
+            roots.push(&g_roots);
+            for c in &self.closures {
+                roots.push(&c.captures);
+            }
+            let initial_live = crate::value::live_bytes(&roots);
+            if initial_live > limit {
+                return Err(format!("memory limit exceeded ({} bytes)", limit));
+            }
+            let prev = MEM_CAP.with(|c| {
+                c.replace(Some(MemTracker {
+                    allocated_since_recount: 0,
+                    base_live: initial_live,
+                    limit,
+                    exceeded: false,
+                }))
+            });
+            Some(MemCapGuard(prev))
+        } else {
+            None
+        };
+        let cap_ctx = Arc::clone(&self.cap_ctx);
+        let result = crate::capabilities::with_context(&cap_ctx, || {
+            self.execute_counted(entry, &mut ops)
+        });
         self.ops = ops;
         result
     }
@@ -420,8 +677,10 @@ impl VM {
         if coverage::is_enabled() {
             self.execute_loop::<true>(entry, ops)
         } else if self.debug_hook.is_none() {
-            let limited =
-                self.op_limit.is_some() || self.deadline.is_some() || self.interrupt.is_some();
+            let limited = self.op_limit.is_some()
+                || self.deadline.is_some()
+                || self.interrupt.is_some()
+                || self.mem_limit.is_some();
             if limited {
                 self.execute_fast::<true>(entry, ops)
             } else {
@@ -437,9 +696,13 @@ impl VM {
         // before borrowing the machine state below.
         let op_limit = self.op_limit;
         let deadline = self.deadline;
+        let mem_limit = self.mem_limit;
         let started = Instant::now();
-        // One flag guards all three per-instruction resource checks.
-        let limited = op_limit.is_some() || deadline.is_some() || self.interrupt.is_some();
+        // One flag guards all per-instruction resource checks.
+        let limited = op_limit.is_some()
+            || deadline.is_some()
+            || self.interrupt.is_some()
+            || mem_limit.is_some();
 
         // Debug state for this run. The shared flags are Arc clones; the
         // rest are plain copies or disjoint field borrows. The step mode is
@@ -547,6 +810,9 @@ impl VM {
         macro_rules! rterr {
             ($chunks:expr, $cid:expr, $chunk:expr, $ip:expr, $msg:expr) => {{
                 let msg: String = $msg;
+                if mem_cap_exceeded() {
+                    return Err(msg);
+                }
                 if let Some(h) = handlers.pop() {
                     stack.truncate(h.stack_len);
                     locals.truncate(h.locals_len);
@@ -834,6 +1100,26 @@ impl VM {
                             &mut gcache,
                             &mut gic,
                         );
+                        if mem_limit.is_some() {
+                            let est = add_alloc_estimate(&a, &b);
+                            if est > 0 {
+                                let g_vals: Vec<Value> = globals
+                                    .values()
+                                    .filter(|v| !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none())
+                                    .cloned()
+                                    .collect();
+                                mem_check_with_roots(est, || {
+                                    let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                                    r.push(&stack);
+                                    r.push(&locals);
+                                    r.push(&g_vals);
+                                    for c in closures.iter() {
+                                        r.push(&c.captures);
+                                    }
+                                    r
+                                })?;
+                            }
+                        }
                         match add_values(a, b) {
                             Ok(r) => stack.push(r),
                             Err(m) => rterr!(chunks, cid, chunk, ip, m),
@@ -1161,6 +1447,23 @@ impl VM {
                         } else {
                             // Native builtins take a slice over the operand
                             // stack: zero allocation per call.
+                            if mem_limit.is_some() && id == 2 {
+                                let g_vals: Vec<Value> = globals
+                                    .values()
+                                    .filter(|v| !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none())
+                                    .cloned()
+                                    .collect();
+                                mem_check_with_roots(std::mem::size_of::<Value>(), || {
+                                    let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                                    r.push(&stack);
+                                    r.push(&locals);
+                                    r.push(&g_vals);
+                                    for c in closures.iter() {
+                                        r.push(&c.captures);
+                                    }
+                                    r
+                                })?;
+                            }
                             let r = native_builtin(id, &stack[callee_pos + 1..], output_capture);
                             match r {
                                 Ok(v) => {
@@ -1169,6 +1472,23 @@ impl VM {
                                 }
                                 Err(m) => rterr!(chunks, cid, chunk, ip, m),
                             }
+                        }
+                        if mem_limit.is_some() && mem_cap_needs_recount() {
+                            let g_vals: Vec<Value> = globals
+                                .values()
+                                .filter(|v| !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none())
+                                .cloned()
+                                .collect();
+                            mem_check_with_roots(0, || {
+                                let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                                r.push(&stack);
+                                r.push(&locals);
+                                r.push(&g_vals);
+                                for c in closures.iter() {
+                                    r.push(&c.captures);
+                                }
+                                r
+                            })?;
                         }
                     } else {
                         rterr!(chunks, cid, chunk, ip, format!("{} is not callable", stack[callee_pos].type_name()));
@@ -1197,12 +1517,48 @@ impl VM {
                     }
                 }
                 Op::MakeArray(n) => {
-                    let n = n as usize;
-                    let start = stack.len().saturating_sub(n);
-                    let elems: Vec<Value> = stack.split_off(start);
-                    stack.push(Value::Array(Rc::new(RefCell::new(elems))));
+                    if mem_limit.is_some() {
+                        let est = std::mem::size_of::<RefCell<ArrayKind>>()
+                            + (n as usize) * std::mem::size_of::<Value>();
+                        let g_vals: Vec<Value> = globals
+                            .values()
+                            .filter(|v| !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none())
+                            .cloned()
+                            .collect();
+                        mem_check_with_roots(est, || {
+                            let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                            r.push(&stack);
+                            r.push(&locals);
+                            r.push(&g_vals);
+                            for c in closures.iter() {
+                                r.push(&c.captures);
+                            }
+                            r
+                        })?;
+                    }
+                    let arr = make_array_from_stack(&mut stack, n as usize);
+                    stack.push(arr);
                 }
                 Op::MakeClosure(rel, ncap) => {
+                    if mem_limit.is_some() {
+                        let est = std::mem::size_of::<Closure>()
+                            + (ncap as usize) * std::mem::size_of::<Value>();
+                        let g_vals: Vec<Value> = globals
+                            .values()
+                            .filter(|v| !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none())
+                            .cloned()
+                            .collect();
+                        mem_check_with_roots(est, || {
+                            let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                            r.push(&stack);
+                            r.push(&locals);
+                            r.push(&g_vals);
+                            for c in closures.iter() {
+                                r.push(&c.captures);
+                            }
+                            r
+                        })?;
+                    }
                     let ncap = ncap as usize;
                     let start = stack.len().saturating_sub(ncap);
                     let caps: Vec<Value> = stack.split_off(start);
@@ -1273,22 +1629,11 @@ impl VM {
                     let val = stack.pop().unwrap_or(Value::Nil);
                     let idx = stack.pop().unwrap_or(Value::Nil);
                     let target = stack.pop().unwrap_or(Value::Nil);
-                    if let Some(arr) = target.as_array_cell() {
+                    if let Some(arr) = target.as_fast_array() {
                         if let Some(i) = idx.as_int() {
-                            let mut a = arr.borrow_mut();
-                            let len = a.len() as i64;
-                            let mut ii = i;
-                            if ii < 0 {
-                                ii += len;
+                            if let Err(m) = array_set_index(arr, i, val.clone()) {
+                                rterr!(chunks, cid, chunk, ip, m);
                             }
-                            if ii < 0 || ii >= len {
-                                rterr!(chunks, cid, chunk, ip, format!(
-                                    "index {} out of range (length {})",
-                                    i, len
-                                ));
-                            }
-                            a[ii as usize] = val.clone();
-                            drop(a);
                             stack.push(val);
                         } else {
                             rterr!(chunks, cid, chunk, ip, format!(
@@ -1314,6 +1659,24 @@ impl VM {
                             }
                         };
                         if !hit {
+                            if mem_limit.is_some() {
+                                let est = std::mem::size_of::<(Value, Value)>();
+                                let g_vals: Vec<Value> = globals
+                                    .values()
+                                    .filter(|v| !v.is_nil() && v.as_builtin().is_none() && v.as_function().is_none())
+                                    .cloned()
+                                    .collect();
+                                mem_check_with_roots(est, || {
+                                    let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                                    r.push(&stack);
+                                    r.push(&locals);
+                                    r.push(&g_vals);
+                                    for c in closures.iter() {
+                                        r.push(&c.captures);
+                                    }
+                                    r
+                                })?;
+                            }
                             map_index_set(m, idx.clone(), val.clone());
                             let pos = m
                                 .borrow()
@@ -1332,7 +1695,7 @@ impl VM {
                 }
                 Op::IterLen => {
                     let it = stack.pop().unwrap_or(Value::Nil);
-                    if let Some(arr) = it.as_array_cell() {
+                    if let Some(arr) = it.as_fast_array() {
                         let n = arr.borrow().len() as i64;
                         stack.push(Value::Int(n));
                     } else if let Some((a, b)) = it.as_range() {
@@ -1357,8 +1720,8 @@ impl VM {
                         Some(i) => i,
                         None => return Err("internal: iteration index not int".into()),
                     };
-                    if let Some(arr) = it.as_array_cell() {
-                        let v = arr.borrow().get(i as usize).cloned();
+                    if let Some(arr) = it.as_fast_array() {
+                        let v = arr.borrow().get_opt(i as usize);
                         match v {
                             Some(v) => stack.push(v),
                             None => rterr!(chunks, cid, chunk, ip, "iteration index out of range".to_string()),
@@ -1413,37 +1776,18 @@ impl VM {
                 Op::UnpackArray(n) => {
                     let v = stack.pop().unwrap_or(Value::Nil);
                     let n = n as usize;
-                    let mut elems: Option<Vec<Value>> = None;
-                    let mut err: Option<String> = None;
-                    match v.as_array_cell() {
-                        Some(arr) => {
-                            let a = arr.borrow();
-                            if a.len() < n {
-                                err = Some(format!(
-                                    "cannot destructure array of length {} into {} element(s)",
-                                    a.len(),
-                                    n
-                                ));
-                            } else {
-                                elems = Some((0..n).rev().map(|i| a[i].clone()).collect());
-                            }
-                        }
-                        None => {
-                            err = Some(format!("cannot destructure {} as array", v.type_name()))
-                        }
-                    }
-                    match err {
-                        Some(m) => rterr!(chunks, cid, chunk, ip, m),
-                        None => {
-                            for e in elems.unwrap_or_default() {
+                    match unpack_fast_array(&v, n) {
+                        Ok(elems) => {
+                            for e in elems {
                                 stack.push(e);
                             }
                         }
+                        Err(m) => rterr!(chunks, cid, chunk, ip, m),
                     }
                 }
                 Op::UnpackMap(k) => {
                     let keyv = chunk.consts[k as usize].clone();
-                    let keys_cell = match keyv.as_array_cell() {
+                    let keys_cell = match keyv.as_array() {
                         Some(c) => c,
                         None => return Err("internal: UnpackMap keys are not an array".into()),
                     };
@@ -1511,6 +1855,11 @@ enum BinKind {
     Mul,
     Div,
     Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 #[derive(Clone, Copy)]
@@ -1565,8 +1914,10 @@ enum FastOp {
     GetGlobalGetGlobalBin(u16, u16, BinKind),
     GetLocalGetLocalBin(u16, u16, BinKind),
     GetGlobalConstCmpJif(u32),
+    GetGlobalConstCmpJit(u32),
     GetGlobalGetGlobalCmpJif(u32),
     GetLocalConstCmpJif(u32),
+    GetLocalConstCmpJit(u32),
     GetLocalGetLocalCmpJif(u32),
     GetGlobalField(u32),
     GetLocalField(u32),
@@ -1576,8 +1927,10 @@ enum FastOp {
     GetGlobalIdxConstEqJif(u32),
     GlobalModConstEqJif(u32),
     GlobalBitAndConstEqJif(u32),
+    LocalBitAndConstEqJif(u32),
     GlobalMulAddConstSet(u32),
     GlobalBinConstSet(u32),
+    LocalBinConstSet(u32),
     SetGlobalIdxConst(u32),
     Add,
     Sub,
@@ -1670,10 +2023,16 @@ fn eval_bin_int(x: i64, y: i64, k: BinKind) -> Result<i64, String> {
             }
             Ok(x.wrapping_rem(y))
         }
+        BinKind::BitAnd => Ok(x & y),
+        BinKind::BitOr => Ok(x | y),
+        BinKind::BitXor => Ok(x ^ y),
+        BinKind::Shl => Ok(x.wrapping_shl(y as u32)),
+        BinKind::Shr => Ok(x.wrapping_shr(y as u32)),
     }
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 fn eval_bin_vals(a: Value, b: Value, k: BinKind) -> Result<Value, String> {
     match k {
         BinKind::Add => add_values(a, b),
@@ -1681,6 +2040,30 @@ fn eval_bin_vals(a: Value, b: Value, k: BinKind) -> Result<Value, String> {
         BinKind::Mul => mul_values(a, b),
         BinKind::Div => div_values(a, b),
         BinKind::Mod => modulo_values(a, b),
+        BinKind::BitAnd | BinKind::BitOr | BinKind::BitXor | BinKind::Shl | BinKind::Shr => {
+            if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                return Ok(Value::Int(match k {
+                    BinKind::BitAnd => x & y,
+                    BinKind::BitOr => x | y,
+                    BinKind::BitXor => x ^ y,
+                    BinKind::Shl => x.wrapping_shl(y as u32),
+                    _ => x.wrapping_shr(y as u32),
+                }));
+            }
+            let sym = match k {
+                BinKind::BitAnd => "&",
+                BinKind::BitOr => "|",
+                BinKind::BitXor => "^",
+                BinKind::Shl => "<<",
+                _ => ">>",
+            };
+            Err(format!(
+                "cannot apply '{}' to {} and {}",
+                sym,
+                a.type_name(),
+                b.type_name()
+            ))
+        }
     }
 }
 
@@ -1703,8 +2086,100 @@ fn bin_kind_of(op: Op) -> Option<BinKind> {
         Op::Mul => Some(BinKind::Mul),
         Op::Div => Some(BinKind::Div),
         Op::Mod => Some(BinKind::Mod),
+        Op::BitAnd => Some(BinKind::BitAnd),
+        Op::BitOr => Some(BinKind::BitOr),
+        Op::BitXor => Some(BinKind::BitXor),
+        Op::Shl => Some(BinKind::Shl),
+        Op::Shr => Some(BinKind::Shr),
         _ => None,
     }
+}
+
+fn is_infallible_try_body_op(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Const(_)
+            | Op::True
+            | Op::False
+            | Op::Nil
+            | Op::Pop
+            | Op::Dup
+            | Op::GetLocal(_)
+            | Op::SetLocal(_)
+            | Op::Jump(_)
+            | Op::JumpIfFalse(_)
+            | Op::JumpIfTrue(_)
+            | Op::Not
+            | Op::Eq
+            | Op::Ne
+    )
+}
+
+/// Identify strictly non-throwing, single-entry/single-exit `Try`..`EndTry`
+/// regions that can be elided safely in `compile_fast_chunks`.
+fn compute_elided_tries(code: &[Op]) -> Vec<bool> {
+    let n = code.len();
+    let mut elided = vec![false; n];
+    for try_ip in 0..n {
+        let Op::Try(catch_ip) = code[try_ip] else {
+            continue;
+        };
+        let catch_idx = catch_ip as usize;
+        if catch_idx < try_ip + 3 || catch_idx > n {
+            continue;
+        }
+        let end_ip = catch_idx - 2;
+        if !matches!(code[end_ip], Op::EndTry) {
+            continue;
+        }
+        if !matches!(code[end_ip + 1], Op::Jump(t) if t as usize >= catch_idx) {
+            continue;
+        }
+        if !code[(try_ip + 1)..end_ip]
+            .iter()
+            .copied()
+            .all(is_infallible_try_body_op)
+        {
+            continue;
+        }
+        let mut single_exit = true;
+        for k in (try_ip + 1)..end_ip {
+            match code[k] {
+                Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+                    let ti = t as usize;
+                    if ti < try_ip + 1 || ti > end_ip {
+                        single_exit = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !single_exit {
+            continue;
+        }
+        let mut single_entry = true;
+        for j in 0..n {
+            if j > try_ip && j < end_ip {
+                continue;
+            }
+            match code[j] {
+                Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::Try(t) => {
+                    let ti = t as usize;
+                    if ti >= try_ip + 1 && ti <= end_ip {
+                        single_entry = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if single_entry {
+            elided[try_ip] = true;
+            elided[end_ip] = true;
+        }
+    }
+    elided
 }
 
 fn compile_fast_chunks(
@@ -1748,6 +2223,7 @@ fn compile_fast_chunks(
 
     for ch in chunks {
         let n = ch.code.len();
+        let elided = compute_elided_tries(&ch.code);
         let mut targeted = vec![false; n + 1];
         for &op in &ch.code {
             match op {
@@ -1790,6 +2266,10 @@ fn compile_fast_chunks(
 
         while i < n {
             ip_map[i] = code.len() as u32;
+            if elided[i] {
+                i += 1;
+                continue;
+            }
             let line = ch.lines.get(i).copied().unwrap_or(0);
             let op = ch.code[i];
 
@@ -1894,6 +2374,23 @@ fn compile_fast_chunks(
                         {
                             fixups.push((code.len(), t));
                             let ex = extra.len() as u32; extra.push(FastExtra { a, imm1: mask, imm2: eqv, target: t, ..Default::default() }); code.push(FastOp::GlobalBitAndConstEqJif(ex));
+                            lines.push(line);
+                            weights.push(6);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    (
+                        Op::GetLocal(ls),
+                        Op::Const(km),
+                        Op::BitAnd,
+                        Op::Const(ke),
+                        Op::Eq,
+                        Op::JumpIfFalse(t),
+                    ) => {
+                        if let (Some(mask), Some(eqv)) = (int_of(km), int_of(ke)) {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: ls as u32, imm1: mask, imm2: eqv, target: t, ..Default::default() }); code.push(FastOp::LocalBitAndConstEqJif(ex));
                             lines.push(line);
                             weights.push(6);
                             i += 6;
@@ -2022,6 +2519,18 @@ fn compile_fast_chunks(
                             continue;
                         }
                     }
+                    (Op::GetGlobal(g1), Op::Const(kc), cop, Op::JumpIfTrue(t)) => {
+                        if let (Some(gs), Some(imm), Some(ck)) =
+                            (gslot_of(g1), int_of(kc), cmp_kind_of(cop))
+                        {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: gs, imm1: imm, cmp: ck, target: t, ..Default::default() }); code.push(FastOp::GetGlobalConstCmpJit(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
                     (Op::GetGlobal(g1), Op::GetGlobal(g2), cop, Op::JumpIfFalse(t)) => {
                         if let (Some(a), Some(b), Some(ck)) =
                             (gslot_of(g1), gslot_of(g2), cmp_kind_of(cop))
@@ -2044,6 +2553,16 @@ fn compile_fast_chunks(
                             continue;
                         }
                     }
+                    (Op::GetLocal(l1), Op::Const(kc), cop, Op::JumpIfTrue(t)) => {
+                        if let (Some(imm), Some(ck)) = (int_of(kc), cmp_kind_of(cop)) {
+                            fixups.push((code.len(), t));
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: l1 as u32, imm1: imm, cmp: ck, target: t, ..Default::default() }); code.push(FastOp::GetLocalConstCmpJit(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
                     (Op::GetLocal(l1), Op::GetLocal(l2), cop, Op::JumpIfFalse(t)) => {
                         if let Some(ck) = cmp_kind_of(cop) {
                             fixups.push((code.len(), t));
@@ -2059,6 +2578,15 @@ fn compile_fast_chunks(
                             (gslot_of(dst), gslot_of(src), int_of(kc), bin_kind_of(bop))
                         {
                             let ex = extra.len() as u32; extra.push(FastExtra { a: d, b: s, imm1: imm, bin: bk, ..Default::default() }); code.push(FastOp::GlobalBinConstSet(ex));
+                            lines.push(line);
+                            weights.push(4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    (Op::GetLocal(src), Op::Const(kc), bop, Op::SetLocal(dst)) => {
+                        if let (Some(imm), Some(bk)) = (int_of(kc), bin_kind_of(bop)) {
+                            let ex = extra.len() as u32; extra.push(FastExtra { a: dst as u32, b: src as u32, imm1: imm, bin: bk, ..Default::default() }); code.push(FastOp::LocalBinConstSet(ex));
                             lines.push(line);
                             weights.push(4);
                             i += 4;
@@ -2263,12 +2791,15 @@ fn compile_fast_chunks(
                 | FastOp::JumpIfTrue(t)
                 | FastOp::Try(t) => *t = nt,
                 FastOp::GetGlobalConstCmpJif(ex)
+                | FastOp::GetGlobalConstCmpJit(ex)
                 | FastOp::GetGlobalGetGlobalCmpJif(ex)
                 | FastOp::GetLocalConstCmpJif(ex)
+                | FastOp::GetLocalConstCmpJit(ex)
                 | FastOp::GetLocalGetLocalCmpJif(ex)
                 | FastOp::GetGlobalIdxConstEqJif(ex)
                 | FastOp::GlobalModConstEqJif(ex)
-                | FastOp::GlobalBitAndConstEqJif(ex) => extra[*ex as usize].target = nt,
+                | FastOp::GlobalBitAndConstEqJif(ex)
+                | FastOp::LocalBitAndConstEqJif(ex) => extra[*ex as usize].target = nt,
                 _ => {}
             }
         }
@@ -2309,6 +2840,7 @@ impl VM {
     ) -> Result<(), String> {
         let op_limit = self.op_limit;
         let deadline = self.deadline;
+        let mem_limit = self.mem_limit;
         let interrupt_flag = self.interrupt.clone();
         let started = Instant::now();
 
@@ -2319,11 +2851,12 @@ impl VM {
         let globals = &mut self.globals;
         let closures = &mut self.closures;
         let output_capture = &self.output_capture;
+        let bits_base = crate::builtins::bits_first_id();
 
-        let mut frames: Vec<Frame> = Vec::with_capacity(64);
+        let mut frames: Vec<FastFrame> = Vec::with_capacity(64);
         let mut stack: Vec<Value> = Vec::with_capacity(256);
         let mut locals: Vec<Value> = Vec::with_capacity(256);
-        let mut handlers: Vec<Handler> = Vec::new();
+        let mut handlers: Vec<FastHandler> = Vec::new();
         let mut map_ic: Vec<Option<(usize, u32)>> = vec![None; ic_count];
         let mut call_ic: Vec<Option<CallIc>> = vec![None; ic_count];
 
@@ -2338,13 +2871,17 @@ impl VM {
         macro_rules! frterr {
             ($line:expr, $msg:expr) => {{
                 let msg: String = $msg;
+                if mem_cap_exceeded() {
+                    sync_globals_back(globals, &gnames, gvals, &gset);
+                    return Err(msg);
+                }
                 if let Some(h) = handlers.pop() {
-                    stack.truncate(h.stack_len);
-                    locals.truncate(h.locals_len);
-                    frames.truncate(h.frames_len);
-                    cid = h.cid;
-                    ip = h.ip;
-                    base = h.base;
+                    stack.truncate(h.stack_len as usize);
+                    locals.truncate(h.locals_len as usize);
+                    frames.truncate(h.frames_len as usize);
+                    cid = h.cid as usize;
+                    ip = h.ip as usize;
+                    base = h.base as usize;
                     chunk = &chunks[cid];
                     fchunk = &fast_chunks[cid];
                     stack.push(Value::Str(Rc::new(msg)));
@@ -2356,21 +2893,43 @@ impl VM {
             }};
         }
 
+        macro_rules! fast_mem_check {
+            ($bytes:expr) => {{
+                if LIM && mem_limit.is_some() {
+                    let est = $bytes;
+                    if let Err(e) = mem_check_with_roots(est, || {
+                        let mut r: Vec<&[Value]> = Vec::with_capacity(3 + closures.len());
+                        r.push(&stack);
+                        r.push(&locals);
+                        r.push(&gvals);
+                        for c in closures.iter() {
+                            r.push(&c.captures);
+                        }
+                        r
+                    }) {
+                        break Err(e);
+                    }
+                }
+            }};
+        }
+
         let res: Result<(), String> = loop {
             if ip >= fchunk.code.len() {
                 locals.truncate(base);
                 match frames.pop() {
                     Some(f) => {
-                        cid = f.chunk;
-                        ip = f.ip;
-                        base = f.base;
+                        cid = f.chunk as usize;
+                        ip = f.ip as usize;
+                        base = f.base as usize;
                         chunk = &chunks[cid];
                         fchunk = &fast_chunks[cid];
-                        while handlers
-                            .last()
-                            .map_or(false, |h| h.frames_len > frames.len())
-                        {
-                            handlers.pop();
+                        if !handlers.is_empty() {
+                            while handlers
+                                .last()
+                                .map_or(false, |h| h.frames_len as usize > frames.len())
+                            {
+                                handlers.pop();
+                            }
                         }
                         stack.push(Value::Nil);
                         continue;
@@ -2516,6 +3075,10 @@ impl VM {
                     if let (Some(x), Some(y)) = (gvals[d].as_int(), gvals[s].as_int()) {
                         gvals[d] = Value::Int(x.wrapping_add(y));
                     } else {
+                        let est = add_alloc_estimate(&gvals[d], &gvals[s]);
+                        if est > 0 {
+                            fast_mem_check!(est);
+                        }
                         let b = gvals[s].clone();
                         let a = std::mem::replace(&mut gvals[d], Value::Nil);
                         match add_values(a, b) {
@@ -2529,6 +3092,10 @@ impl VM {
                     if let (Some(x), Some(y)) = (locals[d].as_int(), locals[s].as_int()) {
                         locals[d] = Value::Int(x.wrapping_add(y));
                     } else {
+                        let est = add_alloc_estimate(&locals[d], &locals[s]);
+                        if est > 0 {
+                            fast_mem_check!(est);
+                        }
                         let b = locals[s].clone();
                         let a = std::mem::replace(&mut locals[d], Value::Nil);
                         match add_values(a, b) {
@@ -2627,6 +3194,25 @@ impl VM {
                         ip = target as usize;
                     }
                 }
+                FastOp::GetGlobalConstCmpJit(ex) => {
+                    let FastExtra { a: gs, imm1: imm, cmp: ck, target, .. } = fchunk.extra[ex as usize];
+                    let s = gs as usize;
+                    if !gset[s] {
+                        let msg = undefined_var_msg(&gnames[s], globals);
+                        frterr!(line, msg);
+                    }
+                    let cond = if let Some(x) = gvals[s].as_int() {
+                        eval_cmp_int(x, imm, ck)
+                    } else {
+                        match eval_cmp_vals(&gvals[s], &Value::Int(imm), ck) {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if cond {
+                        ip = target as usize;
+                    }
+                }
                 FastOp::GetGlobalGetGlobalCmpJif(ex) => {
                     let FastExtra { a: g1, b: g2, cmp: ck, target, .. } = fchunk.extra[ex as usize];
                     let (a, b) = (g1 as usize, g2 as usize);
@@ -2662,6 +3248,21 @@ impl VM {
                         }
                     };
                     if !cond {
+                        ip = target as usize;
+                    }
+                }
+                FastOp::GetLocalConstCmpJit(ex) => {
+                    let FastExtra { a: ls, imm1: imm, cmp: ck, target, .. } = fchunk.extra[ex as usize];
+                    let v = &locals[base + ls as usize];
+                    let cond = if let Some(x) = v.as_int() {
+                        eval_cmp_int(x, imm, ck)
+                    } else {
+                        match eval_cmp_vals(v, &Value::Int(imm), ck) {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    if cond {
                         ip = target as usize;
                     }
                 }
@@ -2822,25 +3423,42 @@ impl VM {
                                 .position(|(k, _)| k.eq_value(&key));
                             map_ic[site as usize] = pos.map(|p| (addr, p as u32));
                         }
-                    } else if let Some(arr) = target.as_array_cell() {
+                    } else if let Some(arr) = target.as_fast_array() {
                         if let Some(i) = key.as_int() {
-                            let mut a = arr.borrow_mut();
-                            let len = a.len() as i64;
-                            let mut ii = i;
-                            if ii < 0 {
-                                ii += len;
-                            }
-                            if ii < 0 || ii >= len {
-                                drop(a);
-                                frterr!(line, format!("index {} out of range (length {})", i, len));
-                            }
-                            let old = std::mem::replace(&mut a[ii as usize], Value::Nil);
-                            match add_values(old, Value::Int(imm)) {
-                                Ok(r) => a[ii as usize] = r,
-                                Err(e) => {
-                                    drop(a);
-                                    frterr!(line, e);
+                            let err_opt = {
+                                let mut kind = arr.borrow_mut();
+                                let len = kind.len() as i64;
+                                let ii = if i < 0 { i + len } else { i };
+                                if ii < 0 || ii >= len {
+                                    Some(format!("index {} out of range (length {})", i, len))
+                                } else {
+                                    let idx = ii as usize;
+                                    match &mut *kind {
+                                        ArrayKind::Empty => unreachable!(),
+                                        ArrayKind::Ints(v) => {
+                                            v[idx] = v[idx].wrapping_add(imm);
+                                            None
+                                        }
+                                        ArrayKind::Floats(v) => {
+                                            v[idx] += imm as f64;
+                                            None
+                                        }
+                                        ArrayKind::Boxed(rc) => {
+                                            let mut a = rc.borrow_mut();
+                                            let old = std::mem::replace(&mut a[idx], Value::Nil);
+                                            match add_values(old, Value::Int(imm)) {
+                                                Ok(r) => {
+                                                    a[idx] = r;
+                                                    None
+                                                }
+                                                Err(e) => Some(e),
+                                            }
+                                        }
+                                    }
                                 }
+                            };
+                            if let Some(e) = err_opt {
+                                frterr!(line, e);
                             }
                         } else {
                             frterr!(line, format!("array index must be an int, got {}", key.type_name()));
@@ -2861,15 +3479,11 @@ impl VM {
                     }
                     let target = &gvals[a];
                     let key = &gvals[idx];
-                    if let (Some(arr), Some(i)) = (target.as_array_cell(), key.as_int()) {
-                        let a_ref = arr.borrow();
-                        let len = a_ref.len() as i64;
-                        let ii = if i < 0 { i + len } else { i };
-                        if ii < 0 || ii >= len {
-                            drop(a_ref);
-                            frterr!(line, format!("index {} out of range (length {})", i, len));
+                    if let (Some(arr), Some(i)) = (target.as_fast_array(), key.as_int()) {
+                        match array_get_index(arr, i) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => frterr!(line, m),
                         }
-                        stack.push(a_ref[ii as usize].clone());
                     } else {
                         match get_index(target, key) {
                             Ok(v) => stack.push(v),
@@ -2880,15 +3494,11 @@ impl VM {
                 FastOp::GetLocalIdxGet(la, li) => {
                     let target = &locals[base + la as usize];
                     let key = &locals[base + li as usize];
-                    if let (Some(arr), Some(i)) = (target.as_array_cell(), key.as_int()) {
-                        let a_ref = arr.borrow();
-                        let len = a_ref.len() as i64;
-                        let ii = if i < 0 { i + len } else { i };
-                        if ii < 0 || ii >= len {
-                            drop(a_ref);
-                            frterr!(line, format!("index {} out of range (length {})", i, len));
+                    if let (Some(arr), Some(i)) = (target.as_fast_array(), key.as_int()) {
+                        match array_get_index(arr, i) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => frterr!(line, m),
                         }
-                        stack.push(a_ref[ii as usize].clone());
                     } else {
                         match get_index(target, key) {
                             Ok(v) => stack.push(v),
@@ -2909,19 +3519,34 @@ impl VM {
                     }
                     let target = &gvals[a];
                     let key = &gvals[idx];
-                    let eq = if let (Some(arr), Some(i)) = (target.as_array_cell(), key.as_int()) {
-                        let a_ref = arr.borrow();
-                        let len = a_ref.len() as i64;
-                        let ii = if i < 0 { i + len } else { i };
-                        if ii < 0 || ii >= len {
-                            drop(a_ref);
-                            frterr!(line, format!("index {} out of range (length {})", i, len));
-                        }
-                        let elem = &a_ref[ii as usize];
-                        if let Some(ev) = elem.as_int() {
-                            ev == imm
-                        } else {
-                            elem.eq_value(&Value::Int(imm))
+                    let eq = if let (Some(arr), Some(i)) = (target.as_fast_array(), key.as_int()) {
+                        let res = {
+                            let kind = arr.borrow();
+                            let len = kind.len() as i64;
+                            let ii = if i < 0 { i + len } else { i };
+                            if ii < 0 || ii >= len {
+                                Err(format!("index {} out of range (length {})", i, len))
+                            } else {
+                                let u = ii as usize;
+                                Ok(match &*kind {
+                                    ArrayKind::Empty => unreachable!(),
+                                    ArrayKind::Ints(v) => v[u] == imm,
+                                    ArrayKind::Floats(v) => v[u] == (imm as f64),
+                                    ArrayKind::Boxed(rc) => {
+                                        let a_ref = rc.borrow();
+                                        let elem = &a_ref[u];
+                                        if let Some(ev) = elem.as_int() {
+                                            ev == imm
+                                        } else {
+                                            elem.eq_value(&Value::Int(imm))
+                                        }
+                                    }
+                                })
+                            }
+                        };
+                        match res {
+                            Ok(b) => b,
+                            Err(m) => frterr!(line, m),
                         }
                     } else {
                         match get_index(target, key) {
@@ -2969,6 +3594,19 @@ impl VM {
                         ip = target_ip as usize;
                     }
                 }
+                FastOp::LocalBitAndConstEqJif(ex) => {
+                    let FastExtra { a: ls, imm1: mask, imm2: eqv, target: target_ip, .. } = fchunk.extra[ex as usize];
+                    let v = &locals[base + ls as usize];
+                    let eq = if let Some(x) = v.as_int() {
+                        (x & mask) == eqv
+                    } else {
+                        let tname = v.type_name();
+                        frterr!(line, format!("cannot apply '&' to {} and int", tname));
+                    };
+                    if !eq {
+                        ip = target_ip as usize;
+                    }
+                }
                 FastOp::GlobalMulAddConstSet(ex) => {
                     let FastExtra { a: gd, b: gs, imm1: mulv, imm2: addv, .. } = fchunk.extra[ex as usize];
                     let (d, s) = (gd as usize, gs as usize);
@@ -3004,22 +3642,29 @@ impl VM {
                             Err(m) => frterr!(line, m),
                         }
                     } else {
-                        let a = gvals[s].clone();
-                        let b = Value::Int(imm);
-                        let r = match bk {
-                            BinKind::Add => add_values(a, b),
-                            BinKind::Sub => sub_values(a, b),
-                            BinKind::Mul => mul_values(a, b),
-                            BinKind::Div => div_values(a, b),
-                            BinKind::Mod => modulo_values(a, b),
-                        };
-                        match r {
+                        match eval_bin_vals(gvals[s].clone(), Value::Int(imm), bk) {
                             Ok(v) => v,
                             Err(m) => frterr!(line, m),
                         }
                     };
                     gvals[d] = res;
                     gset[d] = true;
+                }
+                FastOp::LocalBinConstSet(ex) => {
+                    let FastExtra { a: ld, b: ls, imm1: imm, bin: bk, .. } = fchunk.extra[ex as usize];
+                    let v = &locals[base + ls as usize];
+                    let res = if let Some(x) = v.as_int() {
+                        match eval_bin_int(x, imm, bk) {
+                            Ok(r) => Value::Int(r),
+                            Err(m) => frterr!(line, m),
+                        }
+                    } else {
+                        match eval_bin_vals(v.clone(), Value::Int(imm), bk) {
+                            Ok(r) => r,
+                            Err(m) => frterr!(line, m),
+                        }
+                    };
+                    locals[base + ld as usize] = res;
                 }
                 FastOp::SetGlobalIdxConst(ex) => {
                     let FastExtra { a: ga, b: gi, imm1: imm, .. } = fchunk.extra[ex as usize];
@@ -3034,16 +3679,11 @@ impl VM {
                     }
                     let target = &gvals[a];
                     let key = &gvals[idx];
-                    if let Some(arr) = target.as_array_cell() {
+                    if let Some(arr) = target.as_fast_array() {
                         if let Some(i) = key.as_int() {
-                            let mut a_ref = arr.borrow_mut();
-                            let len = a_ref.len() as i64;
-                            let ii = if i < 0 { i + len } else { i };
-                            if ii < 0 || ii >= len {
-                                drop(a_ref);
-                                frterr!(line, format!("index {} out of range (length {})", i, len));
+                            if let Err(m) = array_set_index(arr, i, Value::Int(imm)) {
+                                frterr!(line, m);
                             }
-                            a_ref[ii as usize] = Value::Int(imm);
                         } else {
                             frterr!(line, format!("array index must be an int, got {}", key.type_name()));
                         }
@@ -3078,9 +3718,17 @@ impl VM {
                                 }
                             }
                         }
-                        a = match add_values(a, b) {
-                            Ok(r) => r,
-                            Err(m) => frterr!(line, m),
+                        a = {
+                            if LIM && mem_limit.is_some() {
+                                let est = add_alloc_estimate(&a, &b);
+                                if est > 0 {
+                                    fast_mem_check!(est);
+                                }
+                            }
+                            match add_values(a, b) {
+                                Ok(r) => r,
+                                Err(m) => frterr!(line, m),
+                            }
                         };
                         stack.push(a);
                     }
@@ -3265,9 +3913,8 @@ impl VM {
                 }
                 FastOp::Call(argc, site) | FastOp::TailCall(argc, site) => {
                     let is_tail = matches!(op, FastOp::TailCall(_, _))
-                        && handlers
-                            .last()
-                            .map_or(true, |h| h.frames_len < frames.len());
+                        && (handlers.is_empty()
+                            || (handlers.last().unwrap().frames_len as usize) < frames.len());
                     let argc = argc as usize;
                     if stack.len() < argc + 1 {
                         frterr!(line, "nil is not callable".to_string());
@@ -3342,10 +3989,10 @@ impl VM {
                             let new_base = locals.len() - bound;
                             let slots = nlocals.max(bound);
                             locals.resize(new_base + slots, Value::Nil);
-                            frames.push(Frame {
-                                chunk: cid,
-                                ip,
-                                base,
+                            frames.push(FastFrame {
+                                chunk: cid as u32,
+                                ip: ip as u32,
+                                base: base as u32,
                             });
                             cid = fn_chunk;
                             ip = 0;
@@ -3355,19 +4002,41 @@ impl VM {
                         }
                     } else if let Some(id) = stack[callee_pos].as_builtin() {
                         if id >= crate::builtins::FIRST_ID {
-                            match crate::builtins::call_slice(id, &stack[callee_pos + 1..]) {
-                                Ok(r) => {
+                            if id >= bits_base && id < bits_base + 11 {
+                                let rel = id - bits_base;
+                                if let Some(r) =
+                                    crate::builtins_bits::fast_inline(rel, &stack[callee_pos + 1..])
+                                {
                                     stack.truncate(callee_pos);
                                     stack.push(r);
+                                } else {
+                                    match crate::builtins_bits::call_slice(
+                                        rel,
+                                        &stack[callee_pos + 1..],
+                                    ) {
+                                        Ok(r) => {
+                                            stack.truncate(callee_pos);
+                                            stack.push(r);
+                                        }
+                                        Err(m) => frterr!(line, m),
+                                    }
                                 }
-                                Err(m) => frterr!(line, m),
+                            } else {
+                                match crate::builtins::call_slice(id, &stack[callee_pos + 1..]) {
+                                    Ok(r) => {
+                                        stack.truncate(callee_pos);
+                                        stack.push(r);
+                                    }
+                                    Err(m) => frterr!(line, m),
+                                }
                             }
                         } else if id == 2 && argc == 2 {
                             // Fast inline path for push(arr, val) -> arr (hot in sieve_big / builders).
+                            fast_mem_check!(std::mem::size_of::<Value>());
                             let val = stack.pop().unwrap_or(Value::Nil);
                             let arr_val = stack.pop().unwrap_or(Value::Nil);
-                            if let Some(arr) = arr_val.as_array_cell() {
-                                arr.borrow_mut().push(val);
+                            if let Some(arr) = arr_val.as_fast_array() {
+                                array_push_cell(arr, val);
                                 stack.pop();
                                 stack.push(arr_val);
                             } else {
@@ -3383,12 +4052,20 @@ impl VM {
                             }
                         } else if id == 1 && argc == 1 {
                             // Fast inline path for len(x).
-                            let res = match native_builtin(1, &stack[callee_pos + 1..], output_capture) {
-                                Ok(v) => v,
-                                Err(m) => frterr!(line, m),
-                            };
-                            stack.truncate(callee_pos);
-                            stack.push(res);
+                            let arg = &stack[callee_pos + 1];
+                            if let Some(arr) = arg.as_fast_array() {
+                                let n = arr.borrow().len() as i64;
+                                stack.truncate(callee_pos);
+                                stack.push(Value::Int(n));
+                            } else {
+                                match native_builtin(1, &stack[callee_pos + 1..], output_capture) {
+                                    Ok(v) => {
+                                        stack.truncate(callee_pos);
+                                        stack.push(v);
+                                    }
+                                    Err(m) => frterr!(line, m),
+                                }
+                            }
                         } else {
                             match native_builtin(id, &stack[callee_pos + 1..], output_capture) {
                                 Ok(v) => {
@@ -3397,6 +4074,9 @@ impl VM {
                                 }
                                 Err(m) => frterr!(line, m),
                             }
+                        }
+                        if LIM && mem_limit.is_some() && mem_cap_needs_recount() {
+                            fast_mem_check!(0);
                         }
                     } else {
                         frterr!(line, format!("{} is not callable", stack[callee_pos].type_name()));
@@ -3407,16 +4087,18 @@ impl VM {
                     locals.truncate(base);
                     match frames.pop() {
                         Some(f) => {
-                            cid = f.chunk;
-                            ip = f.ip;
-                            base = f.base;
+                            cid = f.chunk as usize;
+                            ip = f.ip as usize;
+                            base = f.base as usize;
                             chunk = &chunks[cid];
                             fchunk = &fast_chunks[cid];
-                            while handlers
-                                .last()
-                                .map_or(false, |h| h.frames_len > frames.len())
-                            {
-                                handlers.pop();
+                            if !handlers.is_empty() {
+                                while handlers
+                                    .last()
+                                    .map_or(false, |h| h.frames_len as usize > frames.len())
+                                {
+                                    handlers.pop();
+                                }
                             }
                             stack.push(v);
                         }
@@ -3424,12 +4106,18 @@ impl VM {
                     }
                 }
                 FastOp::MakeArray(m) => {
-                    let n = m as usize;
-                    let start = stack.len().saturating_sub(n);
-                    let elems: Vec<Value> = stack.split_off(start);
-                    stack.push(Value::Array(Rc::new(RefCell::new(elems))));
+                    fast_mem_check!(
+                        std::mem::size_of::<RefCell<ArrayKind>>()
+                            + (m as usize) * std::mem::size_of::<Value>()
+                    );
+                    let arr = make_array_from_stack(&mut stack, m as usize);
+                    stack.push(arr);
                 }
                 FastOp::MakeClosure(rel, ncap) => {
+                    fast_mem_check!(
+                        std::mem::size_of::<Closure>()
+                            + (ncap as usize) * std::mem::size_of::<Value>()
+                    );
                     let n = ncap as usize;
                     let start = stack.len().saturating_sub(n);
                     let caps: Vec<Value> = stack.split_off(start);
@@ -3491,17 +4179,11 @@ impl VM {
                     let val = stack.pop().unwrap_or(Value::Nil);
                     let idx = stack.pop().unwrap_or(Value::Nil);
                     let target = stack.pop().unwrap_or(Value::Nil);
-                    if let Some(arr) = target.as_array_cell() {
+                    if let Some(arr) = target.as_fast_array() {
                         if let Some(i) = idx.as_int() {
-                            let mut a = arr.borrow_mut();
-                            let len = a.len() as i64;
-                            let ii = if i < 0 { i + len } else { i };
-                            if ii < 0 || ii >= len {
-                                drop(a);
-                                frterr!(line, format!("index {} out of range (length {})", i, len));
+                            if let Err(m) = array_set_index(arr, i, val.clone()) {
+                                frterr!(line, m);
                             }
-                            a[ii as usize] = val.clone();
-                            drop(a);
                             stack.push(val);
                         } else {
                             frterr!(line, format!("array index must be an int, got {}", idx.type_name()));
@@ -3523,6 +4205,7 @@ impl VM {
                             }
                         };
                         if !hit {
+                            fast_mem_check!(std::mem::size_of::<(Value, Value)>());
                             map_index_set(m, idx.clone(), val.clone());
                             let pos = m
                                 .borrow()
@@ -3538,7 +4221,7 @@ impl VM {
                 }
                 FastOp::IterLen => {
                     let it = stack.pop().unwrap_or(Value::Nil);
-                    if let Some(arr) = it.as_array_cell() {
+                    if let Some(arr) = it.as_fast_array() {
                         stack.push(Value::Int(arr.borrow().len() as i64));
                     } else if let Some((a, b)) = it.as_range() {
                         stack.push(Value::Int((b - a).max(0)));
@@ -3561,8 +4244,8 @@ impl VM {
                             return Err("internal: iteration index not int".into());
                         }
                     };
-                    if let Some(arr) = it.as_array_cell() {
-                        let v = arr.borrow().get(i as usize).cloned();
+                    if let Some(arr) = it.as_fast_array() {
+                        let v = arr.borrow().get_opt(i as usize);
                         match v {
                             Some(v) => stack.push(v),
                             None => frterr!(line, "iteration index out of range".to_string()),
@@ -3589,13 +4272,16 @@ impl VM {
                     stack.push(v);
                 }
                 FastOp::Try(t) => {
-                    handlers.push(Handler {
-                        frames_len: frames.len(),
-                        cid,
-                        ip: t as usize,
-                        base,
-                        stack_len: stack.len(),
-                        locals_len: locals.len(),
+                    if handlers.is_empty() {
+                        handlers.reserve(16);
+                    }
+                    handlers.push(FastHandler {
+                        frames_len: frames.len() as u32,
+                        cid: cid as u32,
+                        ip: t,
+                        base: base as u32,
+                        stack_len: stack.len() as u32,
+                        locals_len: locals.len() as u32,
                     });
                 }
                 FastOp::EndTry => {
@@ -3615,35 +4301,18 @@ impl VM {
                 FastOp::UnpackArray(m) => {
                     let v = stack.pop().unwrap_or(Value::Nil);
                     let n = m as usize;
-                    let mut elems: Option<Vec<Value>> = None;
-                    let mut err: Option<String> = None;
-                    match v.as_array_cell() {
-                        Some(arr) => {
-                            let a = arr.borrow();
-                            if a.len() < n {
-                                err = Some(format!(
-                                    "cannot destructure array of length {} into {} element(s)",
-                                    a.len(),
-                                    n
-                                ));
-                            } else {
-                                elems = Some((0..n).rev().map(|i| a[i].clone()).collect());
-                            }
-                        }
-                        None => err = Some(format!("cannot destructure {} as array", v.type_name())),
-                    }
-                    match err {
-                        Some(m) => frterr!(line, m),
-                        None => {
-                            for e in elems.unwrap_or_default() {
+                    match unpack_fast_array(&v, n) {
+                        Ok(elems) => {
+                            for e in elems {
                                 stack.push(e);
                             }
                         }
+                        Err(m) => frterr!(line, m),
                     }
                 }
                 FastOp::UnpackMap(k) => {
                     let keyv = chunk.consts[k as usize].clone();
-                    let keys_cell = match keyv.as_array_cell() {
+                    let keys_cell = match keyv.as_array() {
                         Some(c) => c,
                         None => {
                             sync_globals_back(globals, &gnames, gvals, &gset);
@@ -3865,7 +4534,7 @@ fn native_builtin(
                     s.chars().count() as i64
                 };
                 Ok(Value::Int(n))
-            } else if let Some(arr) = a.as_array_cell() {
+            } else if let Some(arr) = a.as_fast_array() {
                 Ok(Value::Int(arr.borrow().len() as i64))
             } else if let Some((x, y)) = a.as_range() {
                 Ok(Value::Int((y - x).max(0)))
@@ -3883,8 +4552,8 @@ fn native_builtin(
             let v = args
                 .get(1)
                 .ok_or_else(|| "push expects 2 arguments".to_string())?;
-            if let Some(a) = arr.as_array_cell() {
-                a.borrow_mut().push(v.clone());
+            if let Some(a) = arr.as_fast_array() {
+                array_push_cell(a, v.clone());
                 Ok(arr.clone())
             } else {
                 Err(format!("push expects an array, got {}", arr.type_name()))
@@ -3895,10 +4564,8 @@ fn native_builtin(
             let arr = args
                 .first()
                 .ok_or_else(|| "pop expects 1 argument".to_string())?;
-            if let Some(a) = arr.as_array_cell() {
-                a.borrow_mut()
-                    .pop()
-                    .ok_or_else(|| "pop from empty array".to_string())
+            if let Some(a) = arr.as_fast_array() {
+                array_pop_cell(a)
             } else {
                 Err(format!("pop expects an array, got {}", arr.type_name()))
             }
@@ -4213,17 +4880,8 @@ fn get_index(target: &Value, idx: &Value) -> Result<Value, String> {
         Some(i) => i,
         None => return Err(format!("index must be an int, got {}", idx.type_name())),
     };
-    if let Some(a) = target.as_array_cell() {
-        let v = a.borrow();
-        let len = v.len() as i64;
-        let mut ii = i;
-        if ii < 0 {
-            ii += len;
-        }
-        if ii < 0 || ii >= len {
-            return Err(format!("index {} out of range (length {})", i, len));
-        }
-        return Ok(v[ii as usize].clone());
+    if let Some(a) = target.as_fast_array() {
+        return array_get_index(a, i);
     }
     if let Some(s) = target.as_str_ref() {
         if s.is_ascii() {
@@ -4262,6 +4920,51 @@ fn get_index(target: &Value, idx: &Value) -> Result<Value, String> {
         return Ok(Value::Int(a + ii));
     }
     Err(format!("{} is not indexable", target.type_name()))
+}
+
+#[inline]
+fn make_array_from_stack(stack: &mut Vec<Value>, n: usize) -> Value {
+    let start = stack.len().saturating_sub(n);
+    let slice = &stack[start..];
+    if slice.is_empty() {
+        return Value::fast_array_empty();
+    }
+    if slice.iter().all(|v| v.as_int().is_some()) {
+        let ints: Vec<i64> = slice.iter().map(|v| v.as_int().unwrap()).collect();
+        stack.truncate(start);
+        return Value::fast_array_ints(ints);
+    }
+    if slice.iter().all(|v| v.as_float().is_some()) {
+        let floats: Vec<f64> = slice.iter().map(|v| v.as_float().unwrap()).collect();
+        stack.truncate(start);
+        return Value::fast_array_floats(floats);
+    }
+    let elems: Vec<Value> = stack.split_off(start);
+    Value::Array(Rc::new(RefCell::new(elems)))
+}
+
+#[inline]
+fn unpack_fast_array(v: &Value, n: usize) -> Result<Vec<Value>, String> {
+    let arr = v
+        .as_fast_array()
+        .ok_or_else(|| format!("cannot destructure {} as array", v.type_name()))?;
+    let kind = arr.borrow();
+    let len = kind.len();
+    if len < n {
+        return Err(format!(
+            "cannot destructure array of length {} into {} element(s)",
+            len, n
+        ));
+    }
+    Ok(match &*kind {
+        ArrayKind::Empty => Vec::new(),
+        ArrayKind::Ints(xs) => (0..n).rev().map(|i| Value::Int(xs[i])).collect(),
+        ArrayKind::Floats(xs) => (0..n).rev().map(|i| Value::Float(xs[i])).collect(),
+        ArrayKind::Boxed(rc) => {
+            let a = rc.borrow();
+            (0..n).rev().map(|i| a[i].clone()).collect()
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -4668,5 +5371,334 @@ mod embed_tests {
         vm.set_interrupt(Arc::new(AtomicBool::new(false)));
         vm.run_program(&p).expect("run");
         assert_eq!(vm.globals().get("s").and_then(|v| v.as_int()), Some(190));
+    }
+}
+
+#[cfg(test)]
+mod m2b_regression_tests {
+    use super::*;
+    use crate::compiler::compile;
+    use crate::lexer::lex;
+    use crate::parser::parse_program;
+
+    fn program(src: &str) -> Program {
+        let tokens = lex(src).expect("lex");
+        let stmts = parse_program(tokens).expect("parse");
+        compile(&stmts).expect("compile")
+    }
+
+    fn run_ok(src: &str) -> VM {
+        let p = program(src);
+        let mut vm = VM::new();
+        vm.set_output_capture(true);
+        vm.run_program(&p).expect("vm run should succeed");
+        vm
+    }
+
+    fn run_err(src: &str) -> String {
+        let p = program(src);
+        let mut vm = VM::new();
+        vm.set_output_capture(true);
+        vm.run_program(&p).expect_err("vm run should fail")
+    }
+
+    #[test]
+    fn try_with_break_continue_return_never_corrupts_handlers() {
+        let vm = run_ok(
+            r#"
+            fn f(flag) {
+                let x = 0;
+                try {
+                    let y = 10;
+                    if flag {
+                        return y;
+                    }
+                    x = y;
+                } catch e {
+                    return -1;
+                }
+                return x;
+            }
+            let r1 = f(true);
+            let r2 = f(false);
+
+            let bsum = 0;
+            for i in 0..10 {
+                try {
+                    let k = i;
+                    if k == 4 {
+                        break;
+                    }
+                    bsum = bsum + 1;
+                } catch e {
+                    bsum = -999;
+                }
+            }
+
+            let csum = 0;
+            for i in 0..6 {
+                try {
+                    let k = i;
+                    if k == 2 || k == 4 {
+                        continue;
+                    }
+                    csum = csum + 1;
+                } catch e {
+                    csum = -999;
+                }
+            }
+
+            // Unconditional break/continue inside try with only infallible ops before it.
+            let ubreak = 0;
+            while true {
+                try {
+                    let a = 1;
+                    let b = a == 1;
+                    if b { ubreak = 7; }
+                    break;
+                } catch e {
+                    ubreak = -1;
+                }
+            }
+
+            let caught = "";
+            try {
+                let _x = 1 / 0;
+            } catch e {
+                caught = e;
+            }
+            "#,
+        );
+        assert_eq!(vm.globals().get("r1").and_then(|v| v.as_int()), Some(10));
+        assert_eq!(vm.globals().get("r2").and_then(|v| v.as_int()), Some(10));
+        assert_eq!(vm.globals().get("bsum").and_then(|v| v.as_int()), Some(4));
+        assert_eq!(vm.globals().get("csum").and_then(|v| v.as_int()), Some(4));
+        assert_eq!(vm.globals().get("ubreak").and_then(|v| v.as_int()), Some(7));
+        assert_eq!(
+            vm.globals().get("caught").and_then(|v| v.as_str_ref()),
+            Some("division by zero")
+        );
+    }
+
+    #[test]
+    fn infallible_single_entry_exit_try_is_elided_while_branching_try_is_kept() {
+        let p_elidable = program(
+            r#"
+            fn f(a) {
+                let out = 0;
+                try {
+                    let b = a == 1;
+                    if !b {
+                        let c = true;
+                        b = c;
+                    }
+                    out = b;
+                } catch e {
+                    out = nil;
+                }
+                return out;
+            }
+            let r = f(2);
+            "#,
+        );
+        let (fchunks, _, _, _, _) = compile_fast_chunks(&p_elidable.chunks, VM::new().globals());
+        assert!(
+            !fchunks[1].code.iter().any(|op| matches!(op, FastOp::Try(_) | FastOp::EndTry)),
+            "infallible single-entry/exit try should be elided"
+        );
+        let mut vm = VM::new();
+        vm.run_program(&p_elidable).expect("elided try run");
+        assert_eq!(vm.globals().get("r").and_then(|v| v.as_bool()), Some(true));
+
+        let p_break = program(
+            r#"
+            let done = false;
+            for i in 0..3 {
+                try {
+                    let ok = true;
+                    if ok { break; }
+                } catch e {
+                    done = false;
+                }
+                done = true;
+            }
+            "#,
+        );
+        let (bchunks, _, _, _, _) = compile_fast_chunks(&p_break.chunks, VM::new().globals());
+        assert!(
+            bchunks[0].code.iter().any(|op| matches!(op, FastOp::Try(_))),
+            "try with break must NOT be elided"
+        );
+        let mut vm2 = VM::new();
+        vm2.run_program(&p_break).expect("try with break run");
+        assert_eq!(vm2.globals().get("done").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    #[test]
+    fn bitwise_superinstructions_and_error_messages() {
+        let vm = run_ok(
+            r#"
+            fn calc(a) {
+                let b = a & 255;
+                let c = b | 256;
+                let d = c ^ 15;
+                let e = d << 3;
+                let f = e >> 2;
+                let hit = 0;
+                if (a & 7) == 5 {
+                    hit = 1;
+                }
+                // Oversized & negative shifts match wrapping_shl/shr(y as u32)
+                let sh1 = a << 65;
+                let sh2 = (-16) >> 2;
+                return [b, c, d, e, f, hit, sh1, sh2];
+            }
+            let out = calc(13);
+            "#,
+        );
+        let arr = vm.globals().get("out").unwrap().as_array().unwrap();
+        let vals: Vec<i64> = arr.borrow().iter().map(|v| v.as_int().unwrap()).collect();
+        assert_eq!(
+            vals,
+            vec![
+                13,
+                269,
+                258,
+                2064,
+                516,
+                1,
+                13i64.wrapping_shl(65),
+                (-16i64).wrapping_shr(2)
+            ]
+        );
+
+        for (sym, expr) in [
+            ("&", "x & 3"),
+            ("|", "x | 3"),
+            ("^", "x ^ 3"),
+            ("<<", "x << 3"),
+            (">>", "x >> 3"),
+        ] {
+            let src = format!("fn f(x) {{ let y = {}; return y; }} let _ = f(\"hi\");", expr);
+            let err = run_err(&src);
+            assert!(
+                err.contains(&format!("cannot apply '{}' to string and int", sym)),
+                "unexpected error for {}: {}",
+                sym,
+                err
+            );
+        }
+
+        let jif_err = run_err(
+            r#"
+            fn f(x) {
+                if (x & 7) == 0 { return 1; }
+                return 0;
+            }
+            let _ = f("bad");
+            "#,
+        );
+        assert!(
+            jif_err.contains("cannot apply '&' to string and int"),
+            "unexpected LocalBitAndConstEqJif error: {}",
+            jif_err
+        );
+    }
+
+    #[test]
+    fn inline_bits_ops_and_exact_errors_in_fast_vm() {
+        let vm = run_ok(
+            r#"
+            let a = popcount(0xF0F);
+            let b = clz(1);
+            let c = ctz(8);
+            let d = bit_length(-5);
+            let e = rotl(1, -1);
+            let f = rotr(2, 1);
+            let g = bit_get(5, 2);
+            let h = bit_set(0, 3, true);
+            let i = bit_clear(15, 3);
+            let j = swap_bytes(0x0102030405060708);
+            let k = reverse_bits(1);
+            "#,
+        );
+        assert_eq!(vm.globals().get("a").and_then(|v| v.as_int()), Some(8));
+        assert_eq!(vm.globals().get("b").and_then(|v| v.as_int()), Some(63));
+        assert_eq!(vm.globals().get("c").and_then(|v| v.as_int()), Some(3));
+        assert_eq!(vm.globals().get("d").and_then(|v| v.as_int()), Some(3));
+        assert_eq!(vm.globals().get("e").and_then(|v| v.as_int()), Some(i64::MIN));
+        assert_eq!(vm.globals().get("f").and_then(|v| v.as_int()), Some(1));
+        assert_eq!(vm.globals().get("g").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(vm.globals().get("h").and_then(|v| v.as_int()), Some(8));
+        assert_eq!(vm.globals().get("i").and_then(|v| v.as_int()), Some(7));
+        assert_eq!(
+            vm.globals().get("j").and_then(|v| v.as_int()),
+            Some(0x0807060504030201)
+        );
+        assert_eq!(vm.globals().get("k").and_then(|v| v.as_int()), Some(i64::MIN));
+
+        let err_cases = [
+            ("popcount()", "popcount expects 1 argument(s)"),
+            ("popcount(\"x\")", "popcount expects an int, got string"),
+            ("rotl(1)", "rotl expects 2 argument(s)"),
+            ("rotr(1, nil)", "rotr expects an int, got nil"),
+            (
+                "bit_get(5, -1)",
+                "bit_get: bit index out of range (expected 0..63, got -1)",
+            ),
+            (
+                "bit_get(5, 64)",
+                "bit_get: bit index out of range (expected 0..63, got 64)",
+            ),
+            (
+                "bit_set(0, 64, true)",
+                "bit_set: bit index out of range (expected 0..63, got 64)",
+            ),
+            ("bit_set(0, 1, 99)", "bit_set expects a bool, got int"),
+            (
+                "bit_clear(15, -2)",
+                "bit_clear: bit index out of range (expected 0..63, got -2)",
+            ),
+        ];
+        for (call_expr, expected) in err_cases {
+            let src = format!(
+                "let msg = \"\"; try {{ let _ = {}; }} catch e {{ msg = e; }}",
+                call_expr
+            );
+            let vm = run_ok(&src);
+            assert_eq!(
+                vm.globals().get("msg").and_then(|v| v.as_str_ref()),
+                Some(expected),
+                "for call {}",
+                call_expr
+            );
+        }
+    }
+
+    #[test]
+    fn match_jump_if_true_superinstructions() {
+        let vm = run_ok(
+            r#"
+            let gx = 2;
+            let gr = false;
+            if gx == 1 || gx == 2 || gx == 3 {
+                gr = true;
+            }
+            fn m(n) {
+                return match n {
+                    1 | 2 | 3 => 10,
+                    4 | 5 => 20,
+                    _ => 30
+                };
+            }
+            let r1 = m(2);
+            let r2 = m(5);
+            let r3 = m(9);
+            "#,
+        );
+        assert_eq!(vm.globals().get("gr").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(vm.globals().get("r1").and_then(|v| v.as_int()), Some(10));
+        assert_eq!(vm.globals().get("r2").and_then(|v| v.as_int()), Some(20));
+        assert_eq!(vm.globals().get("r3").and_then(|v| v.as_int()), Some(30));
     }
 }
