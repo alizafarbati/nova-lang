@@ -30,6 +30,9 @@ jobs:
       - name: Agent command acceptance tests
         run: python scripts/agent_smoke.py
       - name: Agent reference outputs and catalog sizes
+        # Windows reference outputs embed Windows path separators (54_path_report,
+        # 60_kitchen_sink_3), so the golden comparison runs on the reference platform.
+        if: matrix.os == 'windows-latest'
         run: python scripts/agent_baseline.py
       - name: Playground VM and WASM output comparison
         run: node scripts/check_playground.cjs
