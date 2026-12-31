@@ -150,6 +150,7 @@ pub struct DryRunNetOp {
 /// Virtual FS/network overlay state active when `--dry-run` is enabled.
 #[derive(Default, Clone, Debug)]
 pub struct DryRunState {
+    pub reads: BTreeSet<String>,
     pub vfs_files: BTreeMap<String, Option<String>>,
     pub vfs_bins: BTreeMap<String, Vec<u8>>,
     pub vfs_dirs: BTreeSet<String>,
@@ -295,6 +296,10 @@ impl CapContext {
         } else {
             s.dry_run = None;
         }
+    }
+
+    pub fn overlay_snapshot(&self) -> Option<DryRunState> {
+        self.lock().dry_run.clone()
     }
 
     pub fn is_dry_run(&self) -> bool {
@@ -781,6 +786,11 @@ pub fn check_fs_path(perm: Perm, operation: &str, raw_path: &str) -> Result<(), 
         starts_with_norm(&target, &canon_root)
     });
     if in_root {
+        if perm == Perm::FsRead {
+            if let Some(dr) = ctx.lock().dry_run.as_mut() {
+                dr.reads.insert(raw_path.to_owned());
+            }
+        }
         ctx.record(perm, &op_detail, true);
         Ok(())
     } else {
@@ -826,7 +836,7 @@ pub fn is_dry_run() -> bool {
     effective_ctx().is_dry_run()
 }
 
-fn vfs_key(raw_path: &str) -> Result<String, String> {
+pub(crate) fn vfs_key(raw_path: &str) -> Result<String, String> {
     if raw_path.contains('\0') {
         return Err("invalid NUL byte in path".to_string());
     }

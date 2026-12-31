@@ -2167,6 +2167,18 @@ fn undefined_name_from_diag(diag: &Json) -> Option<&str> {
 
 /// Quick fixes for the diagnostics the client sent: a near-miss of a builtin
 /// is offered as a replacement. Parse errors (no `code`) yield nothing.
+pub(crate) fn repair_json(src: &str) -> String {
+    let edits = undefined_name_diagnostics(src).into_iter().filter_map(|d| {
+        let name = undefined_name_from_diag(&d)?;
+        let replacement = suggest_builtin(name)?;
+        Some(jobj(vec![("range", d.get("range")?.clone()), ("expected", jstr(name)),
+            ("replacement", jstr(replacement)), ("code", jstr("undefined-name"))]))
+    }).collect();
+    let mut text = String::new();
+    json_write_into(&jarr(edits), &mut text);
+    text
+}
+
 fn code_action_response(docs: &HashMap<String, String>, params: &Json) -> Json {
     let Some(uri) = doc_uri(params) else {
         return jarr(Vec::new());

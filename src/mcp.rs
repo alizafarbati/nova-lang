@@ -1,19 +1,14 @@
 //! `nova mcp` — a Model Context Protocol (MCP) server over stdio.
 //!
-//! Speaks JSON-RPC 2.0 with `Content-Length` framing (the same framing as the
-//! language server, see `src/lsp.rs`): each message is
-//! `Content-Length: <bytes>\r\n\r\n<json>`. On input, plain newline-delimited
-//! JSON lines are also accepted (the framing MCP clients commonly use on
-//! stdio); responses are always Content-Length framed. stdout carries only
-//! protocol messages — diagnostics go to stderr.
-//!
+//! Newline-delimited JSON-RPC over stdio. Legacy Content-Length requests
+//! receive framed responses for compatibility.
 //! Protocol surface:
 //!
 //! | method | behavior |
 //! |---|---|
 //! | `initialize` | protocol version negotiation, `serverInfo {name:"nova"}`, `capabilities {tools:{}}` |
 //! | `notifications/initialized` | notification, never answered |
-//! | `tools/list` | the four tools below |
+//! | `tools/list` | the tools below |
 //! | `tools/call` | dispatch a tool by name |
 //! | `ping` | empty result |
 //! | `shutdown` | `null` result |
@@ -118,7 +113,7 @@ fn unsafe_opt_out() -> bool {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Num(f64),
@@ -128,14 +123,14 @@ enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
@@ -143,11 +138,11 @@ impl Json {
     }
 }
 
-fn jstr(value: &str) -> Json {
+pub(crate) fn jstr(value: &str) -> Json {
     Json::Str(value.to_string())
 }
 
-fn jobj(pairs: Vec<(&str, Json)>) -> Json {
+pub(crate) fn jobj(pairs: Vec<(&str, Json)>) -> Json {
     Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
@@ -162,7 +157,7 @@ fn json_type_name(value: &Json) -> &'static str {
     }
 }
 
-fn parse_json(text: &str) -> Result<Json, String> {
+pub(crate) fn parse_json(text: &str) -> Result<Json, String> {
     let mut parser = JsonParser {
         bytes: text.as_bytes(),
         pos: 0,
@@ -408,7 +403,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-fn json_to_string(value: &Json) -> String {
+pub(crate) fn json_to_string(value: &Json) -> String {
     let mut out = String::new();
     write_json(value, &mut out);
     out
@@ -476,7 +471,7 @@ fn escape_into(out: &mut String, text: &str) {
 // ---------------------------------------------------------------------------
 
 enum Frame {
-    Body(String),
+    Body(String, bool),
     Skip,
     Eof,
 }
@@ -527,11 +522,12 @@ fn read_frame<R: BufRead>(reader: &mut R) -> Frame {
     let mut header_count = 0usize;
 
     loop {
-        let mut line = match read_line_capped(reader, MAX_HEADER_LINE) {
+        let mut line = match read_line_capped(reader, MAX_BODY) {
             Ok(Some(line)) => line,
             Ok(None) => return Frame::Eof,
             Err(_) => return Frame::Eof,
         };
+        if line.len() > MAX_BODY + 2 { return Frame::Eof; }
         while matches!(line.last(), Some(b'\n') | Some(b'\r')) {
             line.pop();
         }
@@ -550,13 +546,14 @@ fn read_frame<R: BufRead>(reader: &mut R) -> Frame {
         if header_count > MAX_HEADERS {
             return Frame::Skip;
         }
-        if content_length.is_none() && line[0] == b'{' {
+        if content_length.is_none() && line.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{') {
             // Newline-delimited JSON (non-framed client): the line is the body.
             return match String::from_utf8(line) {
-                Ok(body) => Frame::Body(body),
+                Ok(body) => Frame::Body(body, false),
                 Err(_) => Frame::Skip,
             };
         }
+        if line.len() > MAX_HEADER_LINE { return Frame::Skip; }
         let text = String::from_utf8_lossy(&line);
         if let Some((name, value)) = text.split_once(':') {
             if name.trim().eq_ignore_ascii_case("content-length") {
@@ -589,7 +586,7 @@ fn read_frame<R: BufRead>(reader: &mut R) -> Frame {
         return Frame::Eof;
     }
     match String::from_utf8(buf) {
-        Ok(body) => Frame::Body(body),
+        Ok(body) => Frame::Body(body, true),
         Err(_) => Frame::Skip,
     }
 }
@@ -838,6 +835,11 @@ fn tools_list_result() -> Json {
                 ),
             ]),
             jobj(vec![
+                ("name", jstr("nova_catalog")),
+                ("description", jstr("Compact signatures, optionally filtered by name or category.")),
+                ("inputSchema", schema(vec![("filter", string_prop("Builtin name or category"))], None)),
+            ]),
+            jobj(vec![
                 ("name", jstr("nova_doc")),
                 (
                     "description",
@@ -958,6 +960,13 @@ fn dispatch_tool(name: &str, args: &Json) -> (String, bool) {
             }
             tool_nova_test(args)
         }
+        "nova_catalog" => {
+            if let Err(e) = reject_unknown_args("nova_catalog", args, &["filter"]) {
+                return (e, true);
+            }
+            let filter = args.get("filter").and_then(Json::as_str);
+            (json_to_string(&crate::host::compact(filter.as_slice())), false)
+        }
         "nova_doc" => {
             if let Err(e) = reject_unknown_args("nova_doc", args, &[]) {
                 return (e, true);
@@ -966,7 +975,7 @@ fn dispatch_tool(name: &str, args: &Json) -> (String, bool) {
         }
         other => (
             format!(
-                "unknown tool '{}': expected one of nova_run, nova_check, nova_test, nova_doc",
+                "unknown tool '{}': expected one of nova_run, nova_check, nova_test, nova_doc, nova_catalog",
                 other
             ),
             true,
@@ -1269,7 +1278,10 @@ fn run_file_captured(path: &Path) -> (String, bool) {
 fn run_file_captured_opts(path: &Path, dry_run: bool, limit_mem: Option<u64>) -> (String, bool) {
     match run_via_cli_opts(path, dry_run, limit_mem) {
         Some(result) => result,
+        #[cfg(test)]
         None => run_in_process_file(path),
+        #[cfg(not(test))]
+        None => ("nova_run: failed to start or capture the Nova worker".to_string(), true),
     }
 }
 
@@ -1342,6 +1354,8 @@ fn run_cli_args(path: &str) -> Vec<&str> {
 }
 
 fn is_nova_cli(exe: &Path) -> bool {
+    // This module is compiled only by the CLI. Renaming it does not change its role.
+    if !cfg!(test) { return true; }
     exe.file_stem()
         .map(|stem| stem.to_string_lossy().eq_ignore_ascii_case("nova"))
         .unwrap_or(false)
@@ -1354,6 +1368,7 @@ fn is_nova_cli(exe: &Path) -> bool {
 /// Note: this path does not apply the default sandbox (capabilities are
 /// process-global and cannot be toggled around a single in-process call
 /// safely); the shipped `nova` binary always takes the sandboxed CLI path.
+#[cfg(test)]
 fn run_in_process_file(path: &Path) -> (String, bool) {
     let src = match std::fs::read_to_string(path) {
         Ok(src) => src,
@@ -1381,7 +1396,7 @@ fn run_in_process_file(path: &Path) -> (String, bool) {
 }
 
 /// Spawn `exe args...`, capture stdout/stderr, and kill it after `timeout`.
-fn run_child_captured(
+pub(crate) fn run_child_captured(
     exe: &Path,
     args: &[&str],
     timeout: Duration,
@@ -1546,7 +1561,7 @@ pub fn run() -> i32 {
         match read_frame(&mut reader) {
             Frame::Eof => break,
             Frame::Skip => continue,
-            Frame::Body(body) => {
+            Frame::Body(body, legacy) => {
                 let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     route_with_state(&body, &shutting_down)
                 })) {
@@ -1556,7 +1571,9 @@ pub fn run() -> i32 {
                     }
                 };
                 if let Some(response) = response {
-                    if write_message(&mut out, &response).is_err() {
+                    let sent = if legacy { write_message(&mut out, &response) }
+                        else { writeln!(out, "{}", response).and_then(|_| out.flush()) };
+                    if sent.is_err() {
                         break;
                     }
                 }
@@ -1745,7 +1762,7 @@ mod tests {
     // ---------------- tools ----------------
 
     #[test]
-    fn tools_list_exposes_four_tools() {
+    fn tools_list_exposes_five_tools() {
         let r = resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = match r.get("result").and_then(|x| x.get("tools")) {
             Some(Json::Arr(tools)) => tools,
@@ -1755,7 +1772,7 @@ mod tests {
             .iter()
             .filter_map(|t| t.get("name").and_then(Json::as_str))
             .collect();
-        assert_eq!(names, vec!["nova_run", "nova_check", "nova_test", "nova_doc"]);
+        assert_eq!(names, vec!["nova_run", "nova_check", "nova_test", "nova_catalog", "nova_doc"]);
         for tool in tools {
             assert!(tool
                 .get("description")
@@ -1918,7 +1935,7 @@ mod tests {
 
         let mut reader = std::io::BufReader::new(std::io::Cursor::new(bytes));
         match read_frame(&mut reader) {
-            Frame::Body(decoded) => assert_eq!(decoded, body),
+            Frame::Body(decoded, _) => assert_eq!(decoded, body),
             _ => panic!("expected a body"),
         }
         assert!(matches!(read_frame(&mut reader), Frame::Eof));
@@ -1937,11 +1954,11 @@ mod tests {
         );
         let mut reader = std::io::BufReader::new(std::io::Cursor::new(input.into_bytes()));
         match read_frame(&mut reader) {
-            Frame::Body(body) => assert_eq!(body, first),
+            Frame::Body(body, _) => assert_eq!(body, first),
             _ => panic!("expected the first body"),
         }
         match read_frame(&mut reader) {
-            Frame::Body(body) => assert_eq!(body, second),
+            Frame::Body(body, _) => assert_eq!(body, second),
             _ => panic!("expected the second body"),
         }
         assert!(matches!(read_frame(&mut reader), Frame::Eof));
@@ -1954,7 +1971,7 @@ mod tests {
         let input = format!("PASS some_test (1 ms)\r\n\r\n{}", framed);
         let mut reader = std::io::BufReader::new(std::io::Cursor::new(input.into_bytes()));
         match read_frame(&mut reader) {
-            Frame::Body(decoded) => assert_eq!(decoded, body),
+            Frame::Body(decoded, _) => assert_eq!(decoded, body),
             _ => panic!("expected the framed body after junk"),
         }
     }
@@ -1966,7 +1983,7 @@ mod tests {
             format!("{}\n", body).into_bytes(),
         ));
         match read_frame(&mut reader) {
-            Frame::Body(decoded) => assert_eq!(decoded, body),
+            Frame::Body(decoded, _) => assert_eq!(decoded, body),
             _ => panic!("expected a newline-delimited body"),
         }
     }

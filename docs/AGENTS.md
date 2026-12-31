@@ -11,6 +11,11 @@ How an agent (an LLM, an MCP client, or a harness) uses Nova as its execution la
 > one-command installers (`scripts/install.ps1`, `scripts/install.sh`),
 > `nova eval`/`-e`, `nova new`, `nova doctor [--json]`,
 > `nova completions <powershell|bash|zsh|fish>`,
+> and (0.17) the host-side agent runtime: `nova plan`/`apply`/`undo`/`recover`,
+> `nova fix`, `nova memory`, `nova flow`, `nova tools`, `nova ai extract`,
+> `nova jobs`, `nova agent run|catalog|status|logs` — state lives in
+> `.nova-agent/`, see `docs/AGENT_RUNTIME.md`; `nova mcp` now speaks
+> newline-delimited JSON-RPC and adds `nova_catalog` (five tools).
 > `run`/`check`/`disasm --json`, `--typecheck[=dynamic|gradual|strict]`,
 > `--sandbox` with six capability flags (`--allow-fs-read[=DIR]`,
 > `--allow-fs-write[=DIR]`, `--allow-fs`, `--allow-net`, `--allow-env`,

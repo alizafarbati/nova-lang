@@ -1,4 +1,5 @@
 ﻿/target
+.nova-agent/
 *.nova_history
 
 # build / transpiler artifacts

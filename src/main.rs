@@ -1,5 +1,10 @@
 //! Nova CLI — run, check, ast, disasm, explain, repl, fmt, test, build, doc, gen-guide, bench, cc, lsp, mcp.
 
+mod agent;
+mod host;
+mod adapter;
+mod workflow;
+mod journal;
 mod ast;
 mod benchcmd;
 mod builtin_types;
@@ -56,6 +61,11 @@ fn print_usage() {
     println!("nova {} — small scripting language + bytecode VM", VERSION);
     println!();
     println!("USAGE:");
+    println!("  nova agent run|status|cancel|resume|logs|catalog ... | jobs add|enable|disable|list|run-due ...");
+    println!("  nova tools list|call|openapi ... | ai extract <config> <text> <schema> --approve");
+    println!("  nova memory get|put|delete|list ... | flow run|resume|status|cancel <file.json>");
+    println!("  nova plan <file> | apply <id> --approve | undo <id> --approve | recover <id> --approve");
+    println!("  nova fix <file> [--apply]  preview builtin spelling edits or apply and recheck");
     println!("  nova run [flags] <file>    compile and run a .nova program (or a .novac bytecode file)");
     println!("  nova eval [flags] <code>   run inline Nova code directly (alias: nova -e <code>)");
     println!("  nova new <project-dir>     scaffold a ready-to-run Nova project");
@@ -829,6 +839,7 @@ fn main() {
     }
 
     let code = match args[1].as_str() {
+        "agent" | "jobs" | "memory" | "flow" | "tools" | "ai" | "plan" | "apply" | "undo" | "recover" | "fix" => agent::cli(&args[1..]),
         "eval" | "-e" => {
             let mut opts_args = args[2..].to_vec();
             if opts_args.is_empty() {
